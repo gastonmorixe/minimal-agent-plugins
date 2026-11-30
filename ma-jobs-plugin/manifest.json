@@ -1,0 +1,10 @@
+{
+  "id": "ma-jobs",
+  "name": "Jobs",
+  "version": "0.1.0",
+  "description": "The library of background jobs: the job record, the logs, the job host and the start check. It has no tools and no hooks at this time, thus it is disabled.",
+  "enabled": false,
+  "scripts": {
+    "runner": "./bin/runner.ts"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "ma-jobs-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The job service of minimal-agent: a durable job store, logs with rotation, reconcile, a spawn retry queue, and superviseJob, the one job host for process and in-process jobs. Other plugins import the library through the package exports.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./supervise": "./lib/supervise.ts",
+    "./types": "./lib/types.ts"
+  },
+  "scripts": {
+    "test": "bun test --pass-with-no-tests",
+    "typecheck": "bun run ../scripts/typecheck.ts",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "biome:check": "biome check .",
+    "biome:fix": "biome check --write .",
+    "check": "bun run ../scripts/check.ts"
+  }
+}
