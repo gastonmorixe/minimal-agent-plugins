@@ -263,11 +263,15 @@ describe("per-tool budget: mutation proof", () => {
   })
 })
 
-/** The 5 tools that no golden has (review C B3). */
+/** The 9 tools that no golden has (review C B3, and the 4 job tools of ma-jobs-plugin). */
 const MANIFEST_ONLY = [
   "CloudLogin",
   "CloudPush",
   "CloudStatus",
+  "JobOutput",
+  "JobStatus",
+  "JobStop",
+  "JobWait",
   "SecurityStatus",
   "SubAgentsReportResult",
 ] as const
@@ -311,7 +315,7 @@ describe("measurement source: the golden plus every manifest tool (review C B3)"
     for (const name of BUILTIN_TOOLS) expect(byName.get(name)?.source, name).toBe("golden")
   })
 
-  test("the 5 tools that no golden has come from their manifest", () => {
+  test("the 9 tools that no golden has come from their manifest", () => {
     const golden = new Set(goldenTools().map((t) => t.name))
     for (const name of MANIFEST_ONLY) {
       expect(golden.has(name), `${name} is now in the golden`).toBe(false)

@@ -2,9 +2,214 @@
   "id": "ma-jobs",
   "name": "Jobs",
   "version": "0.1.0",
-  "description": "The library of background jobs: the job record, the logs, the job host and the start check. It has no tools and no hooks at this time, thus it is disabled.",
+  "description": "The jobs of minimal-agent: a job store, the logs, the job host and the start check. It has tools for all jobs: JobStatus, JobOutput, JobStop and JobWait. It is disabled, because the core part is not done.",
   "enabled": false,
   "scripts": {
     "runner": "./bin/runner.ts"
-  }
+  },
+  "headless": {
+    "tools": [
+      {
+        "id": "job_status",
+        "trigger": {
+          "type": "tool",
+          "tool": {
+            "name": "JobStatus",
+            "description": "Show the status of one job, or of all jobs. A job is background work. Jobs that run are first, then the last jobs that are complete. For one job, the tool also gives the last lines of its output. Do not use it to wait for a job. The harness sends you the result when the job is complete.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A job id, for example `j7`. Without it, the tool shows all jobs."
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "The maximum number of complete jobs to show. The default is 10."
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            },
+            "explicitName": true,
+            "reason": "JobsJobStatus repeats the word Job, and the name already reads as a job tool",
+            "aliases": ["BackgroundStatus"]
+          }
+        },
+        "handler": {
+          "type": "module",
+          "path": "./handlers/job_status.ts",
+          "export": "default"
+        },
+        "interactive": false
+      },
+      {
+        "id": "job_output",
+        "trigger": {
+          "type": "tool",
+          "tool": {
+            "name": "JobOutput",
+            "description": "Read the output of a job. The default is the end of the log. To read the full result of a job that is complete, set `result`. The tool gives a part of the output, with a byte limit. To read only new output, give the `byte cursor` of the last read as `since`.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Necessary. The job id, for example `j7`."
+                },
+                "tail": {
+                  "type": "number",
+                  "description": "Give only the last N lines, after `grep`."
+                },
+                "head": {
+                  "type": "number",
+                  "description": "Give only the first N lines, after `grep`."
+                },
+                "offset": {
+                  "type": "number",
+                  "description": "The zero-based first line of a range, after `grep`."
+                },
+                "limit": {
+                  "type": "number",
+                  "description": "The maximum number of lines for a range."
+                },
+                "grep": {
+                  "type": "string",
+                  "description": "Give only the lines that agree with this regular expression."
+                },
+                "since": {
+                  "type": "number",
+                  "description": "The `byte cursor` value from a previous JobOutput result."
+                },
+                "raw": {
+                  "type": "boolean",
+                  "description": "If `true`, keep the ANSI codes. The default is `false`."
+                },
+                "result": {
+                  "type": "boolean",
+                  "description": "If `true`, give the stored result of a job that is complete, not the log."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "explicitName": true,
+            "reason": "JobsJobOutput repeats the word Job, and the name already reads as a job tool",
+            "aliases": ["BackgroundLogs"]
+          }
+        },
+        "handler": {
+          "type": "module",
+          "path": "./handlers/job_output.ts",
+          "export": "default"
+        },
+        "interactive": false
+      },
+      {
+        "id": "job_stop",
+        "trigger": {
+          "type": "tool",
+          "tool": {
+            "name": "JobStop",
+            "description": "Stop a job that you do not have to keep. If the job runs, the tool tells it to stop. A job that waits to start does not start. A job that you stop cannot continue. The tool tells you if the job is complete. Use `all` as the id to stop each job in this session.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Necessary. A job id, for example `j7`, or `all`."
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "A short cause. The job status keeps it."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "explicitName": true,
+            "reason": "JobsJobStop repeats the word Job, and the name already reads as a job tool",
+            "aliases": ["BackgroundStop"]
+          }
+        },
+        "handler": {
+          "type": "module",
+          "path": "./handlers/job_stop.ts",
+          "export": "default"
+        },
+        "interactive": false
+      },
+      {
+        "id": "job_wait",
+        "trigger": {
+          "type": "tool",
+          "tool": {
+            "name": "JobWait",
+            "description": "Wait for a job to be complete, then give its result. Use it only if you cannot go on without the result. Do not read the status of a job again and again. The harness sends you the result when the job is complete. At `timeoutMs` the tool stops, and the job continues. The default is 10 minutes.",
+            "input_schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Necessary. The job id, for example `j7`."
+                },
+                "timeoutMs": {
+                  "type": "number",
+                  "description": "The longest time to wait, in ms. The job continues after this time."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            },
+            "explicitName": true,
+            "reason": "JobsJobWait repeats the word Job, and the name already reads as a job tool",
+            "background": {
+              "promotable": true
+            }
+          }
+        },
+        "handler": {
+          "type": "module",
+          "path": "./handlers/job_wait.ts",
+          "export": "default"
+        },
+        "interactive": false
+      }
+    ]
+  },
+  "sideband": [
+    {
+      "kind": "jobs",
+      "direction": "to-model",
+      "placement": "turn",
+      "attrs": {
+        "running": {
+          "type": "int"
+        },
+        "queued": {
+          "type": "int"
+        }
+      },
+      "body": "text",
+      "layout": "block",
+      "trust": "harness",
+      "summary": "The open jobs of the session, newest first, within a byte budget."
+    },
+    {
+      "kind": "job-clip",
+      "direction": "to-model",
+      "placement": "tool-result",
+      "attrs": {
+        "bytes": {
+          "type": "int"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "body": "none",
+      "trust": "harness",
+      "summary": "A job log was clipped here: the count of bytes that rotation dropped."
+    }
+  ]
 }

@@ -122,3 +122,38 @@ export function spawnRetryDelayMs(attempts: number): number {
   const n = Math.max(0, Math.floor(attempts) - 1)
   return Math.min(SPAWN_RETRY_MAX_MS, SPAWN_RETRY_MIN_MS * 2 ** Math.min(n, 16))
 }
+
+/** The default bytes of one `JobOutput` read: 64_000. */
+export const DEFAULT_READ_BYTES = 64_000
+/** The floor of the `JobOutput` read bytes. */
+export const READ_BYTES_FLOOR = 1_024
+/** The ceiling of the `JobOutput` read bytes. */
+export const READ_BYTES_CEILING = 1_048_576
+
+/** The default byte budget of the `<ma::agent::jobs>` attachment: 2_048. */
+export const DEFAULT_ATTACHMENT_BYTES = 2_048
+/** The floor of the attachment byte budget. */
+export const ATTACHMENT_BYTES_FLOOR = 512
+/** The ceiling of the attachment byte budget. */
+export const ATTACHMENT_BYTES_CEILING = 16_384
+
+function clampBytes(raw: unknown, fallback: number, floor: number, ceiling: number): number {
+  if (!finite(raw)) return fallback
+  return Math.min(ceiling, Math.max(floor, Math.floor(raw)))
+}
+
+/**
+ * Resolve the bytes of one `JobOutput` read (PROPOSAL 6.4). An absent or
+ * bad value gives the default. Others go to the floor or the ceiling.
+ */
+export function resolveReadBytes(raw?: number): number {
+  return clampBytes(raw, DEFAULT_READ_BYTES, READ_BYTES_FLOOR, READ_BYTES_CEILING)
+}
+
+/**
+ * Resolve the byte budget of the jobs attachment (PROPOSAL 6.4). An absent
+ * or bad value gives the default. Others go to the floor or the ceiling.
+ */
+export function resolveAttachmentBytes(raw?: number): number {
+  return clampBytes(raw, DEFAULT_ATTACHMENT_BYTES, ATTACHMENT_BYTES_FLOOR, ATTACHMENT_BYTES_CEILING)
+}

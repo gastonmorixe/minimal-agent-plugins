@@ -118,6 +118,11 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   IntercomInbox: 88,
   IntercomPeers: 139,
   IntercomSend: 198,
+  // JobOutput, JobStatus, JobStop, JobWait: ma-jobs-plugin (enabled: false), not in a golden.
+  JobOutput: 138,
+  JobStatus: 85,
+  JobStop: 74,
+  JobWait: 78,
   LockStatus: 215,
   MemoryTool: 345,
   Mode: 65,
