@@ -1,0 +1,7 @@
+{
+  "id": "ma-shell",
+  "name": "Shell",
+  "version": "0.1.0",
+  "description": "The shell of minimal-agent: Bash on the job host. Thus a Bash tool use can become a background job. It has no tools at this time. It is disabled, because the core part is not done.",
+  "enabled": false
+}

@@ -1,0 +1,25 @@
+{
+  "name": "ma-shell-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The shell of minimal-agent: Bash on the one job host (superviseJob of ma-jobs-plugin), so a foreground Bash call can become a background job. Phase 3a: the library only.",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./bash": "./lib/bash.ts"
+  },
+  "dependencies": {
+    "ma-jobs-plugin": "workspace:*"
+  },
+  "scripts": {
+    "test": "bun test --pass-with-no-tests",
+    "typecheck": "bun run ../scripts/typecheck.ts",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "biome:check": "biome check .",
+    "biome:fix": "biome check --write .",
+    "check": "bun run ../scripts/check.ts"
+  }
+}
