@@ -218,6 +218,9 @@ describe("runReconcile with the service", () => {
       }),
     ).toBeUndefined()
     expect(store.listActive()).toHaveLength(1)
+    // `retry`: core could not write the result. The job stays active.
+    expect(svc.post(c as JobCompletion, { post: () => "retry" })).toBe("retry")
+    expect(store.listActive()).toHaveLength(1)
     expect(svc.post(c as JobCompletion, { post: () => "duplicate" })).toBe("duplicate")
     expect(store.listActive()).toHaveLength(0)
   })

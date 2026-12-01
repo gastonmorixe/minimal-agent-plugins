@@ -11,8 +11,9 @@
  *   never throws.
  * - {@link JobService.settle} writes `<id>.result.json` once and marks the
  *   record terminal. It returns the {@link JobCompletion} to post.
- * - {@link JobService.post} posts a completion and archives the job on every
- *   answer (`accepted`, `duplicate` or `orphan`).
+ * - {@link JobService.post} posts a completion and archives the job on the
+ *   answers `accepted`, `duplicate` and `orphan`. On `retry` (core could not
+ *   write the result) the job stays active, and the provider posts it again.
  * - {@link JobService.startQueued} runs a spawn through the
  *   {@link SpawnQueue}: a refused spawn gives a `queued` record, which goes
  *   to `running` when a retry works.
@@ -176,8 +177,12 @@ export class JobService {
   }
 
   /**
-   * Post a completion to core and archive the job on every answer. When the
-   * sink throws, the job stays active and a later reconcile posts it again.
+   * Post a completion to core. Archive the job on `accepted`, `duplicate`
+   * and `orphan`. On `retry`, or when an older sink throws, the job stays
+   * active, and a later post (the retry beat, the next settle, or the next
+   * start) sends it again.
+   *
+   * @returns The answer, or undefined when the sink threw.
    */
   post(c: JobCompletion, sink: JobResultSink): PostAnswer | undefined {
     let answer: PostAnswer
@@ -186,7 +191,7 @@ export class JobService {
     } catch {
       return undefined
     }
-    this.store.archive(c.jobId)
+    if (answer !== "retry") this.store.archive(c.jobId)
     return answer
   }
 

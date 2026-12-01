@@ -2,12 +2,17 @@
   "id": "ma-jobs",
   "name": "Jobs",
   "version": "0.1.0",
-  "description": "The jobs of minimal-agent: a job store, the logs, the job host and the start check. It has tools for all jobs: JobStatus, JobOutput, JobStop and JobWait. It is disabled, because the core part is not done.",
+  "description": "The jobs of minimal-agent: a job store, the logs, the job host and the start check. It has tools for all jobs: JobStatus, JobOutput, JobStop and JobWait. It gives the background port to the agent. It is disabled at this time.",
   "enabled": false,
   "scripts": {
     "runner": "./bin/runner.ts"
   },
   "headless": {
+    "backgroundPort": {
+      "type": "module",
+      "path": "./lib/provider.ts",
+      "export": "default"
+    },
     "tools": [
       {
         "id": "job_status",

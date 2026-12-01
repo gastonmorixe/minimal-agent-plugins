@@ -54,6 +54,21 @@ describe("package", () => {
   })
 })
 
+describe("manifest: background port", () => {
+  test("headless.backgroundPort names the provider factory, and the module exports it", async () => {
+    const path = join(import.meta.dir, "manifest.json")
+    const m = parseManifest(JSON.parse(readFileSync(path, "utf8")), path)
+    expect(m.backgroundPort).toEqual({
+      type: "module",
+      path: "./lib/provider.ts",
+      export: "default",
+    })
+    expect(m.enabled).toBe(false)
+    const mod = (await import("./lib/provider.ts")) as Record<string, unknown>
+    expect(typeof mod.default).toBe("function")
+  })
+})
+
 describe("manifest: job tools", () => {
   const path = join(import.meta.dir, "manifest.json")
   const m = parseManifest(JSON.parse(readFileSync(path, "utf8")), path)
