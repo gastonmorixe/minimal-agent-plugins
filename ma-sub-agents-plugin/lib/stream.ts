@@ -18,6 +18,10 @@
  *    failures: the CLI ends stdout with `error` + `run_finished(failed)` even
  *    when the session never opened.
  *
+ * A kind that this reader does not know changes nothing but `lines` and the
+ * liveness clock (`lastEventAt`). That holds for the background job kinds of
+ * core (`job_wait` and the rest) and for any later kind.
+ *
  * Pure: {@link createStreamState} + {@link feedStream} fold text into a
  * {@link StreamState}. {@link streamReader} is the only IO: it reads ONLY the
  * bytes appended since the last tick, so a long worker costs O(new bytes) per
@@ -427,6 +431,11 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
       clearInFlight(s)
       break
     }
+    // Background job kinds (`tool_call_promoted`, `job_settled`, `job_pending`,
+    // `job_delivered`, `job_hold`, `job_wait`) and any future kind land here.
+    // They change no telemetry. The `ts` read above still counts as liveness,
+    // so the `job_wait` heartbeat (every 60 s while a headless worker waits for
+    // its promoted jobs) keeps the stall watchdog quiet.
     default:
       break
   }

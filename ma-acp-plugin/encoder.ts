@@ -33,6 +33,10 @@
  *   `PromptResponse.usage` (best effort, always) and
  *   `_meta["minimal-agent/usage"]` when `usage` is in the effective
  *   extension set (`docs/acp-extensions.md` section 5.a).
+ * - The background job events (`tool_call_promoted`, `job_settled`,
+ *   `job_pending`, `job_delivered`, `job_hold`, `job_wait`) send no update
+ *   in phase 1b and never throw. The handle `tool_result` of a promoted
+ *   call goes out as one `completed` update, like any other result.
  * - `notice` → ACP notice (see `notices.ts`). `model_adopted` also pushes
  *   `config_option_update` with the complete option list, every time.
  *   `model_adopt_failed` pushes no `config_option_update`, because the
@@ -414,6 +418,25 @@ export function createSessionEncoder(options: SessionEncoderOptions): SessionEnc
           ...(event.code ? { code: event.code } : {}),
           ...(event.error ? { error: event.error } : {}),
         }
+        return
+      // Background job events (core `BACKGROUND_EVENT_KINDS`). Phase 1b sends
+      // nothing for them: no tool is promotable yet, and the host has no
+      // idle channel. The handle `tool_result` of a promoted call already
+      // gives one `completed` update through the branch above.
+      // TODO(phase 3b, ACP L1, PROPOSAL 11.2):
+      //  - `tool_result` of a promoted call (annotation `promoted`): send the
+      //    handle text as content and the title "<title> (background <id>)".
+      //    Add `_meta["minimal-agent/background"]` when feature `background`
+      //    is effective. The ACP status of a promote stays `completed`.
+      //  - `job_delivered`: one NEW `tool_call` `job:<jobId>` per item, with a
+      //    per-session set of sent ids (a redelivery sends none).
+      //  - `job_pending` while idle: one notice (needs `HostSession.subscribe`).
+      case "tool_call_promoted":
+      case "job_settled":
+      case "job_pending":
+      case "job_delivered":
+      case "job_hold":
+      case "job_wait":
         return
       default:
         return

@@ -293,4 +293,40 @@ describe("host-mode encoder wiring", () => {
         .every((l) => JSON.parse(l).jsonrpc === "2.0"),
     ).toBe(true)
   })
+
+  it("background job events in a turn send no update and leave the reply unchanged (phase 1b)", async () => {
+    const rt = createFakeRuntime()
+    rt.turns.push({
+      events: [
+        { type: "job_delivered", items: [] },
+        { type: "text_delta", id: "m1", text: "ok" },
+        { type: "tool_call_promoted", id: "c1", tool: "Bash", jobId: "j1", trigger: "policy" },
+        {
+          type: "job_settled",
+          jobId: "j1",
+          tool: "Bash",
+          title: "t",
+          status: "done",
+          durationMs: 1,
+        },
+        { type: "job_pending", jobIds: ["j1"] },
+        { type: "job_hold", held: 1 },
+        { type: "job_wait", running: ["j2"], waitedMs: 60_000, ts: 1 },
+      ],
+      outcome: "completed",
+    })
+    const h = await open(rt, { session: { notices: {} } })
+    h.send({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: h.sessionId, prompt: [{ type: "text", text: "go" }] },
+    })
+    expect((await h.reply(3)).result).toEqual({
+      stopReason: "end_turn",
+      usage: { totalTokens: 0, inputTokens: 0, outputTokens: 0 },
+    })
+    expect(h.updates().map((u) => u.sessionUpdate)).toEqual(["agent_message_chunk"])
+    await h.end()
+  })
 })
