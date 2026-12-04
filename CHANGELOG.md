@@ -360,6 +360,16 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- **The Antigravity quota in the status bar did not refresh.** The host
+  primes the quota cache one time, at boot, and `fetchSessionInfo` only read
+  that cache. So the footer showed the boot snapshot for the full session,
+  also after a window reset. `fetchSessionInfo` now starts a background
+  re-prime when the cache is older than 60 s or a window reset time is past.
+  It gives the old snapshot at once, and the next redraw shows the new data.
+  The re-prime uses the credential of the boot prime, and it does not use the
+  abort signal of the slot. A failing backend gets at most one probe in each
+  60 s. `session-info.test.ts` has the regression test and line coverage of
+  100% for `session-info.ts`.
 - 2026-11-27 `98c8e0a`: **The per golden removals test failed on main after
   the prompt diet.** It pinned 798 removals against the merge base, a count
   that is true only on a branch. The count now comes from the list, and a

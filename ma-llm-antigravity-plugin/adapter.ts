@@ -365,8 +365,8 @@ export const antigravityProviderPlugin: AntigravityProviderPlugin = {
   oauthLogin: antigravityOAuthLogin,
   listLiveModels: listAntigravityLiveModels,
   fetchAccountPlan: (auth, ctx) => fetchAntigravityAccountPlan(auth, ctx),
-  async fetchSessionInfo() {
-    return fetchAntigravitySessionInfo() ?? null
+  async fetchSessionInfo(ctx) {
+    return fetchAntigravitySessionInfo(ctx) ?? null
   },
   primeSessionInfo: primeAntigravitySessionInfo,
   modelShortLabel: antigravityModelShortLabel,

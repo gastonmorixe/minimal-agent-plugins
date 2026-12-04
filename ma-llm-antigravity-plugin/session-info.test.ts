@@ -1,13 +1,14 @@
 /**
- * Tests for cold-start quota priming (`primeAntigravitySessionInfo`) and
- * stored-credential selection from `auth.jsonc`.
+ * Tests for cold-start quota priming (`primeAntigravitySessionInfo`),
+ * stored-credential selection from `auth.jsonc`, and the background refresh
+ * that `fetchSessionInfo` starts when the cached quota is stale.
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test"
 
 import type { NetworkClient, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 
@@ -15,8 +16,10 @@ import { antigravityProviderPlugin } from "./adapter.ts"
 import { antigravitySecretsToBag } from "./auth.ts"
 import { clearAntigravityLiveModelsCache } from "./live-models.ts"
 import {
+  accumulateAntigravityUsage,
   clearAntigravitySessionUsage,
   fetchAntigravitySessionInfo,
+  getAntigravitySessionUsage,
   primeAntigravitySessionInfo,
 } from "./session-info.ts"
 import { ANTIGRAVITY_CREDENTIAL_NAME, ANTIGRAVITY_SERVICE_ID } from "./wire-constants.ts"
@@ -98,6 +101,8 @@ function fakeNetwork(
     quotaStatus?: number
     refreshAccessToken?: string
     delayMs?: number
+    /** Quota body for each call, by order. The last body repeats. */
+    quotaBodies?: unknown[]
   } = {},
 ): NetworkClient {
   return {
@@ -118,7 +123,9 @@ function fakeNetwork(
         return respond(200, { cloudaicompanionProject: "aicode-consumers" })
       }
       if (input.url.includes(":retrieveUserQuotaSummary")) {
-        return respond(opts.quotaStatus ?? 200, QUOTA_BODY)
+        const bodies = opts.quotaBodies ?? [QUOTA_BODY]
+        const n = seen.filter((r) => r.url.includes(":retrieveUserQuotaSummary")).length
+        return respond(opts.quotaStatus ?? 200, bodies[Math.min(n - 1, bodies.length - 1)])
       }
       return respond(404, {})
     },
@@ -132,6 +139,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setSystemTime()
   clearAntigravitySessionUsage()
   clearAntigravityLiveModelsCache()
   if (prevHome === undefined) delete process.env.MINIMAL_AGENT_HOME
@@ -297,5 +305,409 @@ describe("primeAntigravitySessionInfo", () => {
       networkClient: fakeNetwork(seen, { quotaStatus: 500 }),
     })
     expect(fetchAntigravitySessionInfo()).toBeUndefined()
+  })
+})
+
+/** A fixed start time, before the 2030 reset time of {@link QUOTA_BODY}. */
+const T0 = Date.UTC(2029, 5, 1, 12, 0, 0)
+/** Past the 60 s cache lifetime. */
+const AFTER_TTL = 61_000
+
+/** A quota body with one bucket. */
+function quotaBody(remainingFraction: number, resetTime = "2030-01-02T03:04:05Z") {
+  return {
+    groups: [{ buckets: [{ bucketId: "gemini-5h", remainingFraction, resetTime }] }],
+  }
+}
+
+/** The number of quota calls that the fake network saw. */
+function quotaCalls(seen: SeenRequest[]): number {
+  return seen.filter((r) => r.url.includes(":retrieveUserQuotaSummary")).length
+}
+
+/** Wait on real time until `cond` is true. Fake system time does not stop it. */
+async function until(cond: () => boolean, label: string, ms = 2_000): Promise<void> {
+  const end = performance.now() + ms
+  while (!cond()) {
+    if (performance.now() > end) throw new Error(`timed out: ${label}`)
+    await Bun.sleep(1)
+  }
+}
+
+/** Let a background probe that started finish. */
+async function settle(): Promise<void> {
+  await Bun.sleep(20)
+}
+
+/** The utilization of the first cached window, with no network side effect. */
+function cachedUtilization(info = fetchAntigravitySessionInfo()): number | undefined {
+  return info?.quota?.windows[0]?.utilization
+}
+
+/** Read the way the quota-status slot does: through the plugin seam. */
+async function slotRead(ctx: { signal?: AbortSignal; networkClient?: NetworkClient } = {}) {
+  return antigravityProviderPlugin.fetchSessionInfo?.({ modelId: "gemini-4-neon", ...ctx })
+}
+
+function primeHome(): void {
+  process.env.MINIMAL_AGENT_HOME = makeAuthHome([
+    oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, {
+      accessToken: "tok-refresh",
+      project: "aicode-consumers",
+    }),
+  ])
+}
+
+describe("fetchAntigravitySessionInfo background refresh", () => {
+  test("REGRESSION: a stale cache refreshes in the background, so the footer does not keep the boot snapshot", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen, { quotaBodies: [quotaBody(0.75), quotaBody(0.1)] })
+
+    await antigravityProviderPlugin.primeSessionInfo?.({
+      modelId: "gemini-4-neon",
+      networkClient: client,
+    })
+    expect(cachedUtilization()).toBe(0.25)
+    expect(quotaCalls(seen)).toBe(1)
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    // The read does not wait for the network: it gives the old snapshot.
+    const first = await slotRead()
+    expect(first?.quota?.windows[0]?.utilization).toBe(0.25)
+    expect(quotaCalls(seen)).toBe(2)
+
+    await until(() => cachedUtilization() === 0.9, "refreshed utilization")
+    expect(quotaCalls(seen)).toBe(2)
+  })
+
+  test("a read within the TTL makes no network call", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      networkClient: fakeNetwork(seen),
+    })
+
+    setSystemTime(new Date(T0 + 59_000))
+    for (let i = 0; i < 5; i++) await slotRead()
+    await settle()
+
+    expect(quotaCalls(seen)).toBe(1)
+    expect(cachedUtilization()).toBe(0.25)
+  })
+
+  test("a read before any prime stays cache-only and gives undefined", async () => {
+    primeHome()
+    const seen: SeenRequest[] = []
+
+    expect(await slotRead({ networkClient: fakeNetwork(seen) })).toBeNull()
+    expect(fetchAntigravitySessionInfo()).toBeUndefined()
+    await settle()
+
+    expect(seen).toEqual([])
+  })
+
+  test("a window whose reset time is past refreshes before the TTL ends", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const resetSoon = new Date(T0 + 5_000).toISOString()
+    const client = fakeNetwork(seen, {
+      quotaBodies: [quotaBody(0.2, resetSoon), quotaBody(1)],
+    })
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+    expect(cachedUtilization()).toBe(0.8)
+
+    // The TTL blocks a re-prime here: the last probe started 3 s ago.
+    setSystemTime(new Date(T0 + 3_000))
+    await slotRead()
+    await settle()
+    expect(quotaCalls(seen)).toBe(1)
+
+    // Reset time past and throttle window past: the probe runs.
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await slotRead()
+    await until(() => cachedUtilization() === 0, "reset utilization")
+    expect(quotaCalls(seen)).toBe(2)
+  })
+
+  test("a past reset time also makes a direct prime fetch again", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen, {
+      quotaBodies: [quotaBody(0.2, new Date(T0 + 1_000).toISOString()), quotaBody(1)],
+    })
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+
+    setSystemTime(new Date(T0 + 2_000))
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+
+    expect(quotaCalls(seen)).toBe(2)
+    expect(cachedUtilization()).toBe(0)
+  })
+
+  test("a window with no reset time stays fresh until the TTL", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const noReset = { groups: [{ buckets: [{ bucketId: "flat", remainingFraction: 0.5 }] }] }
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      networkClient: fakeNetwork(seen, { quotaBodies: [noReset] }),
+    })
+
+    setSystemTime(new Date(T0 + 30_000))
+    await slotRead()
+    await settle()
+
+    expect(quotaCalls(seen)).toBe(1)
+    expect(fetchAntigravitySessionInfo()?.quota?.windows).toEqual([
+      { id: "flat", utilization: 0.5 },
+    ])
+  })
+
+  test("many reads during one probe start only one request", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen, {
+      delayMs: 30,
+      quotaBodies: [quotaBody(0.75), quotaBody(0.5)],
+    })
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await Promise.all(Array.from({ length: 10 }, () => slotRead()))
+    await until(() => cachedUtilization() === 0.5, "refreshed utilization")
+
+    expect(quotaCalls(seen)).toBe(2)
+  })
+
+  test("a failing backend gets at most one probe per TTL, not one per redraw", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      networkClient: fakeNetwork(seen, { quotaStatus: 500 }),
+    })
+    expect(quotaCalls(seen)).toBe(1)
+    expect(fetchAntigravitySessionInfo()).toBeUndefined()
+
+    setSystemTime(new Date(T0 + 10_000))
+    await slotRead()
+    await settle()
+    expect(quotaCalls(seen)).toBe(1)
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await slotRead()
+    await until(() => quotaCalls(seen) === 2, "second probe")
+    await settle()
+
+    setSystemTime(new Date(T0 + AFTER_TTL + 30_000))
+    for (let i = 0; i < 5; i++) await slotRead()
+    await settle()
+    expect(quotaCalls(seen)).toBe(2)
+
+    setSystemTime(new Date(T0 + 2 * AFTER_TTL))
+    await slotRead()
+    await until(() => quotaCalls(seen) === 3, "third probe")
+    await settle()
+    expect(fetchAntigravitySessionInfo()).toBeUndefined()
+  })
+
+  test("the re-prime uses the credential that the boot prime selected", async () => {
+    setSystemTime(new Date(T0))
+    process.env.MINIMAL_AGENT_HOME = makeAuthHome([
+      oauthEntry("First", { accessToken: "tok-first", project: "proj-1" }),
+      oauthEntry("Work", { accessToken: "tok-work", project: "proj-2" }),
+    ])
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      credentialName: "Work",
+      networkClient: fakeNetwork(seen, { quotaBodies: [quotaBody(0.75), quotaBody(0.4)] }),
+    })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await slotRead()
+    await until(() => cachedUtilization() === 0.6, "refreshed utilization")
+
+    const auths = seen
+      .filter((r) => r.url.includes(":retrieveUserQuotaSummary"))
+      .map((r) => r.headers?.authorization)
+    expect(auths).toEqual(["Bearer tok-work", "Bearer tok-work"])
+  })
+
+  test("an api-key session never starts a background probe", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen)
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      authKind: "api-key",
+      networkClient: client,
+    })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await slotRead({ networkClient: client })
+    await settle()
+
+    expect(seen).toEqual([])
+  })
+
+  test("the network client of the read replaces the remembered one", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const bootSeen: SeenRequest[] = []
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      networkClient: fakeNetwork(bootSeen),
+    })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    const readSeen: SeenRequest[] = []
+    await slotRead({ networkClient: fakeNetwork(readSeen, { quotaBodies: [quotaBody(0.3)] }) })
+    await until(() => cachedUtilization() === 0.7, "refreshed utilization")
+
+    expect(quotaCalls(bootSeen)).toBe(1)
+    expect(quotaCalls(readSeen)).toBe(1)
+  })
+
+  test("a read with an aborted signal starts no probe", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      networkClient: fakeNetwork(seen),
+    })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    const ac = new AbortController()
+    ac.abort()
+    expect(
+      cachedUtilization(
+        fetchAntigravitySessionInfo({ modelId: "gemini-4-neon", signal: ac.signal }),
+      ),
+    ).toBe(0.25)
+    await settle()
+
+    expect(quotaCalls(seen)).toBe(1)
+  })
+
+  test("the slot abort signal does not cancel the background probe", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen, {
+      delayMs: 30,
+      quotaBodies: [quotaBody(0.75), quotaBody(0.2)],
+    })
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    const ac = new AbortController()
+    await slotRead({ signal: ac.signal })
+    ac.abort()
+
+    await until(() => cachedUtilization() === 0.8, "refreshed utilization")
+    expect(quotaCalls(seen)).toBe(2)
+  })
+
+  test("the boot abort signal is not kept for later re-primes", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const boot = new AbortController()
+    await primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      signal: boot.signal,
+      networkClient: fakeNetwork(seen, { quotaBodies: [quotaBody(0.75), quotaBody(0.45)] }),
+    })
+    boot.abort()
+
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    await slotRead()
+    await until(() => cachedUtilization() === 0.55, "refreshed utilization")
+    expect(quotaCalls(seen)).toBe(2)
+  })
+
+  test("clearAntigravitySessionUsage forgets the remembered prime context", async () => {
+    setSystemTime(new Date(T0))
+    primeHome()
+    const seen: SeenRequest[] = []
+    const client = fakeNetwork(seen)
+    await primeAntigravitySessionInfo({ modelId: "gemini-4-neon", networkClient: client })
+
+    clearAntigravitySessionUsage()
+    setSystemTime(new Date(T0 + AFTER_TTL))
+    expect(await slotRead({ networkClient: client })).toBeNull()
+    await settle()
+
+    expect(quotaCalls(seen)).toBe(1)
+  })
+})
+
+describe("primeAntigravitySessionInfo with explicit auth", () => {
+  test("uses the OAuth token of the auth argument and reads no store", async () => {
+    process.env.MINIMAL_AGENT_HOME = join(tmpdir(), "agy-missing-dir-does-not-exist")
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo(
+      { modelId: "gemini-4-neon", networkClient: fakeNetwork(seen) },
+      { kind: "oauth", token: "tok-explicit" } as Parameters<typeof primeAntigravitySessionInfo>[1],
+    )
+
+    const quotaCall = seen.find((r) => r.url.includes(":retrieveUserQuotaSummary"))
+    expect(quotaCall?.headers?.authorization).toBe("Bearer tok-explicit")
+    expect(fetchAntigravitySessionInfo()?.quota?.windows).toHaveLength(1)
+  })
+
+  test("uses the key of an api-key auth argument", async () => {
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo(
+      { modelId: "gemini-4-neon", networkClient: fakeNetwork(seen) },
+      { kind: "api-key", key: "key-explicit" } as Parameters<typeof primeAntigravitySessionInfo>[1],
+    )
+
+    const quotaCall = seen.find((r) => r.url.includes(":retrieveUserQuotaSummary"))
+    expect(quotaCall?.headers?.authorization).toBe("Bearer key-explicit")
+  })
+
+  test("an auth argument with no token makes no request", async () => {
+    const seen: SeenRequest[] = []
+    await primeAntigravitySessionInfo(
+      { modelId: "gemini-4-neon", networkClient: fakeNetwork(seen) },
+      { kind: "oauth", token: "" } as Parameters<typeof primeAntigravitySessionInfo>[1],
+    )
+
+    expect(seen).toEqual([])
+    expect(fetchAntigravitySessionInfo()).toBeUndefined()
+  })
+})
+
+describe("accumulateAntigravityUsage", () => {
+  test("starts empty, then adds each response to the process totals", () => {
+    expect(getAntigravitySessionUsage()).toBeNull()
+
+    setSystemTime(new Date(T0))
+    accumulateAntigravityUsage({ inputTokens: 100, outputTokens: 20 })
+    expect(getAntigravitySessionUsage()).toEqual({ inputTokens: 100, outputTokens: 20, at: T0 })
+
+    setSystemTime(new Date(T0 + 5_000))
+    accumulateAntigravityUsage({ inputTokens: 50, outputTokens: 7 })
+    expect(getAntigravitySessionUsage()).toEqual({
+      inputTokens: 150,
+      outputTokens: 27,
+      at: T0 + 5_000,
+    })
+
+    clearAntigravitySessionUsage()
+    expect(getAntigravitySessionUsage()).toBeNull()
   })
 })

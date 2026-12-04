@@ -110,8 +110,12 @@ with a 60 s cache, so a new model works without a release.
 | Account email (login, `auth-status plan`) | `GET https://www.googleapis.com/oauth2/v2/userinfo` |
 | Tier and project id                       | `POST /v1internal:loadCodeAssist`                   |
 | Model catalog                             | `POST /v1internal:fetchAvailableModels`             |
-| Quota (status bar, `auth-status plan`)    | `POST /v1internal:retrieveUserQuotaSummary`         |
+| Quota (status bar, `auth-status plan`)    | `POST /v1internal:retrieveUserQuotaSummary` (1)     |
 | Inference (SSE)                           | `POST /v1internal:streamGenerateContent?alt=sse`    |
+
+(1) The status bar reads a cache. A read starts a background refresh when
+the cache is older than 60 s or a window reset time is past. The refresh runs
+at most one time in 60 s.
 
 The `/v1internal:` paths are on `https://daily-cloudcode-pa.googleapis.com`.
 The plugin contacts no other host. The browser opens

@@ -11,6 +11,12 @@
  * `fetchSessionInfo` itself makes no network call, as the host contract
  * requires. `primeSessionInfo` is the background probe that fills the cache.
  *
+ * The host primes only one time, at boot. So when `fetchSessionInfo` finds a
+ * stale cache (older than the TTL, or a window whose reset time is past), it
+ * starts a background re-prime with the context of the boot prime, and it
+ * returns the old snapshot at once. The next redraw shows the new data.
+ * Without this, the footer showed the boot snapshot for the full session.
+ *
  * @module llm/providers/antigravity/session-info
  */
 
@@ -42,6 +48,16 @@ let quotaCache: { at: number; info: ProviderSessionInfo } | null = null
 
 /** Single-flight guard for concurrent cold-start probes. */
 let inFlightPrime: Promise<void> | null = null
+
+/** Start time of the last probe that ran. Throttles background re-primes. */
+let lastPrimeAttemptAt = 0
+
+/**
+ * The context of the last prime, without its abort signal. A background
+ * re-prime uses it, so it selects the same stored credential as the boot prime.
+ * `null` until a prime runs: then a read stays cache-only.
+ */
+let rememberedPrimeCtx: ProviderSessionContext | null = null
 
 /** Cache lifetime of the quota probe. */
 const QUOTA_TTL_MS = 60_000
@@ -83,6 +99,8 @@ export function clearAntigravitySessionUsage(): void {
   sessionUsage = null
   quotaCache = null
   inFlightPrime = null
+  lastPrimeAttemptAt = 0
+  rememberedPrimeCtx = null
 }
 
 /** Resolve the host auth store path. */
@@ -181,8 +199,46 @@ export function antigravitySessionInfoFromQuota(
   }
 }
 
-/** Read the cached plan quota. No network call. */
-export function fetchAntigravitySessionInfo(): ProviderSessionInfo | undefined {
+/**
+ * Is the cached quota still good at `now`? False when the cache is empty,
+ * older than {@link QUOTA_TTL_MS}, or when the reset time of a window is past.
+ * A past reset means the shown utilization is wrong, whatever the cache age.
+ */
+function quotaIsFresh(now: number): boolean {
+  if (!quotaCache) return false
+  if (now - quotaCache.at >= QUOTA_TTL_MS) return false
+  const windows = quotaCache.info.quota?.windows ?? []
+  return !windows.some((w) => w.resetAtMs !== undefined && w.resetAtMs <= now)
+}
+
+/**
+ * Start a background re-prime when the cache is stale. Never blocks and never
+ * throws. It does nothing before the first prime, while a probe runs, or when
+ * the last probe started less than {@link QUOTA_TTL_MS} before. The throttle
+ * stops a failing backend from getting a request on each redraw.
+ */
+function maybeRefreshInBackground(ctx: ProviderSessionContext | undefined, now: number): void {
+  if (!rememberedPrimeCtx || inFlightPrime) return
+  if (ctx?.signal?.aborted) return
+  if (quotaIsFresh(now)) return
+  if (now - lastPrimeAttemptAt < QUOTA_TTL_MS) return
+  // The slot abort signal is not given to the probe: the slot timeout would
+  // cancel it. The probe keeps its own PRIME_TIMEOUT_MS bound.
+  const next: ProviderSessionContext = {
+    ...rememberedPrimeCtx,
+    ...(ctx?.networkClient ? { networkClient: ctx.networkClient } : {}),
+  }
+  void primeAntigravitySessionInfo(next).catch(() => undefined)
+}
+
+/**
+ * Read the cached plan quota. No network call on this path: a stale cache
+ * starts a background re-prime, and this read gives the old snapshot.
+ */
+export function fetchAntigravitySessionInfo(
+  ctx?: ProviderSessionContext,
+): ProviderSessionInfo | undefined {
+  maybeRefreshInBackground(ctx, Date.now())
   return quotaCache?.info
 }
 
@@ -196,10 +252,13 @@ export async function primeAntigravitySessionInfo(
   auth?: ProviderAuth,
 ): Promise<void> {
   if (ctx.signal?.aborted) return
+  const { signal: _callerSignal, ...reusable } = ctx
+  rememberedPrimeCtx = reusable
   const now = Date.now()
-  if (quotaCache && now - quotaCache.at < QUOTA_TTL_MS) return
+  if (quotaIsFresh(now)) return
   if (inFlightPrime) return inFlightPrime
 
+  lastPrimeAttemptAt = now
   const run = (async () => {
     const networkClient = (ctx.networkClient as NetworkClient | undefined) ?? fetchNetworkClient
     const signal = primeSignal(ctx.signal)
