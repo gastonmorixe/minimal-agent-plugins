@@ -460,4 +460,30 @@ describe("renderRoster — agent name in the list", () => {
     const out = noAnsi(renderRosterDisplay([row({ name: "Jerry" })]))
     expect(out).toContain(`Jerry (d08087c1)`)
   })
+
+  test("display roster aligns columns and never wraps past the width", () => {
+    const rows: RosterRow[] = [
+      row({ name: "Rachel", short: "a59f47bf", activity: "x".repeat(200) }),
+      { ...row({ name: "Amy", short: "fe1ba0f2", cwd: "/u/app" }), isSelf: true },
+      row({ name: "Kyle", short: "b4879aa5", cwd: "/u/web-home", model: "m" }),
+    ]
+    const width = 80
+    const lines = noAnsi(renderRosterDisplay(rows, width))
+      .split("\n")
+      .filter((l) => l.length > 0)
+    expect(lines).toHaveLength(3)
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(width)
+    // The status and model columns start at the same cell on every row.
+    const statusCols = lines.map((l) => l.indexOf("idle"))
+    expect(new Set(statusCols).size).toBe(1)
+    const modelCols = [
+      lines[0]!.indexOf("claude"),
+      lines[1]!.indexOf("claude"),
+      lines[2]!.indexOf(" m ") + 1,
+    ]
+    expect(new Set(modelCols).size).toBe(1)
+    // The first column has no extra indent (the host frame owns the gutter).
+    for (const l of lines) expect(l.startsWith("●")).toBe(true)
+    expect(lines[0]).toContain("…")
+  })
 })

@@ -6,6 +6,8 @@
  * @module lib/render
  */
 
+import { displayWidth, truncateDisplayWidth } from "@minimal-agent/core/plugin-api/utils/term-width"
+
 import type { Envelope } from "./envelope.ts"
 import type { Liveness } from "./liveness.ts"
 import { livenessLabel } from "./liveness.ts"
@@ -150,25 +152,66 @@ const VERDICT_COLOR: Record<Liveness["status"], (s: string) => string> = {
   offline: gray,
 }
 
-/** ANSI roster for the transcript. */
-export function renderRosterDisplay(rows: readonly RosterRow[]): string {
+/** Cells the host tool frame takes on each body row (`  │ ` gutter plus a right margin). */
+const ROSTER_FRAME_CELLS = 6
+
+/** Body width for the roster: terminal columns minus the host frame. */
+function rosterWidth(): number {
+  const c = (process.stdout as unknown as { columns?: number }).columns
+  const cols = typeof c === "number" && c > 0 ? c : 100
+  return Math.max(20, cols - ROSTER_FRAME_CELLS)
+}
+
+/** Right-pad a styled cell to a visible width. */
+function padCell(s: string, width: number): string {
+  const w = displayWidth(s)
+  return w >= width ? s : s + " ".repeat(width - w)
+}
+
+/**
+ * ANSI roster for the transcript.
+ *
+ * One row per peer, in aligned columns: dot, label, status, model, cwd. The
+ * activity and age fill the rest of the row. Each row is cut to `width` cells,
+ * so the host never wraps a row into the gutter.
+ */
+export function renderRosterDisplay(rows: readonly RosterRow[], width = rosterWidth()): string {
   if (rows.length === 0) return padDisplayBody(dim("no other sessions"))
-  const lines: string[] = []
-  for (const row of rows) {
+  const cells = rows.map((row) => {
     const r = row.record
     const paint = VERDICT_COLOR[row.liveness.status]
-    const verdict = paint(`●`)
+    const name = r.name ? sanitizeTerminalLine(r.name) : undefined
     const self = row.isSelf ? dim(" (you)") : ""
-    const label = peerLabelDisplay(r.short, r.name)
-    const where = gray(baseName(r.cwd) || "?")
-    const act = r.activity ? dim(` · ${r.activity}`) : ""
-    const seen = row.liveness.status === "online" ? "" : dim(` · ${ago(row.liveness.ageMs)}`)
     const cid = shortComputerId(r.computerId)
-    const remote = row.isRemote ? dim(` (Remote${cid ? ` ${cid}` : ""})`) : ""
-    lines.push(
-      `  ${verdict} ${label}${self}${remote}  ${paint(livenessLabel(row.liveness).padEnd(7))} ${dim(r.model || "?")}  ${where}${act}${seen}`,
-    )
-  }
+    const remote = row.isRemote ? dim(` (Remote${cid ? ` ${sanitizeTerminalLine(cid)}` : ""})`) : ""
+    const tail: string[] = []
+    if (r.activity) tail.push(sanitizeTerminalLine(r.activity))
+    if (row.liveness.status !== "online") tail.push(ago(row.liveness.ageMs))
+    return {
+      dot: paint("●"),
+      label: `${peerLabelDisplay(sanitizeTerminalLine(r.short), name)}${self}${remote}`,
+      status: paint(livenessLabel(row.liveness)),
+      model: dim(r.model ? sanitizeTerminalLine(r.model) : "?"),
+      where: gray(sanitizeTerminalLine(baseName(r.cwd)) || "?"),
+      tail: tail.join(" · "),
+    }
+  })
+  const colW = (key: "label" | "status" | "model" | "where"): number =>
+    Math.max(...cells.map((c) => displayWidth(c[key])))
+  const wLabel = colW("label")
+  const wStatus = colW("status")
+  const wModel = colW("model")
+  const wWhere = colW("where")
+  const lines = cells.map((c) => {
+    const head = [
+      `${c.dot} ${padCell(c.label, wLabel)}`,
+      padCell(c.status, wStatus),
+      padCell(c.model, wModel),
+      padCell(c.where, wWhere),
+    ].join("  ")
+    const row = c.tail ? `${head}  ${dim(`· ${c.tail}`)}` : head.trimEnd()
+    return truncateDisplayWidth(row, width, "…")
+  })
   return padDisplayBody(lines.join("\n"))
 }
 
