@@ -235,23 +235,42 @@ export function rowView(
 }
 
 /**
+ * The maximum time in ms that the host computes a frame before its frame time
+ * (the prefetch lead). See `LiveAreaHandlerContext.nowMs` in core: a call can
+ * start up to 400 ms before its frame.
+ */
+export const LEAD_MS = 400
+
+/**
  * The clock of a row: time since the start, frozen at the end of the job.
  *
- * A running clock is `nowMs - start`, floored to the second. The frozen clock
- * is `end - start`, rounded UP to the second. Thus the clock never goes back
- * when the job ends. The host can render a frame `T` up to 1000 ms before `T`
- * (the prefetch lead). If the job ends at `E` in that lead, the frame `T`
- * shows the running clock `T - start`, and `T - E < 1000`. For each `x` and
- * each `d` in `[0, 1)`, `floor(x + d) <= ceil(x)`, so the frozen clock of the
- * next frame is not less than the last running clock. The rule needs no state.
- * The cost: a frozen clock can show up to 1 s more than the real run time.
+ * Let `S` be the start, `E` the end and `T` the frame time (`nowMs`, a whole
+ * second). A running clock is `floor(T - S)`. The frozen clock is
+ * `floor(E - S + LEAD_MS)`. All values are in seconds here.
+ *
+ * Proof that the clock never goes back when the job ends. Let `T` be the
+ * frame of the last call that shows the running clock. That call started at a
+ * real time `r < E`, because the record still ran.
+ * - A periodic call, or an event in the last `LEAD_MS` before `T`, starts at
+ *   `r >= T - LEAD_MS`. Thus `T - LEAD_MS < E`.
+ * - An event outside that window gets `T = floor(r) <= r < E`.
+ * In both cases `T < E + LEAD_MS`, thus `floor(T - S) <= floor(E - S + LEAD_MS)`.
+ * The frozen clock is never less than the last running clock.
+ *
+ * The final step is +0 or +1. The periodic call for the last whole second
+ * `T' < E + LEAD_MS` starts before `E` and shows `floor(T' - S)`. As
+ * `T' > E + LEAD_MS - 1`, that clock is at least the frozen clock minus 1.
+ *
+ * The frozen clock shows at most `LEAD_MS` more than the real run time (the
+ * old rule rounded up, thus up to 1 s more, and stepped +2). The rule needs
+ * no state.
  */
 export function rowClock(r: JobRecord, nowMs: number): string {
   const start = Date.parse(r.spawnedAt)
   if (!Number.isFinite(start)) return clock(0)
   const end = endedMs(r.status)
   if (end === undefined) return clock(nowMs - start)
-  return clock(Math.ceil((end - start) / 1000) * 1000)
+  return clock(Math.floor((end - start + LEAD_MS) / 1000) * 1000)
 }
 
 // ---------------------------------------------------------------------------

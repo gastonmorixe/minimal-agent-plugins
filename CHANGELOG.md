@@ -14,14 +14,16 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   `ctx.nowMs` from the live-area host, else `Date.now()` floored to the
   second (`lib/frame-now.ts`). Logic keeps `Date.now()`. All clocks on
   screen then change in the same frame, with no skip and no repeat.
-  The frozen clock of a finished Jobs row rounds up to the whole second,
-  so the clock does not go back when a job ends in the prefetch lead.
+  The frozen clock of a finished Jobs row is `floor(E - S + 400 ms)`, so
+  the clock does not go back when a job ends in the prefetch lead.
 - 2026-12-06: **Jobs live-test polish** (`ma-background-plugin`,
   `ma-sub-agents-plugin`). Every running dot blinks at 1 Hz with a phase
   of 0 or 1 from its id (no 2-5 s periods). The bar normalizer finds
   `[## ] 10%`, `[##> ]`, `[==== ]`, `|█ |`, `######` at each fill level.
   A finished row stays on screen for at least its hold (8 s / 60 s) and
-  at most 1 s more.
+  at most 1 s more. The final clock of a finished job adds the 400 ms
+  prefetch lead and floors (it rounded up before): it is at most 0.4 s
+  over the real run time, and its last step is +0 or +1, not +2.
 - 2026-12-06: **The fleet widget has no truecolor fade.** The dot is a
   plain 1 Hz `●`/`○` blink, the same as the Jobs widget and the CLI tool
   tree.

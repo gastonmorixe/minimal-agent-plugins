@@ -15,6 +15,7 @@ import {
   FAILURE_HOLD_MS,
   HOLD_SLACK_MS,
   isShown,
+  LEAD_MS,
   renderWidget,
   rowClock,
   rowState,
@@ -106,8 +107,10 @@ describe("the row clock", () => {
     for (let i = 0; i < 2_000; i++) {
       const frameT = NOW + Math.floor(rand() * 60) * 1000
       const spawn = frameT - 1_000 - Math.floor(rand() * 600_000)
-      // The job ends 150 ms (or a random lead up to 999 ms) before the frame T.
-      const end = frameT - (i % 2 === 0 ? 150 : 1 + Math.floor(rand() * 999))
+      // The job ends 150 ms (or a random time of 0..399 ms) before the frame T.
+      // The frame T shows the running clock, so it was computed before E,
+      // that is at most LEAD_MS before T.
+      const end = frameT - (i % 2 === 0 ? 150 : Math.floor(rand() * LEAD_MS))
       const over = { spawnedAt: new Date(spawn).toISOString() }
       const shown = rowClock(rec("j1", running, over), frameT)
       const endedAt = new Date(end).toISOString()
@@ -117,16 +120,76 @@ describe("the row clock", () => {
       }
     }
   })
-  test("a frozen clock rounds up, a running clock floors", () => {
+  /** A small seeded random source, so that a failure repeats. */
+  const seeded = (start: number) => {
+    let seed = start
+    return (): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed / 2_147_483_648
+    }
+  }
+  /**
+   * The host model of one job. A periodic call for the frame `T` (a whole
+   * second) starts at `T - LEAD_MS`. An event call at the real time `r` gets
+   * the next frame time when `r` is in the last `LEAD_MS` before it (a lead of
+   * 0..400 ms), else `floor(r)`. A call before `E` sees the running record.
+   * Gives the clocks of all calls in call order, and the index of the first
+   * call that sees the end.
+   */
+  const hostCalls = (spawn: number, end: number, events: number[]) => {
+    const over = { spawnedAt: new Date(spawn).toISOString() }
+    const endedAt = new Date(end).toISOString()
+    const done = rec("j1", { kind: "exited", endedAt, exitCode: 0 }, over)
+    const calls: Array<{ at: number; frame: number }> = []
+    for (let t = Math.ceil(spawn / 1000) * 1000; t - LEAD_MS < end + 2_000; t += 1000) {
+      calls.push({ at: t - LEAD_MS, frame: t })
+    }
+    for (const r of events) {
+      const next = Math.floor(r / 1000) * 1000 + 1000
+      calls.push({ at: r, frame: r >= next - LEAD_MS ? next : Math.floor(r / 1000) * 1000 })
+    }
+    calls.sort((x, y) => x.at - y.at)
+    const clocks = calls.map((c) =>
+      secs(rowClock(c.at < end ? rec("j1", running, over) : done, c.frame)),
+    )
+    return { clocks, first: calls.findIndex((c) => c.at >= end) }
+  }
+  test("the final clock step is +0 or +1 with periodic and event calls", () => {
+    const rand = seeded(4_242)
+    for (let i = 0; i < 3_000; i++) {
+      const spawn = NOW + Math.floor(rand() * 60_000)
+      const end = spawn + 2_000 + Math.floor(rand() * 20_000)
+      // Events near the end, with leads of 0..400 ms before a frame.
+      const events = Array.from({ length: 6 }, () => end - 1_500 + Math.floor(rand() * 3_000))
+      if (i % 4 === 0)
+        events.push(Math.ceil(end / 1000) * 1000 - Math.floor(rand() * (LEAD_MS + 1)))
+      const { clocks, first } = hostCalls(spawn, end, events)
+      const step = (clocks[first] ?? 0) - Math.max(...clocks.slice(0, first))
+      expect(step).toBeGreaterThanOrEqual(0)
+      expect(step).toBeLessThanOrEqual(1)
+      // After the end, the clock does not change.
+      for (const c of clocks.slice(first)) expect(c).toBe(clocks[first] ?? -1)
+    }
+  })
+  test("a frozen clock exceeds the real run time by at most 400 ms", () => {
+    const rand = seeded(9_001)
+    for (let i = 0; i < 3_000; i++) {
+      const spawn = NOW + Math.floor(rand() * 60_000)
+      const end = spawn + Math.floor(rand() * 600_000)
+      const over = { spawnedAt: new Date(spawn).toISOString() }
+      const done = rec("j1", { kind: "stopped", endedAt: new Date(end).toISOString() }, over)
+      expect(secs(rowClock(done, end + 5_000)) * 1000).toBeLessThanOrEqual(end - spawn + LEAD_MS)
+    }
+  })
+  test("a frozen clock adds the lead, a running clock floors", () => {
     const at = (ms: number) => new Date(NOW + ms).toISOString()
     const over = { spawnedAt: at(0) }
+    const stopped = (ms: number) => rec("j1", { kind: "stopped", endedAt: at(ms) }, over)
     expect(rowClock(rec("j1", running, over), NOW + 9_850)).toBe("0:09")
-    expect(rowClock(rec("j1", { kind: "stopped", endedAt: at(9_850) }, over), NOW + 20_000)).toBe(
-      "0:10",
-    )
-    expect(rowClock(rec("j1", { kind: "stopped", endedAt: at(9_000) }, over), NOW + 20_000)).toBe(
-      "0:09",
-    )
+    expect(rowClock(stopped(2_500), NOW + 20_000)).toBe("0:02")
+    expect(rowClock(stopped(2_700), NOW + 20_000)).toBe("0:03")
+    expect(rowClock(stopped(9_850), NOW + 20_000)).toBe("0:10")
+    expect(rowClock(stopped(9_000), NOW + 20_000)).toBe("0:09")
   })
 })
 
