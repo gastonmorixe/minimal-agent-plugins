@@ -14,7 +14,7 @@
  * (`quiet m:ss`, `stalled m:ss`, `exit N`, `timed out`, `stopped`).
  *
  * A finished row stays for a hold time (8 s for success, 60 s for the other
- * ends), then it goes. The widget is `null` when no row is left.
+ * ends, plus at most 1 s of frame slack), then it goes. The widget is `null` when no row is left.
  *
  * Every state has a glyph and a word, so the panel is clear without color
  * (`NO_COLOR` gives the plain style slots). The functions here are pure: the
@@ -26,7 +26,7 @@
 import { displayWidth } from "@minimal-agent/core/plugin-api/utils/term-width"
 
 import type { Activity } from "./activity.ts"
-import { blinkDot, blinkPattern, cut, HEADER_BLINK } from "./blink.ts"
+import { blinkDot, blinkPhase, cut, HEADER_PHASE } from "./blink.ts"
 import { type BgLiveConfig, defaultLiveConfig } from "./config.ts"
 import { clock } from "./duration.ts"
 import { slots } from "./style.ts"
@@ -105,13 +105,30 @@ export function holdMs(s: JobStatus): number {
 }
 
 /**
+ * The slack of the hold time: one frame. See {@link isShown}.
+ */
+export const HOLD_SLACK_MS = 1000
+
+/**
  * True when the job has a row at `nowMs`: it runs, or it ended less than its
- * hold time ago. A finished job with no valid end time has no row.
+ * hold time plus {@link HOLD_SLACK_MS} ago. A finished job with no valid end
+ * time has no row.
+ *
+ * Why the slack: `nowMs` is the frame time `T`, a whole second. The host
+ * runs this code for frame `T` up to 400 ms before `T` (the prefetch lead)
+ * and paints the frame at `T`. The job ends at a random ms `E`. The first
+ * frame that shows the end is `ceil(E + lead)`, that is `ceil(E)` or
+ * `ceil(E) + 1`. With the plain rule `T - E < hold`, the first frame with no
+ * row is `ceil(E) + hold`, so the row was on screen for `hold - 1 s` or
+ * `hold` (live test: ✔ 6.86 s, ✘ 58.95 s). With one frame of slack, the
+ * first frame with no row is `ceil(E) + hold + 1 s`. Thus the row is on
+ * screen for `hold` or `hold + 1 s`: never less than the hold, and at most
+ * 1 s more.
  */
 export function isShown(r: JobRecord, nowMs: number): boolean {
   if (r.status.kind === "running") return true
   const end = endedMs(r.status)
-  return end !== undefined && nowMs - end < holdMs(r.status)
+  return end !== undefined && nowMs - end < holdMs(r.status) + HOLD_SLACK_MS
 }
 
 /** The number in a job id (`j10` is 10), for the row order. */
@@ -284,7 +301,7 @@ function rowGlyph(id: string, state: RowState, nowMs: number): string {
   switch (state) {
     case "run":
     case "quiet":
-      return blinkDot(blinkPattern(id), nowMs)
+      return blinkDot(blinkPhase(id), nowMs)
     case "stall":
       return paint(stateColor(state), "○")
     case "ok":
@@ -326,7 +343,7 @@ function countStates(states: readonly RowState[]): Counts {
 
 /** The header glyph: `●` (blink) if a job runs, else `✘`, else `■`, else `✔`. */
 function headerGlyph(c: Counts, nowMs: number): string {
-  if (c.running > 0) return blinkDot(HEADER_BLINK, nowMs)
+  if (c.running > 0) return blinkDot(HEADER_PHASE, nowMs)
   if (c.failed + c.timedOut > 0) return paint(slots.palette.red, "✘")
   if (c.stopped > 0) return paint(slots.codes.DIM, "■")
   return paint(slots.palette.green, "✔")

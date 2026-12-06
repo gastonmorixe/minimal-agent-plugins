@@ -13,20 +13,18 @@ import { truncateDisplayWidth } from "@minimal-agent/core/plugin-api/utils/term-
 
 import { slots } from "./style.ts"
 
-/** One blink frame lasts this long. */
+/** One blink frame lasts this long. A full cycle is two frames. */
 export const BLINK_FRAME_MS = 1000
 
-/** The blink rhythm of a row: `period` frames for each cycle, moved by `phase` frames. */
-export interface BlinkPattern {
-  readonly period: number
-  readonly phase: number
-}
+/**
+ * The blink phase of a dot, `0` or `1`. A dot of phase `p` shows `●` in the
+ * seconds where `(second + p) % 2 === 0`, and `○` in the other seconds. This
+ * is the rule of the CLI tool tree (`blinkDot` in `src/ui/status/tool-tree.ts`).
+ */
+export type BlinkPhase = 0 | 1
 
-/** The header dot: a plain on and off cycle of two frames. */
-export const HEADER_BLINK: BlinkPattern = { period: 2, phase: 0 }
-
-/** The cycle lengths (in frames) that a row can get. */
-const BLINK_PERIODS = [2, 3, 4, 5] as const
+/** The phase of the header dot. */
+export const HEADER_PHASE: BlinkPhase = 0
 
 /** FNV-1a hash of a string (32 bit). Ids that are different by one char get far values. */
 function fnv1a(text: string): number {
@@ -39,24 +37,28 @@ function fnv1a(text: string): number {
 }
 
 /**
- * The blink rhythm of a row, from a stable hash of the job id. The period and
- * the phase both come from the hash, so the rows do not blink together.
+ * The blink phase of a row, fixed for each id. All rows blink at 1 Hz (1 s
+ * `●`, 1 s `○`). The CLI tool tree gives its first row the phase opposite to
+ * the header and flips the phase on each next row. The ids here are numbered
+ * (`j1`, `j2`, `A7`) and the rows come in id order, so the parity of the id
+ * number gives the same alternation: `j1` is phase 1 (opposite to the header),
+ * `j2` is phase 0. An id with no number uses one bit of a stable hash. The
+ * phase does not change when a different row goes, so no dot jumps.
  */
-export function blinkPattern(id: string): BlinkPattern {
-  const h = fnv1a(id)
-  const period = BLINK_PERIODS[h % BLINK_PERIODS.length] ?? 2
-  const phase = Math.floor(h / BLINK_PERIODS.length) % period
-  return { period, phase }
+export function blinkPhase(id: string): BlinkPhase {
+  const digits = /\d+/.exec(id)?.[0]
+  if (digits !== undefined) return (Number(digits.at(-1)) % 2) as BlinkPhase
+  return (fnv1a(id) & 1) as BlinkPhase
 }
 
 /**
- * The blink dot at `nowMs`, in the sky color. In each cycle of `period`
- * frames, the first `ceil(period / 2)` frames show `●`, the other frames `○`.
+ * The blink dot at `nowMs`, in the sky color: `●` when
+ * `(frame + phase) % 2 === 0`, else `○`. The glyph changes only at a whole
+ * second.
  */
-export function blinkDot(pattern: BlinkPattern, nowMs: number): string {
+export function blinkDot(phase: BlinkPhase, nowMs: number): string {
   const frame = Math.floor(nowMs / BLINK_FRAME_MS)
-  const at = (((frame + pattern.phase) % pattern.period) + pattern.period) % pattern.period
-  const on = at < Math.ceil(pattern.period / 2)
+  const on = (((frame + phase) % 2) + 2) % 2 === 0
   return slots.color(true, slots.palette.sky, on ? "●" : "○")
 }
 

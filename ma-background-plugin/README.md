@@ -102,12 +102,17 @@ appends a short dim tail of its most recent lines.
 
 - The clock is `m:ss` (then `1h02`) and ticks each second.
 - The text after `›` is the last clean output line of the job: no escape
-  codes, no control chars, a `\r` progress bar as `██████░░░░ 51% · …`, and
+  codes, no control chars, a progress bar as `██████░░░░ 51% · …`, and
   text that looks like a secret (tokens, keys, passwords) masked as `••••`.
-- A blinking `●`/`○` means the job runs. After 30 s with no output the row
+  A bar is a bar run next to a percent: `[## ] 10%`, `[==> ] 30%`,
+  `|█████ | 50%`, `###### 60%`, `51%[=====> ]`, at each fill level. Text
+  such as `CPU 45%` stays text.
+- A `●`/`○` that blinks at 1 Hz (1 s on, 1 s off) means the job runs. Rows
+  next to each other blink in opposite phase. After 30 s with no output the row
   says `quiet m:ss`. After 2 min it says `stalled m:ss` with a steady gold `○`.
 - `✔` exit 0, `✘` non-zero exit, `⧗` timed out, `■` stopped. A success row
-  stays 8 s, a failure, timeout or stopped row stays 60 s. Then it goes. The
+  stays 8 s, a failure, timeout or stopped row stays 60 s (at least that long
+  on screen, and at most 1 s more). Then it goes. The
   panel has no rows when no row is left.
 - Max 6 rows below the header, then `╰ +N more · K stalled`.
 - The slot repaints at once on `bgjob.didExit`. No row is wider than the

@@ -55,9 +55,9 @@ const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   // log really grew. `nowMs` is the frame time of the host: the clocks, the
   // blink, the quiet and stalled states, and the hold time of a finished row
   // use it. Thus the state of a row and its m:ss text agree in one frame. The
-  // frame time can be up to about 400 ms in the future, so a finished row can
-  // go at most that much early. Without a host `nowMs`, the frame time is the
-  // real time floored to the second, so a row stays less than 1 s longer.
+  // frame time can be up to about 400 ms in the future. The hold rule has one
+  // frame of slack for this (`isShown`), so a finished row stays for at least
+  // its full hold time and at most 1 s more.
   const realMs = Date.now()
   const nowMs = frameNow(ctx, realMs)
   // Probe only the jobs that have a row. Each probe is one stat, and a

@@ -7,12 +7,13 @@ import { TEST_TERMINAL_KIT } from "../../scripts/ui/test-terminal-kit.ts"
 import setup from "../ui/setup.ts"
 
 import type { Activity } from "./activity.ts"
-import { BLINK_FRAME_MS, blinkDot, blinkPattern } from "./blink.ts"
+import { BLINK_FRAME_MS, blinkDot, blinkPhase } from "./blink.ts"
 import { defaultLiveConfig } from "./config.ts"
 import { PREVIEW_NOW, renderScene, SCENES } from "./panel.fixture.ts"
 import {
   compareIds,
   FAILURE_HOLD_MS,
+  HOLD_SLACK_MS,
   isShown,
   renderWidget,
   rowClock,
@@ -132,8 +133,8 @@ describe("the row clock", () => {
 describe("the hold time", () => {
   test("a success row stays 8 s", () => {
     const at = (ms: number) => rec("j1", { kind: "exited", endedAt: endedAgo(ms), exitCode: 0 })
-    expect(isShown(at(SUCCESS_HOLD_MS - 1), NOW)).toBe(true)
-    expect(isShown(at(SUCCESS_HOLD_MS), NOW)).toBe(false)
+    expect(isShown(at(SUCCESS_HOLD_MS + HOLD_SLACK_MS - 1), NOW)).toBe(true)
+    expect(isShown(at(SUCCESS_HOLD_MS + HOLD_SLACK_MS), NOW)).toBe(false)
   })
   test("failure, timeout, stopped and orphaned rows stay 60 s", () => {
     const kinds: Array<(e: string) => JobStatus> = [
@@ -143,8 +144,45 @@ describe("the hold time", () => {
       (e) => ({ kind: "orphaned", endedAt: e, reason: "gone" }),
     ]
     for (const k of kinds) {
-      expect(isShown(rec("j1", k(endedAgo(FAILURE_HOLD_MS - 1))), NOW)).toBe(true)
-      expect(isShown(rec("j1", k(endedAgo(FAILURE_HOLD_MS))), NOW)).toBe(false)
+      expect(isShown(rec("j1", k(endedAgo(FAILURE_HOLD_MS + HOLD_SLACK_MS - 1))), NOW)).toBe(true)
+      expect(isShown(rec("j1", k(endedAgo(FAILURE_HOLD_MS + HOLD_SLACK_MS))), NOW)).toBe(false)
+    }
+  })
+  test("frame-time model: a finished row is on screen for hold to hold + 1 s", () => {
+    // The host computes frame T (a whole second) at the real time T - lead,
+    // with a lead of 0..400 ms (the prefetch), and paints it at T. The job
+    // ends at a random ms E. Before the compute time reaches E, the record
+    // still runs. The row is on screen from the first painted frame with the
+    // end glyph to the first painted frame with no row.
+    let seed = 777
+    const rand = (): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed / 2_147_483_648
+    }
+    const ok = (e: string): JobStatus => ({ kind: "exited", endedAt: e, exitCode: 0 })
+    const fail = (e: string): JobStatus => ({ kind: "exited", endedAt: e, exitCode: 3 })
+    for (const [make, hold] of [
+      [ok, SUCCESS_HOLD_MS],
+      [fail, FAILURE_HOLD_MS],
+    ] as const) {
+      for (let i = 0; i < 500; i++) {
+        // A random end time with a random ms phase. Some ends are on a whole second.
+        const end =
+          NOW + Math.floor(rand() * 60_000) + (i % 10 === 0 ? 0 : 1 + Math.floor(rand() * 999))
+        const endedAt = new Date(end).toISOString()
+        let firstEnd: number | undefined
+        let gone: number | undefined
+        for (let t = Math.floor(end / 1000) * 1000; gone === undefined; t += 1000) {
+          const lead = i % 7 === 0 ? 400 : Math.floor(rand() * 401)
+          const status = t - lead < end ? running : make(endedAt)
+          const shown = isShown(rec("j1", status), t)
+          if (status.kind !== "running" && shown && firstEnd === undefined) firstEnd = t
+          if (firstEnd !== undefined && !shown) gone = t
+        }
+        const visible = (gone ?? 0) - (firstEnd ?? 0)
+        expect(visible).toBeGreaterThanOrEqual(hold)
+        expect(visible).toBeLessThanOrEqual(hold + 1000)
+      }
     }
   })
   test("a finished job with no valid end time has no row", () => {
@@ -152,8 +190,16 @@ describe("the hold time", () => {
   })
   test("the widget is null when no row is left", () => {
     const records = [
-      rec("j1", { kind: "exited", endedAt: endedAgo(SUCCESS_HOLD_MS + 1), exitCode: 0 }),
-      rec("j2", { kind: "exited", endedAt: endedAgo(FAILURE_HOLD_MS + 1), exitCode: 1 }),
+      rec("j1", {
+        kind: "exited",
+        endedAt: endedAgo(SUCCESS_HOLD_MS + HOLD_SLACK_MS + 1),
+        exitCode: 0,
+      }),
+      rec("j2", {
+        kind: "exited",
+        endedAt: endedAgo(FAILURE_HOLD_MS + HOLD_SLACK_MS + 1),
+        exitCode: 1,
+      }),
     ]
     expect(renderWidget(records, { nowMs: NOW })).toBeNull()
     expect(renderWidget([], { nowMs: NOW })).toBeNull()
@@ -161,7 +207,11 @@ describe("the hold time", () => {
   test("a held row leaves while a running row stays", () => {
     const records = [
       rec("j1", running),
-      rec("j2", { kind: "exited", endedAt: endedAgo(SUCCESS_HOLD_MS + 1), exitCode: 0 }),
+      rec("j2", {
+        kind: "exited",
+        endedAt: endedAgo(SUCCESS_HOLD_MS + HOLD_SLACK_MS + 1),
+        exitCode: 0,
+      }),
     ]
     const rows = lines(renderWidget(records, { nowMs: NOW }))
     expect(rows.length).toBe(2)
@@ -352,24 +402,41 @@ describe("the blink", () => {
     })
     return (w ?? "").split("\n")[1] ?? ""
   }
-  test("a quiet row blinks: two frames give ● and ○, as blinkDot(blinkPattern(id))", () => {
+  test("a quiet row blinks: two frames give ● and ○, as blinkDot(blinkPhase(id))", () => {
     const r = rec("j1", running)
     const frames = [0, 1, 2, 3, 4].map((i) => NOW + i * BLINK_FRAME_MS)
     const seen = new Set<string>()
     for (const t of frames) {
       const row = glyphAt(r, 40_000, t)
-      const dot = blinkDot(blinkPattern("j1"), t)
+      const dot = blinkDot(blinkPhase("j1"), t)
       expect(row).toContain(dot)
       expect(stripAnsi(row)).toContain("quiet 0:40")
       seen.add(stripAnsi(dot))
     }
     expect([...seen].sort()).toEqual(["○", "●"])
   })
+  test("every running row changes its dot every second (1 Hz)", () => {
+    const records = ["j1", "j2", "j3", "j10", "jx"].map((id) => rec(id, running))
+    const dotsAt = (nowMs: number): string[] =>
+      lines(renderWidget(records, { nowMs })).map((l) => (stripAnsi(l).match(/[●○]/) ?? [""])[0])
+    let prev = dotsAt(NOW)
+    expect(prev.length).toBe(records.length + 1)
+    for (let f = 1; f <= 10; f++) {
+      const next = dotsAt(NOW + f * BLINK_FRAME_MS)
+      next.forEach((d, i) => expect(d).not.toBe(prev[i]))
+      prev = next
+    }
+    // Rows next to each other in id order are not in step (j1, j2, j3).
+    const d = dotsAt(NOW)
+    expect(d[1]).not.toBe(d[0])
+    expect(d[2]).not.toBe(d[1])
+    expect(d[3]).not.toBe(d[2])
+  })
   test("a stalled row is a steady gold ○ at every frame", () => {
     const r = rec("j1", running)
     const gold = slots.color(true, slots.palette.gold, "○")
-    for (const t of [NOW, NOW + BLINK_FRAME_MS, NOW + 2 * BLINK_FRAME_MS]) {
-      const row = glyphAt(r, 200_000, t)
+    for (let f = 0; f < 6; f++) {
+      const row = glyphAt(r, 200_000, NOW + f * BLINK_FRAME_MS)
       expect(row).toContain(gold)
       expect(stripAnsi(row)).toMatch(/^╰ ○ j1 /)
     }

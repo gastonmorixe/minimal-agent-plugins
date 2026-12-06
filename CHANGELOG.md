@@ -16,6 +16,12 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   screen then change in the same frame, with no skip and no repeat.
   The frozen clock of a finished Jobs row rounds up to the whole second,
   so the clock does not go back when a job ends in the prefetch lead.
+- 2026-12-06: **Jobs live-test polish** (`ma-background-plugin`,
+  `ma-sub-agents-plugin`). Every running dot blinks at 1 Hz with a phase
+  of 0 or 1 from its id (no 2-5 s periods). The bar normalizer finds
+  `[## ] 10%`, `[##> ]`, `[==== ]`, `|█ |`, `######` at each fill level.
+  A finished row stays on screen for at least its hold (8 s / 60 s) and
+  at most 1 s more.
 - 2026-12-06: **The fleet widget has no truecolor fade.** The dot is a
   plain 1 Hz `●`/`○` blink, the same as the Jobs widget and the CLI tool
   tree.

@@ -221,34 +221,89 @@ export function maskSecrets(text: string): string {
   return out
 }
 
+/** Bar chars that show a filled part. */
+const FILL = "█▉▊▋▌▍▎▏▓▒━═#="
+/** Bar chars that show an empty part. */
+const EMPTY = "░─ .\\-"
+/** Block glyphs: a run of them is a bar also when it is short. */
+const BLOCK_RE = /[█▉▊▋▌▍▎▏▓▒░━]/
+const FILL_RE = new RegExp(`[${FILL}>]`)
+/** A percent that is not a part of a longer number. Group: the value. */
+const PCT = "(?<![\\d.])(\\d{1,3}(?:\\.\\d+)?)\\s?%"
 /**
- * A run of bar chars: it starts with a fill char (or `[` and a fill char), and
- * then has fill, empty and edge chars. A run of only `-` or `.` is not a bar.
+ * A bar: a body in `[...]` or `|...|`, or a bare run of fill chars. Groups:
+ * the bracket body, then the bare run.
  */
-const BAR_RUN_RE = /\[?[█▉▊▋▌▍▎▏▓▒░━═#=][█▉▊▋▌▍▎▏▓▒░━─═#=>.\- ]{3,}\]?/
-const PERCENT_RE = /(\d{1,3}(?:\.\d+)?)\s?%/
+const BAR = `(?:\\[([${FILL}>${EMPTY}]*)\\]|\\|([${FILL}>${EMPTY}]*)\\||(?<![\\w#=>])([${FILL}>░]+))`
+/** A bar and then its percent: `[## ] 10%`, `###### 60%`. */
+const BAR_PCT_RE = new RegExp(`${BAR}\\s*${PCT}`, "g")
+/** A percent and then its bar: `51%[=> ]` (wget), `50%|█ |` (tqdm). */
+const PCT_BAR_RE = new RegExp(`${PCT}\\s*${BAR}`, "g")
 
 /** The width in cells of the bar that {@link formatProgress} draws. */
 export const BAR_CELLS = 10
 
+/** One bar and its percent in a line. */
+interface BarMatch {
+  readonly start: number
+  readonly end: number
+  readonly pct: number
+}
+
+/**
+ * True when a bar text is a real bar for the percent `pct`.
+ *
+ * - A body in `[...]` or `|...|` is a bar when it has a fill char (any fill
+ *   level, also `[## ]` and `[> ]`), or when it is empty at 0%.
+ * - A bare run is a bar when it has a block glyph (`█▓░`), or when it is 4
+ *   chars or more (`######`, `====>`). Thus `### 60%` (a Markdown heading)
+ *   and `== 5%` stay text.
+ */
+function isBar(body: string | undefined, bare: string | undefined, pct: number): boolean {
+  if (body !== undefined) return FILL_RE.test(body) || pct === 0
+  if (bare === undefined) return false
+  if (BLOCK_RE.test(bare)) return true
+  return bare.length >= 4 && FILL_RE.test(bare.replace(/>/g, ""))
+}
+
+/**
+ * The first bar with its percent in `line`, or undefined. The bar and the
+ * percent must be next to each other (only spaces between), so a line like
+ * `CPU 45%` or `Downloaded 10% of files` has no bar.
+ */
+function findBar(line: string): BarMatch | undefined {
+  const found: BarMatch[] = []
+  for (const m of line.matchAll(BAR_PCT_RE)) {
+    const pct = Number(m[4])
+    if (isBar(m[1] ?? m[2], m[3], pct)) {
+      found.push({ start: m.index, end: m.index + m[0].length, pct })
+    }
+  }
+  for (const m of line.matchAll(PCT_BAR_RE)) {
+    const pct = Number(m[1])
+    if (isBar(m[2] ?? m[3], m[4], pct)) {
+      found.push({ start: m.index, end: m.index + m[0].length, pct })
+    }
+  }
+  return found.sort((x, y) => x.start - y.start)[0]
+}
+
 /**
  * Show a progress-bar line in one fixed form: `██████░░░░ 51% · <rest>`. The
- * line must have a percent and a run of bar chars. Else the line comes back
- * with no change. Pure.
+ * line must have a bar next to a percent. Else the line comes back with no
+ * change. The bar forms: `[#### ] 40%`, `[##> ] 10%`, `[==== ] 50%`,
+ * `|█████ | 50%`, `###### 60%`, `█████░░░░░ 50%`, `51%[=====> ]` (wget) and
+ * `50%|█████ |` (tqdm), at each fill level from 0% to 100%. Pure.
  */
 export function formatProgress(line: string): string {
-  const pm = PERCENT_RE.exec(line)
-  const bar = BAR_RUN_RE.exec(line)
-  if (!pm || !bar) return line
-  const pct = Math.min(100, Math.max(0, Number(pm[1])))
-  if (!Number.isFinite(pct)) return line
+  const bar = findBar(line)
+  if (!bar || !Number.isFinite(bar.pct)) return line
+  const pct = Math.min(100, Math.max(0, bar.pct))
   const full = Math.round((pct / 100) * BAR_CELLS)
   const drawn = `${"█".repeat(full)}${"░".repeat(BAR_CELLS - full)} ${Math.round(pct)}%`
-  const barText = bar[0].trimEnd()
-  const before = line.slice(0, bar.index).replace(PERCENT_RE, "").trim()
+  const before = line.slice(0, bar.start).trim()
   const after = line
-    .slice(bar.index + barText.length)
-    .replace(PERCENT_RE, "")
+    .slice(bar.end)
     .replace(/^[\s|:·-]+/, "")
     .trim()
   const head = before.length > 0 ? `${before} ${drawn}` : drawn

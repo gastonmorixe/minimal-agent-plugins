@@ -19,8 +19,8 @@ import {
 import {
   BLINK_FRAME_MS,
   blinkDot,
-  blinkPattern,
-  HEADER_BLINK,
+  blinkPhase,
+  HEADER_PHASE,
   modelTag,
   renderWidget,
 } from "./widget.ts"
@@ -216,33 +216,36 @@ describe("renderWidget — blink", () => {
     lines(renderWidget(records, { ...OPTS, nowMs }))
       .slice(0, 1 + ids.length)
       .map((l) => (l.match(/[●○]/) ?? [""])[0])
-  const t0 = Math.floor(NOW / 60_000) * 60_000 // a frame that all periods divide
+  const t0 = Math.floor(NOW / 60_000) * 60_000 // an even frame
 
-  it("gives each id a stable pattern with a period of 2 to 5 frames", () => {
-    for (const id of ids) {
-      const p = blinkPattern(id)
-      expect(p).toEqual(blinkPattern(id))
-      expect(p.period).toBeGreaterThanOrEqual(2)
-      expect(p.period).toBeLessThanOrEqual(5)
-      expect(p.phase).toBeGreaterThanOrEqual(0)
-      expect(p.phase).toBeLessThan(p.period)
+  it("gives each id a stable phase of 0 or 1", () => {
+    for (const id of [...ids, "x", "worker-b"]) {
+      const p = blinkPhase(id)
+      expect(p).toBe(blinkPhase(id))
+      expect([0, 1]).toContain(p)
     }
   })
 
-  it("does not blink neighbor ids in step", () => {
-    // Over a long window, no two rows show the same sequence.
+  it("blinks every running row at 1 Hz: the dot changes every second", () => {
     const seq = (i: number) =>
-      Array.from({ length: 60 }, (_, f) => dots(t0 + f * BLINK_FRAME_MS)[1 + i]).join("")
-    const all = ids.map((_, i) => seq(i))
-    expect(new Set(all).size).toBe(ids.length)
-    for (const s of all) {
-      expect(s).toContain("●")
-      expect(s).toContain("○")
+      Array.from({ length: 12 }, (_, f) => dots(t0 + f * BLINK_FRAME_MS)[i])
+    for (let i = 0; i <= ids.length; i++) {
+      const s = seq(i)
+      for (let f = 1; f < s.length; f++) expect(s[f]).not.toBe(s[f - 1])
     }
+  })
+
+  it("does not blink neighbor rows in step", () => {
+    // The rows take the phase of the parity of the id number: A63 and A65
+    // are opposite to A64, and the first row is opposite to the header.
+    const d = dots(t0)
+    expect(d[1]).not.toBe(d[0])
+    expect(d[2]).not.toBe(d[1])
+    expect(d[3]).not.toBe(d[2])
   })
 
   it("keeps the header on a 2-frame cycle", () => {
-    expect(HEADER_BLINK).toEqual({ period: 2, phase: 0 })
+    expect(HEADER_PHASE).toBe(0)
     const even = Math.floor(NOW / 2000) * 2000
     expect(dots(even)[0]).toBe("●")
     expect(dots(even + 1000)[0]).toBe("○")
@@ -259,14 +262,14 @@ describe("renderWidget — blink", () => {
 
   it("has no fade: one color in each frame, and the glyph changes by second", () => {
     const t = Math.floor(NOW / 2000) * 2000
-    const on = blinkDot(HEADER_BLINK, t, true)
+    const on = blinkDot(HEADER_PHASE, t, true)
     for (const into of [0, 200, 500, 900, 999]) {
-      expect(blinkDot(HEADER_BLINK, t + into, true)).toBe(on)
+      expect(blinkDot(HEADER_PHASE, t + into, true)).toBe(on)
     }
     expect(on).toContain("●")
-    const off = blinkDot(HEADER_BLINK, t + 1000, true)
+    const off = blinkDot(HEADER_PHASE, t + 1000, true)
     expect(off).toContain("○")
-    expect(blinkDot(HEADER_BLINK, t + 2000, true)).toBe(on)
+    expect(blinkDot(HEADER_PHASE, t + 2000, true)).toBe(on)
     // The on and the off dot use the same color escape.
     expect(on.replace("●", "")).toBe(off.replace("○", ""))
   })

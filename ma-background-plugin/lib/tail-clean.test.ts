@@ -248,6 +248,51 @@ describe("formatProgress", () => {
   test("a line with dashes and a percent is not a bar", () => {
     expect(formatProgress("---- 12% ----")).toBe("---- 12% ----")
   })
+  test("the common bar forms become the fixed bar", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["[## ] 10%", "█░░░░░░░░░ 10%"],
+      ["[#### ] 40%", "████░░░░░░ 40%"],
+      ["[##> ] 10%", "█░░░░░░░░░ 10%"],
+      ["[==== ] 50%", "█████░░░░░ 50%"],
+      ["|█████ | 50%", "█████░░░░░ 50%"],
+      ["###### 60%", "██████░░░░ 60%"],
+      ["[#####               ] 25% eta 3s", "███░░░░░░░ 25% · eta 3s"],
+      ["Loading: 50%|█████ | 5/10", "Loading: █████░░░░░ 50% · 5/10"],
+      ["100.0% [####################]", "██████████ 100%"],
+    ]
+    for (const [raw, want] of cases) expect(formatProgress(raw)).toBe(want)
+  })
+  test("each fill level from 0% to 100% is a bar", () => {
+    for (let pct = 0; pct <= 100; pct += 5) {
+      const n = Math.round(pct / 10)
+      const full = "█".repeat(n) + "░".repeat(10 - n)
+      const forms = [
+        `[${"#".repeat(n)}${" ".repeat(10 - n)}] ${pct}%`,
+        `[${"=".repeat(Math.max(0, n - 1))}>${" ".repeat(10 - n)}] ${pct}%`,
+        `|${"█".repeat(n)}${" ".repeat(10 - n)}| ${pct}%`,
+        `${pct}%[${"=".repeat(n)}${" ".repeat(10 - n)}] 1G`,
+      ]
+      for (const raw of forms) expect(formatProgress(raw)).toStartWith(`${full} ${pct}%`)
+    }
+  })
+  test("the first \\r sample with collapsed spaces is a bar (live test B1)", () => {
+    expect(summarizeTail("[##        ] 10%", false).last).toBe("█░░░░░░░░░ 10%")
+  })
+  test("text with a percent and no bar run stays text", () => {
+    for (const line of [
+      "Downloaded 10% of files",
+      "CPU 45%",
+      "### 60% of users",
+      "== 5%",
+      "- [ ] 50% done",
+      ">>> 50%",
+      "| 10% | 20% |",
+      "a==b 50%",
+      "step [3/10] 30%",
+    ]) {
+      expect(formatProgress(line)).toBe(line)
+    }
+  })
 })
 
 describe("summarizeTail", () => {

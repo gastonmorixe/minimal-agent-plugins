@@ -14,11 +14,11 @@
  * - Terminal workers (done, incomplete, failed, stopped) do not get a row.
  *   Their counts go into one summary row at the bottom, together with
  *   `+N more` for the active workers that do not fit.
- * - The dot of a running row blinks `●` / `○`, one frame each second. The
- *   period (2 to 5 frames) and the phase of a row come from a hash of its id,
- *   so the rows blink independently and do not stay in step. The blink is a
- *   plain 1 Hz change of the glyph, the same as the Jobs widget and the CLI
- *   tool tree. It has no color fade.
+ * - The dot of a running row blinks `●` / `○` at 1 Hz (1 s on, 1 s off).
+ *   The phase (0 or 1) of a row comes from its id (see `blinkPhase`), so
+ *   rows next to each other do not all blink in step. The blink is a plain
+ *   change of the glyph, the same as the Jobs widget and the CLI tool tree.
+ *   It has no color fade.
  * - No row is wider than `columns - 1` cells.
  * - The widget is `null` (no lines) when no worker is active.
  *
@@ -65,19 +65,17 @@ const MODEL_COL_MAX = 18
 /** Seconds without a stream event before a running row shows `idle`. */
 export const IDLE_HINT_SEC = 60
 
-/** The blink rhythm of a row: `period` frames per cycle, shifted by `phase` frames. */
-export interface BlinkPattern {
-  readonly period: number
-  readonly phase: number
-}
+/**
+ * The blink phase of a dot, `0` or `1`. A dot of phase `p` shows `●` in the
+ * seconds where `(second + p) % 2 === 0`, and `○` in the other seconds. This
+ * is the rule of the CLI tool tree (`blinkDot` in `src/ui/status/tool-tree.ts`).
+ */
+export type BlinkPhase = 0 | 1
 
-/** The header dot: a plain on/off cycle of two frames. */
-export const HEADER_BLINK: BlinkPattern = { period: 2, phase: 0 }
+/** The phase of the header dot. */
+export const HEADER_PHASE: BlinkPhase = 0
 
-/** The cycle lengths (in frames) that a row can get. */
-const BLINK_PERIODS = [2, 3, 4, 5] as const
-
-/** FNV-1a hash of a string (32 bit). Ids that differ by one char get far values. */
+/** FNV-1a hash of a string (32 bit). Ids that are different by one char get far values. */
 function fnv1a(text: string): number {
   let h = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
@@ -88,27 +86,28 @@ function fnv1a(text: string): number {
 }
 
 /**
- * The blink rhythm of a row, from a stable hash of the worker id. The period
- * and the phase both come from the hash, so rows go in and out of step and do
- * not blink together.
+ * The blink phase of a row, fixed for each id. All rows blink at 1 Hz (1 s
+ * `●`, 1 s `○`). The CLI tool tree gives its first row the phase opposite to
+ * the header and flips the phase on each next row. The ids here are numbered
+ * (`j1`, `j2`, `A7`) and the rows come in id order, so the parity of the id
+ * number gives the same alternation: `j1` is phase 1 (opposite to the header),
+ * `j2` is phase 0. An id with no number uses one bit of a stable hash. The
+ * phase does not change when a different row goes, so no dot jumps.
  */
-export function blinkPattern(id: string): BlinkPattern {
-  const h = fnv1a(id)
-  const period = BLINK_PERIODS[h % BLINK_PERIODS.length] ?? 2
-  const phase = Math.floor(h / BLINK_PERIODS.length) % period
-  return { period, phase }
+export function blinkPhase(id: string): BlinkPhase {
+  const digits = /\d+/.exec(id)?.[0]
+  if (digits !== undefined) return (Number(digits.at(-1)) % 2) as BlinkPhase
+  return (fnv1a(id) & 1) as BlinkPhase
 }
 
 /**
- * The blinking dot at `nowMs`. In each cycle of `period` frames, the first
- * `ceil(period / 2)` frames show `●`, the others `○`. The color is always SKY.
- * The glyph changes only at a whole second, so the dot does not change inside
- * one frame.
+ * The blink dot at `nowMs`, in the SKY color: `●` when
+ * `(frame + phase) % 2 === 0`, else `○`. The glyph changes only at a whole
+ * second, so the dot does not change inside one frame.
  */
-export function blinkDot(pattern: BlinkPattern, nowMs: number, ansi: boolean): string {
+export function blinkDot(phase: BlinkPhase, nowMs: number, ansi: boolean): string {
   const frame = Math.floor(nowMs / BLINK_FRAME_MS)
-  const at = (((frame + pattern.phase) % pattern.period) + pattern.period) % pattern.period
-  const on = at < Math.ceil(pattern.period / 2)
+  const on = (((frame + phase) % 2) + 2) % 2 === 0
   return color(ansi, ANSI.SKY, on ? GLYPHS.dotOn : GLYPHS.dotOff)
 }
 
@@ -222,7 +221,7 @@ function agentRow(r: SubagentRecord, tree: string, layout: Layout, opts: WidgetO
   }
 
   const p = s.progress
-  const dot = blinkDot(blinkPattern(r.id), nowMs, ansi)
+  const dot = blinkDot(blinkPhase(r.id), nowMs, ansi)
   const head = `${lead} ${dot} ${id} ${label} ${tagCol} ${el} `
   const idleMs = p.lastEventAt !== undefined ? nowMs - p.lastEventAt : 0
   // A tool call can run long legitimately, so only flag a silent stream
@@ -278,7 +277,7 @@ export function renderWidget(
   const sep = ` ${color(ansi, ANSI.DGRAY, GLYPHS.bullet)} `
 
   // Header: ● Fleet 3f2a · 2 running · 1 queued · 46 done · ... · <spend>
-  const dot = blinkDot(HEADER_BLINK, opts.nowMs, ansi)
+  const dot = blinkDot(HEADER_PHASE, opts.nowMs, ansi)
   const counts = [color(ansi, ANSI.SKY, `${stats.running} running`)]
   if (stats.queued > 0) counts.push(color(ansi, ANSI.DIM, `${stats.queued} queued`))
   if (stats.done > 0) counts.push(color(ansi, ANSI.LIME, `${stats.done} done`))
