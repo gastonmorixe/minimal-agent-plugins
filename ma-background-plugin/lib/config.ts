@@ -26,6 +26,12 @@
  *         },
  *         "log": {
  *           "maxModelBytes": 65536          // cap on a single model-facing read
+ *         },
+ *         "live": {
+ *           "quietAfter": "30s",            // no new output this long: "quiet"
+ *           "stalledAfter": "2m",           // no new output this long: "stalled"
+ *           "activity": true,               // show the last output line in the panel
+ *           "bellOnFailure": false          // reserved, no effect yet
  *         }
  *       }
  *     }
@@ -70,12 +76,29 @@ export interface BgLogConfig {
   maxModelBytes: number
 }
 
+/** Live-panel feedback settings. */
+export interface BgLiveConfig {
+  /** A running job with no new output for this long shows `quiet m:ss`. */
+  quietMs: number
+  /** A running job with no new output for this long shows `stalled m:ss`. */
+  stalledMs: number
+  /** When `false`, the panel shows no output text (the state prefix stays). */
+  activity: boolean
+  /**
+   * Reserved, no effect yet. Default off. The plan is to ring the terminal
+   * bell when a job fails. The live-area handler has no bell channel yet,
+   * so the config reads this key, but the panel output does not change.
+   */
+  bellOnFailure: boolean
+}
+
 export interface BgConfig {
   /** When `false`, the plugin refuses to start jobs (handler returns an error). */
   enabled: boolean
   defaults: BgDefaults
   limits: BgLimits
   log: BgLogConfig
+  live: BgLiveConfig
 }
 
 // Built-in default magnitudes.
@@ -84,6 +107,8 @@ export const DEFAULT_MAX_TIMEOUT_MS = ONE_DAY_MS // 1d
 export const DEFAULT_MAX_CONCURRENT = 16
 export const DEFAULT_MAX_TOTAL = 128
 export const DEFAULT_MAX_MODEL_BYTES = 65_536
+export const DEFAULT_QUIET_MS = 30_000
+export const DEFAULT_STALLED_MS = 120_000
 
 // Floors / ceilings so a wild config value can't make a knob useless.
 export const MAX_CONCURRENT_CEILING = 256
@@ -107,6 +132,17 @@ export function defaultConfig(): BgConfig {
     log: {
       maxModelBytes: DEFAULT_MAX_MODEL_BYTES,
     },
+    live: defaultLiveConfig(),
+  }
+}
+
+/** Built-in live-panel defaults. Pure. */
+export function defaultLiveConfig(): BgLiveConfig {
+  return {
+    quietMs: DEFAULT_QUIET_MS,
+    stalledMs: DEFAULT_STALLED_MS,
+    activity: true,
+    bellOnFailure: false,
   }
 }
 
@@ -197,7 +233,23 @@ export function parseBgConfig(raw: unknown): BgConfig {
     }
   }
 
+  if (isPlainObject(cfg.live)) parseLive(cfg.live, out.live)
+
   return out
+}
+
+/**
+ * Merge a `live` block into `out`. The stalled threshold is never below the
+ * quiet threshold: a job is quiet before it is stalled.
+ */
+function parseLive(lv: Record<string, unknown>, out: BgLiveConfig): void {
+  out.quietMs = resolveConfigDuration(lv.quietAfter, out.quietMs, false)
+  out.stalledMs = Math.max(
+    out.quietMs,
+    resolveConfigDuration(lv.stalledAfter, out.stalledMs, false),
+  )
+  if (typeof lv.activity === "boolean") out.activity = lv.activity
+  if (typeof lv.bellOnFailure === "boolean") out.bellOnFailure = lv.bellOnFailure
 }
 
 /** Read raw file text; `null` on any failure. */

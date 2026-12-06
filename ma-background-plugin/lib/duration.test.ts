@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  clock,
   formatDuration,
   INFINITE_MS,
   ONE_DAY_MS,
@@ -129,5 +130,28 @@ describe("formatDuration", () => {
     expect(formatDuration(600_000)).toBe("10m")
     expect(formatDuration(7_200_000)).toBe("2h")
     expect(formatDuration(86_400_000)).toBe("1d")
+  })
+})
+
+describe("clock", () => {
+  test("m:ss below one hour", () => {
+    expect(clock(0)).toBe("0:00")
+    expect(clock(999)).toBe("0:00")
+    expect(clock(2_000)).toBe("0:02")
+    expect(clock(65_000)).toBe("1:05")
+    expect(clock(1_800_000)).toBe("30:00")
+    expect(clock(3_599_999)).toBe("59:59")
+  })
+  test("hours and minutes from one hour", () => {
+    expect(clock(3_600_000)).toBe("1h00")
+    expect(clock(3_725_000)).toBe("1h02")
+    expect(clock(36_000_000 + 9 * 60_000)).toBe("10h09")
+  })
+  test("a negative or not finite value is 0:00", () => {
+    expect(clock(-5_000)).toBe("0:00")
+    expect(clock(Number.NaN)).toBe("0:00")
+  })
+  test("formatDuration does not change (transcript text)", () => {
+    expect(formatDuration(90_000)).toBe("2m")
   })
 })

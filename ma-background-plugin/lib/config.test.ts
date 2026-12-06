@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 
 import {
   DEFAULT_MAX_MODEL_BYTES,
+  DEFAULT_QUIET_MS,
+  DEFAULT_STALLED_MS,
   DEFAULT_TIMEOUT_MS,
   defaultConfig,
   MAX_CONCURRENT_CEILING,
@@ -93,5 +95,30 @@ describe("parseBgConfig", () => {
     })
     expect(c.enabled).toBe(true)
     expect(c.limits.maxConcurrent).toBe(16)
+  })
+})
+
+describe("live config", () => {
+  const live = (block: unknown) => parseBgConfig({ plugins: { "ma-bg": { live: block } } }).live
+  test("defaults: quiet 30 s, stalled 2 min, activity on, bell off", () => {
+    expect(defaultConfig().live).toEqual({
+      quietMs: DEFAULT_QUIET_MS,
+      stalledMs: DEFAULT_STALLED_MS,
+      activity: true,
+      bellOnFailure: false,
+    })
+    expect(DEFAULT_QUIET_MS).toBe(30_000)
+    expect(DEFAULT_STALLED_MS).toBe(120_000)
+  })
+  test("reads the thresholds and the switches", () => {
+    expect(
+      live({ quietAfter: "10s", stalledAfter: "5m", activity: false, bellOnFailure: true }),
+    ).toEqual({ quietMs: 10_000, stalledMs: 300_000, activity: false, bellOnFailure: true })
+  })
+  test("stalled is never below quiet", () => {
+    expect(live({ quietAfter: "3m", stalledAfter: "1m" }).stalledMs).toBe(180_000)
+  })
+  test("wrong types fall back to the defaults", () => {
+    expect(live({ quietAfter: "soon", activity: "yes" })).toEqual(defaultConfig().live)
   })
 })

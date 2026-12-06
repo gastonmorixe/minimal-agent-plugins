@@ -3,18 +3,29 @@
  *
  * Thin shell: build real deps from `ctx`, run one reconcile pass, execute the
  * resulting effects (emit a bus event, inject a completion digest between turns
- * via `prompt.inject`), and return the breathing widget. Disabled by
+ * via `prompt.inject`), probe the log of each shown job, and return the live
+ * panel. The slot also fires on `bgjob.didExit` (`refreshOn` in the
+ * manifest), so a finish shows at once. Disabled by
  * `MINIMAL_AGENT_DISABLE_BGJOBS=1`.
  *
  * @module handlers/heartbeat
  */
 
+import { ActivityTracker } from "../lib/activity.ts"
 import { loadBgConfig } from "../lib/config.ts"
 import { realReconcileIO, serviceDepsFromCtx } from "../lib/handler-deps.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
+import { renderWidget, visibleJobs } from "../lib/panel.ts"
 import type { Effect } from "../lib/reconcile.ts"
-import { renderWidget } from "../lib/render.ts"
 import { runReconcile } from "../lib/service.ts"
+import type { JobRecord } from "../lib/types.ts"
+
+/**
+ * The activity of each job, kept across ticks. The module loads once for each
+ * process, so this state lives as long as the session. After a restart, the
+ * first probe of a job starts from the file change time of its log.
+ */
+const tracker = new ActivityTracker()
 
 const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   if (ctx.env.MINIMAL_AGENT_DISABLE_BGJOBS === "1") return null
@@ -32,11 +43,28 @@ const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   if (!deps) return null
 
   const { records, effects } = runReconcile(deps, realReconcileIO())
+  // This slot listens to `bgjob.didExit` (`refreshOn`), and the reconcile
+  // here can also emit `bgjob.didExit`. That event causes one more repaint
+  // only. It does not cause a loop: the reconcile emits the event once, when
+  // a record changes to a final state. On the next pass the record is final
+  // already, so no new event comes.
   for (const e of effects) runEffect(e, ctx)
 
-  // Give the full terminal width. The render clips each row to `cols - 1`.
+  const nowMs = Date.now()
+  // Probe only the jobs that have a row. Each probe is one stat, and a
+  // bounded read only when the log size changed.
+  const visible = visibleJobs(records, nowMs)
+  const activity = new Map(visible.map((r) => [r.id, tracker.probe(r, nowMs)]))
+  tracker.retain(new Set(activity.keys()))
+
   const cols = process.stdout.columns ?? 80
-  return renderWidget(records, { tick: ctx.tick, nowMs: Date.now(), cols })
+  return renderWidget(visible, {
+    nowMs,
+    cols,
+    ...(ctx.footerReservedWidth !== undefined ? { reserved: ctx.footerReservedWidth } : {}),
+    live: config.live,
+    activity: (r: JobRecord) => activity.get(r.id),
+  })
 }
 
 /** Execute one reconcile effect via the slot's bus. */

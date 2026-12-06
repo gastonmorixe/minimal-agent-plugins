@@ -128,4 +128,29 @@ describe("heartbeat", () => {
       else Reflect.deleteProperty(process.stdout, "columns")
     }
   }, 10000)
+
+  test(
+    "shows the last output line of a running job, inside the footer reserve",
+    async () => {
+      const before = Object.getOwnPropertyDescriptor(process.stdout, "columns")
+      Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true })
+      try {
+        await bgRun(runCtx(`printf '\\033[31mred-line\\033[0m\\n'; sleep 3`))
+        let out: string | null = null
+        const start = Date.now()
+        while (Date.now() - start < POLL_DEADLINE_MS) {
+          out = await heartbeat({ ...slotCtx([], 1), footerReservedWidth: 11 })
+          if (stripAnsi(out ?? "").includes("red-line")) break
+          await Bun.sleep(50)
+        }
+        const rows = stripAnsi(out ?? "").split("\n")
+        expect(rows[1]).toContain("› red-line")
+        for (const row of rows) expect(displayWidth(row)).toBeLessThanOrEqual(69)
+      } finally {
+        if (before) Object.defineProperty(process.stdout, "columns", before)
+        else Reflect.deleteProperty(process.stdout, "columns")
+      }
+    },
+    TEST_TIMEOUT_MS,
+  )
 })

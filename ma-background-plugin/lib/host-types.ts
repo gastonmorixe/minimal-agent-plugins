@@ -119,6 +119,12 @@ export interface LiveAreaHandlerContext {
   emit?: (channel: string, payload?: unknown) => void
   /** Boot-time agent identity. Optional only on the legacy back-compat path. */
   agent?: AgentContext
+  /**
+   * Cells that the host keeps on this footer line: the wrap-safety cell plus
+   * any suffix or tail. At least 1 when given. Optional: undefined on an
+   * older host or in tests.
+   */
+  footerReservedWidth?: number
 }
 
 export type LiveAreaHandler = (

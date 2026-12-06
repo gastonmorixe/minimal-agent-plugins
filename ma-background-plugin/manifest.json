@@ -199,7 +199,8 @@
         },
         "position": "footer",
         "refreshMs": 1000,
-        "timeoutMs": 4000
+        "timeoutMs": 4000,
+        "refreshOn": ["bgjob.didExit"]
       }
     ]
   }

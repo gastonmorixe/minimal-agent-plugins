@@ -61,7 +61,10 @@ ma-background-plugin/
     ├── handler-deps.ts        Build real deps from a handler context
     ├── validate.ts            Tool input validation
     ├── style.ts               Style slots (plain until ui/setup.ts runs)
-    └── render.ts              Transcript chrome (rich job blocks) + the breathing multi-line live panel
+    ├── render.ts              Transcript chrome (rich job blocks)
+    ├── panel.ts               The live panel: row states, hold times, layout
+    ├── activity.ts            Log probe: last growth time + bounded tail read
+    └── tail-clean.ts          Tail cleaner: escape codes, \r bars, secret mask
 ```
 
 ## What you see
@@ -87,22 +90,31 @@ You get the command, the cwd, and the **log file path** so you can `tail -f` it 
 another terminal in real time. A `BackgroundStatus <id>` on a job with output also
 appends a short dim tail of its most recent lines.
 
-**The live panel** (the footer) uses the same layout as the sub-agents fleet
-widget. It shows one tree row for each background job, so the conversation never
-hides what is running:
+**The live panel** (the footer) shows what each job does now. One layout for
+1 job and for N jobs: a header row, then one row per job in job-id order.
 
 ```
-● Jobs · 2 running · 1 done
-├ ● j13    0s Build + install + run tvOS on real Apple TV
-├ ○ j14    3s bun test --coverage
-├ ✔ j12   41s bun run lint
-╰ ✔ 1 done · BackgroundStatus
+● Jobs · 1 running · 1 failed · 1 done
+├ ✔ j1  2:14 brew update+upgrade › Pruned 3 symbolic links from /opt…
+├ ✘ j2  0:52 bun test            › exit 1 · ✗ compositor > drops foo…
+╰ ● j3  4:41 docker build        › #9 61.30 Installing collected pac…
 ```
 
-The header dot and each running dot blink. Running jobs come first. Finished jobs
-keep their rows. The `╰` summary row shows the finished counts, and `+N more` past
-six jobs. No row is wider than the terminal. The panel has no rows when no job is
-running.
+- The clock is `m:ss` (then `1h02`) and ticks each second.
+- The text after `›` is the last clean output line of the job: no escape
+  codes, no control chars, a `\r` progress bar as `██████░░░░ 51% · …`, and
+  text that looks like a secret (tokens, keys, passwords) masked as `••••`.
+- A blinking `●`/`○` means the job runs. After 30 s with no output the row
+  says `quiet m:ss`. After 2 min it says `stalled m:ss` with a steady gold `○`.
+- `✔` exit 0, `✘` non-zero exit, `⧗` timed out, `■` stopped. A success row
+  stays 8 s, a failure, timeout or stopped row stays 60 s. Then it goes. The
+  panel has no rows when no row is left.
+- Max 6 rows below the header, then `╰ +N more · K stalled`.
+- The slot repaints at once on `bgjob.didExit`. No row is wider than the
+  terminal less the footer reserve of the host.
+
+Each state has a glyph and a word, so the panel is clear with `NO_COLOR`. The
+panel reads only the last 4 KB of a log, and only when the log grew.
 
 ## The hard requirement: jobs die with the harness
 
@@ -236,6 +248,12 @@ operator config. The model controls only what runs and an optional per-job
       },
       "log": {
         "maxModelBytes": 65536 // cap on a single model-facing read
+      },
+      "live": {
+        "quietAfter": "30s", // no new output this long: "quiet m:ss"
+        "stalledAfter": "2m", // no new output this long: "stalled m:ss"
+        "activity": true, // false: show no output text in the live panel
+        "bellOnFailure": false // reserved, no effect yet (no bell channel in the host)
       }
     }
   }
