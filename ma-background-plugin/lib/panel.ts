@@ -217,11 +217,24 @@ export function rowView(
   }
 }
 
-/** The clock of a row: time since the start, frozen at the end of the job. */
+/**
+ * The clock of a row: time since the start, frozen at the end of the job.
+ *
+ * A running clock is `nowMs - start`, floored to the second. The frozen clock
+ * is `end - start`, rounded UP to the second. Thus the clock never goes back
+ * when the job ends. The host can render a frame `T` up to 1000 ms before `T`
+ * (the prefetch lead). If the job ends at `E` in that lead, the frame `T`
+ * shows the running clock `T - start`, and `T - E < 1000`. For each `x` and
+ * each `d` in `[0, 1)`, `floor(x + d) <= ceil(x)`, so the frozen clock of the
+ * next frame is not less than the last running clock. The rule needs no state.
+ * The cost: a frozen clock can show up to 1 s more than the real run time.
+ */
 export function rowClock(r: JobRecord, nowMs: number): string {
   const start = Date.parse(r.spawnedAt)
   if (!Number.isFinite(start)) return clock(0)
-  return clock((endedMs(r.status) ?? nowMs) - start)
+  const end = endedMs(r.status)
+  if (end === undefined) return clock(nowMs - start)
+  return clock(Math.ceil((end - start) / 1000) * 1000)
 }
 
 // ---------------------------------------------------------------------------

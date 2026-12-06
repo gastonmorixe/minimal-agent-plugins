@@ -15,6 +15,7 @@ import {
   FAILURE_HOLD_MS,
   isShown,
   renderWidget,
+  rowClock,
   rowState,
   rowView,
   SUCCESS_HOLD_MS,
@@ -85,6 +86,46 @@ describe("the row state machine", () => {
     expect(
       rowState(rec("j1", { kind: "orphaned", endedAt: e, reason: "gone" }), undefined, NOW, LIVE),
     ).toBe("orphaned")
+  })
+})
+
+describe("the row clock", () => {
+  /** The seconds of an `m:ss` clock. */
+  const secs = (c: string): number => {
+    const [m, s] = c.split(":").map(Number)
+    return (m ?? 0) * 60 + (s ?? 0)
+  }
+  test("the clock does not go back when a job ends in the prefetch lead", () => {
+    // A small seeded random source, so that a failure repeats.
+    let seed = 12_345
+    const rand = (): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed / 2_147_483_648
+    }
+    for (let i = 0; i < 2_000; i++) {
+      const frameT = NOW + Math.floor(rand() * 60) * 1000
+      const spawn = frameT - 1_000 - Math.floor(rand() * 600_000)
+      // The job ends 150 ms (or a random lead up to 999 ms) before the frame T.
+      const end = frameT - (i % 2 === 0 ? 150 : 1 + Math.floor(rand() * 999))
+      const over = { spawnedAt: new Date(spawn).toISOString() }
+      const shown = rowClock(rec("j1", running, over), frameT)
+      const endedAt = new Date(end).toISOString()
+      const done = rec("j1", { kind: "exited", endedAt, exitCode: 0 }, over)
+      for (const next of [frameT, frameT + 1000, frameT + 5000]) {
+        expect(secs(rowClock(done, next))).toBeGreaterThanOrEqual(secs(shown))
+      }
+    }
+  })
+  test("a frozen clock rounds up, a running clock floors", () => {
+    const at = (ms: number) => new Date(NOW + ms).toISOString()
+    const over = { spawnedAt: at(0) }
+    expect(rowClock(rec("j1", running, over), NOW + 9_850)).toBe("0:09")
+    expect(rowClock(rec("j1", { kind: "stopped", endedAt: at(9_850) }, over), NOW + 20_000)).toBe(
+      "0:10",
+    )
+    expect(rowClock(rec("j1", { kind: "stopped", endedAt: at(9_000) }, over), NOW + 20_000)).toBe(
+      "0:09",
+    )
   })
 })
 

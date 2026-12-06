@@ -14,6 +14,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   `ctx.nowMs` from the live-area host, else `Date.now()` floored to the
   second (`lib/frame-now.ts`). Logic keeps `Date.now()`. All clocks on
   screen then change in the same frame, with no skip and no repeat.
+  The frozen clock of a finished Jobs row rounds up to the whole second,
+  so the clock does not go back when a job ends in the prefetch lead.
 - 2026-12-06: **The fleet widget has no truecolor fade.** The dot is a
   plain 1 Hz `●`/`○` blink, the same as the Jobs widget and the CLI tool
   tree.

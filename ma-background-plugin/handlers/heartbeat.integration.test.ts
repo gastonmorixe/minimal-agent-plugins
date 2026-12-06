@@ -14,6 +14,7 @@ import { displayWidth, stripAnsi } from "@minimal-agent/core/plugin-api/utils/te
 
 import { resetRegistryForTests } from "../lib/registry.ts"
 import { BgJobStore } from "../lib/store.ts"
+import { jobId, pid } from "../lib/types.ts"
 
 import bgRun from "./bg_run.ts"
 import heartbeat from "./heartbeat.ts"
@@ -121,6 +122,46 @@ describe("heartbeat", () => {
     const rows = stripAnsi(out ?? "").split("\n")
     expect(rows[1]).toContain("1:14")
   }, 10000)
+
+  test(
+    "the activity probe uses the real time, not the frame time",
+    async () => {
+      // The frame time is 60 s in the future. The probe must record the log
+      // growth at the real time, so the row shows 60 s of silence. A probe at
+      // the frame time records the growth in the future and shows "run".
+      await bgRun(runCtx("echo a; sleep 0.5; echo b; sleep 5"))
+      let out = ""
+      const start = Date.now()
+      while (Date.now() - start < POLL_DEADLINE_MS) {
+        out = stripAnsi((await heartbeat({ ...slotCtx([], 1), nowMs: Date.now() + 60_000 })) ?? "")
+        if (out.endsWith(" b")) break
+        await Bun.sleep(50)
+      }
+      // About 60 s of silence: `0:59` or `1:00`, by the real time between calls.
+      expect(out).toMatch(/› quiet (0:59|1:00) · b$/)
+    },
+    TEST_TIMEOUT_MS,
+  )
+
+  test("the hold of a finished row uses the frame time", async () => {
+    // A success row stays 8 s after the end. At the frame time the row has
+    // 100 ms of hold left. At the real time the hold ended 300 ms ago. The
+    // row state and the hold must use the same (frame) time.
+    const ended = Date.now() - 8_300
+    store().upsert({
+      id: jobId("j1"),
+      command: "true",
+      cwd: root,
+      runnerPid: pid(1),
+      timeoutMs: 600_000,
+      spawnedAt: new Date(ended - 5_000).toISOString(),
+      status: { kind: "exited", exitCode: 0, endedAt: new Date(ended).toISOString() },
+      logPath: join(root, "j1.log"),
+      statusPath: join(root, "j1.status.json"),
+    })
+    const out = await heartbeat({ ...slotCtx([], 1), nowMs: ended + 7_900 })
+    expect(stripAnsi(out ?? "")).toContain("j1")
+  })
 
   test("no widget row is wider than the terminal columns", async () => {
     const before = Object.getOwnPropertyDescriptor(process.stdout, "columns")
