@@ -256,6 +256,12 @@ export interface LiveAreaHandlerContext {
   stderr: NodeJS.WriteStream
   log: PluginLogger
   tick: number
+  /**
+   * Logical frame time (epoch ms). For a periodic tick it is a whole second,
+   * and it can be up to about 400 ms in the future (the host calls the slot
+   * before the frame). Use it for display text only. Undefined on an older host.
+   */
+  nowMs?: number
   emit?: (channel: string, payload?: unknown) => void
   agent?: AgentContext
 }

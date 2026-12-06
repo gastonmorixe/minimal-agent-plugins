@@ -77,6 +77,38 @@ describe("runSupervisor", () => {
     expect(deps.emitted).toHaveLength(0)
   })
 
+  it("the row clock uses the host frame time, not the real time", () => {
+    const store = new SubagentStore(LEAD, { dir })
+    store.upsert(running("A1", 4242))
+    const start = Date.parse("2026-05-30T11:59:00.000Z")
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => true, readResult: () => undefined },
+      { frameNowMs: start + 74_321 },
+    )
+    const widget = runSupervisor(deps) ?? ""
+    expect(widget).toContain("1m14")
+    // The real time (12:00:00) gives 1m00. The widget must not show it.
+    expect(widget).not.toContain("1m00")
+  })
+
+  it("without a frame time, the widget floors the real time to the second", () => {
+    const store = new SubagentStore(LEAD, { dir })
+    // A start with a sub-second part: the floor of the real time gives 1m14.
+    // Without the floor, 75_100 ms after this start gives 1m15.
+    const r = running("A1", 4242)
+    const status = { kind: "running" as const, pid: 4242, progress: { tools: 0, tokens: 0 } }
+    store.upsert({ ...r, status: { ...status, startedAt: "2026-05-30T11:59:00.600Z" } })
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => true, readResult: () => undefined },
+      { now: () => new Date(Date.parse("2026-05-30T11:59:00.600Z") + 75_100) },
+    )
+    const widget = runSupervisor(deps) ?? ""
+    expect(widget).toContain("1m14")
+    expect(widget).not.toContain("1m15")
+  })
+
   it("refreshes a running worker's live progress from the probe", () => {
     const store = new SubagentStore(LEAD, { dir })
     store.upsert(running("A1", 4242))

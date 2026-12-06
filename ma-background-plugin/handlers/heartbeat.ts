@@ -13,6 +13,7 @@
 
 import { ActivityTracker } from "../lib/activity.ts"
 import { loadBgConfig } from "../lib/config.ts"
+import { frameNow } from "../lib/frame-now.ts"
 import { realReconcileIO, serviceDepsFromCtx } from "../lib/handler-deps.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
 import { renderWidget, visibleJobs } from "../lib/panel.ts"
@@ -50,11 +51,19 @@ const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   // already, so no new event comes.
   for (const e of effects) runEffect(e, ctx)
 
-  const nowMs = Date.now()
+  // Two clocks. `realMs` is the real time: the activity probe records when a
+  // log really grew. `nowMs` is the frame time of the host: the clocks, the
+  // blink, the quiet and stalled states, and the hold time of a finished row
+  // use it. Thus the state of a row and its m:ss text agree in one frame. The
+  // frame time can be up to about 400 ms in the future, so a finished row can
+  // go at most that much early. Without a host `nowMs`, the frame time is the
+  // real time floored to the second, so a row stays less than 1 s longer.
+  const realMs = Date.now()
+  const nowMs = frameNow(ctx, realMs)
   // Probe only the jobs that have a row. Each probe is one stat, and a
   // bounded read only when the log size changed.
   const visible = visibleJobs(records, nowMs)
-  const activity = new Map(visible.map((r) => [r.id, tracker.probe(r, nowMs)]))
+  const activity = new Map(visible.map((r) => [r.id, tracker.probe(r, realMs)]))
   tracker.retain(new Set(activity.keys()))
 
   const cols = process.stdout.columns ?? 80

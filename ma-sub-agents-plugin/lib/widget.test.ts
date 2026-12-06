@@ -257,13 +257,29 @@ describe("renderWidget — blink", () => {
     expect(at(0)).toBe(at(1))
   })
 
-  it("fades the on dot in truecolor when fade is set", () => {
+  it("has no fade: one color in each frame, and the glyph changes by second", () => {
     const t = Math.floor(NOW / 2000) * 2000
-    expect(blinkDot(HEADER_BLINK, t, true, true)).not.toBe(
-      blinkDot(HEADER_BLINK, t + 900, true, true),
-    )
-    expect(blinkDot(HEADER_BLINK, t + 900, true, true)).toContain("\x1b[38;2;")
-    expect(blinkDot(HEADER_BLINK, t + 900, true, false)).not.toContain("\x1b[38;2;")
+    const on = blinkDot(HEADER_BLINK, t, true)
+    for (const into of [0, 200, 500, 900, 999]) {
+      expect(blinkDot(HEADER_BLINK, t + into, true)).toBe(on)
+    }
+    expect(on).toContain("●")
+    const off = blinkDot(HEADER_BLINK, t + 1000, true)
+    expect(off).toContain("○")
+    expect(blinkDot(HEADER_BLINK, t + 2000, true)).toBe(on)
+    // The on and the off dot use the same color escape.
+    expect(on.replace("●", "")).toBe(off.replace("○", ""))
+  })
+
+  it("the ANSI widget does not change inside one frame (no fade)", () => {
+    // The elapsed clocks change only at a whole second too, so the full
+    // styled output must be the same at each ms of one frame.
+    for (let frame = 0; frame < 4; frame++) {
+      const start = t0 + frame * BLINK_FRAME_MS
+      const at = (ms: number) => renderWidget(records, { ...OPTS, ansi: true, nowMs: ms })
+      const first = at(start)
+      for (const into of [1, 150, 400, 650, 999]) expect(at(start + into)).toBe(first)
+    }
   })
 })
 

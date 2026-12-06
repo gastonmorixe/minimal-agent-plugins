@@ -6,6 +6,18 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Changed
+
+- 2026-12-06: **Live clocks render from the host frame time**
+  (`ma-background-plugin`, `ma-sub-agents-plugin`, `ma-schedule-plugin`).
+  Display text (clocks, blink frame, countdowns) uses the new optional
+  `ctx.nowMs` from the live-area host, else `Date.now()` floored to the
+  second (`lib/frame-now.ts`). Logic keeps `Date.now()`. All clocks on
+  screen then change in the same frame, with no skip and no repeat.
+- 2026-12-06: **The fleet widget has no truecolor fade.** The dot is a
+  plain 1 Hz `●`/`○` blink, the same as the Jobs widget and the CLI tool
+  tree.
+
 ### Added
 
 - 2026-11-27 `94f0edd`: **STE gate reads the prose of each prompt fragment

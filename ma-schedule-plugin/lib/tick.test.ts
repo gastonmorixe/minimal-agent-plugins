@@ -12,6 +12,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { formatStatusRow } from "./footer.ts"
 import { CronStore } from "./store.ts"
 import { runTick } from "./tick.ts"
 
@@ -130,5 +131,35 @@ describe("runTick — resume prune (first tick)", () => {
     // Only the live recurring survives.
     const left = s.load()
     expect(left.map((e) => e.prompt)).toEqual(["live"])
+  })
+})
+
+describe("runTick — display time", () => {
+  it("the status row uses displayNow, the due check uses now", () => {
+    const s = store()
+    const created = s.create(
+      { cron: "*/5 * * * *", prompt: "p", recurs: true },
+      ms(2026, 5, 30, 9, 0, 0),
+    )
+    expect(created.ok).toBe(true)
+    const now = ms(2026, 5, 30, 10, 1, 0)
+    const shown = now + 74_321
+    const row = runTick({
+      store: s,
+      emit: capture().emit,
+      now,
+      displayNow: shown,
+      firstTick: false,
+    })
+    expect(row).toBe(formatStatusRow(s.load(), shown))
+    expect(row).not.toBe(formatStatusRow(s.load(), now))
+  })
+
+  it("without displayNow, the status row uses now", () => {
+    const s = store()
+    s.create({ cron: "*/5 * * * *", prompt: "p", recurs: true }, ms(2026, 5, 30, 9, 0, 0))
+    const now = ms(2026, 5, 30, 10, 1, 0)
+    const row = runTick({ store: s, emit: capture().emit, now, firstTick: false })
+    expect(row).toBe(formatStatusRow(s.load(), now))
   })
 })

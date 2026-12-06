@@ -11,6 +11,7 @@
  * @module sub-agents/lib/supervisor-shell
  */
 
+import { frameNow } from "./frame-now.ts"
 import { drainUnreadMessages, mailboxPathFor } from "./mailbox.ts"
 import { buildPresenceRows, writeLeadPresence } from "./presence.ts"
 import { type ProbeDeps, probeWorker, streamPathFor } from "./spawn.ts"
@@ -66,7 +67,14 @@ export interface SupervisorDeps {
   /** Where child `.result.json` sentinels live. */
   readonly sessionsDir: string
   readonly leadSid: string
+  /** The real time. The tick logic, the mail and the presence writes use it. */
   readonly now: () => Date
+  /**
+   * The frame time of the host (`ctx.nowMs`, epoch ms). The widget text (the
+   * clocks and the blink) uses it. When it is not set, the widget uses
+   * `now()` floored to the second.
+   */
+  readonly frameNowMs?: number
   /** Live-area tick. Kept for compatibility: the widget blink uses the clock. */
   readonly tick: number
   readonly ansi: boolean
@@ -74,8 +82,6 @@ export interface SupervisorDeps {
   readonly maxRows?: number
   /** Terminal width for the widget. Default: `process.stdout.columns`, else 120. */
   readonly columns?: number
-  /** Fade the running `●` in truecolor. Default: true when `COLORTERM` is truecolor. */
-  readonly fade?: boolean
   /** When set, publish presence rows (lead + fleet) into this mesh directory. */
   readonly presenceDir?: string
   /** Lead process id, for the lead's presence row. */
@@ -170,12 +176,14 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
   }
 
   const columns = deps.columns ?? process.stdout.columns
+  // The tick logic above uses the real time. The widget text uses the frame
+  // time, so its clocks and its blink agree with the other live rows.
+  const frameMs = frameNow({ nowMs: deps.frameNowMs }, now.getTime())
   return renderWidget(out.records, {
     ...(columns ? { columns } : {}),
-    fade: deps.fade ?? /truecolor|24bit/i.test(process.env.COLORTERM ?? ""),
     ansi: deps.ansi,
     tick: deps.tick,
-    nowMs: now.getTime(),
+    nowMs: frameMs,
     leadSid: deps.leadSid,
     ...(deps.tokenBudget !== undefined ? { tokenBudget: deps.tokenBudget } : {}),
     ...(deps.maxRows !== undefined ? { maxRows: deps.maxRows } : {}),

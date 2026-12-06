@@ -58,7 +58,11 @@ export const MIN_ACTIVITY = 16
 
 /** Options for {@link renderWidget}. */
 export interface WidgetOptions {
-  /** Epoch ms: the clocks, the hold times and the blink use it. */
+  /**
+   * The frame time (epoch ms, the host `ctx.nowMs`). The clocks, the blink,
+   * the quiet and stalled states and the hold times use it, so all the text
+   * of one frame agrees.
+   */
   readonly nowMs: number
   /** Terminal width. Default 80. */
   readonly cols?: number

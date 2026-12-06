@@ -21,8 +21,13 @@ export interface TickDeps {
   store: TickStore
   /** Fire-and-forget bus emit (the host's prompt-inject port). */
   emit: (channel: string, payload: unknown) => void
-  /** Wall clock in ms. */
+  /** Wall clock in ms. The prune and the due checks use it. */
   now: number
+  /**
+   * The frame time of the host (epoch ms). The status row text uses it.
+   * Default: `now`.
+   */
+  displayNow?: number
   /** True on the slot's first invocation (resume prune happens once). */
   firstTick: boolean
 }
@@ -54,5 +59,10 @@ export function runTick(deps: TickDeps): string | null {
     entries = mutated
   }
 
-  return formatStatusRow(entries, now)
+  // The countdown text uses the frame time, so it agrees with the other live
+  // rows. The frame time can be up to about 400 ms after `now`. In that gap a
+  // task that is due but not fired yet shows as if it fired: a one-shot shows
+  // no countdown, and a cron entry shows its next occurrence. The next tick
+  // fires it. This lasts 400 ms at most, so the row keeps the frame time.
+  return formatStatusRow(entries, deps.displayNow ?? now)
 }

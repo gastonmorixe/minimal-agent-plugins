@@ -369,7 +369,10 @@ export function supervisorDepsFromCtx(ctx: LiveAreaHandlerContext): SupervisorDe
     },
     sessionsDir,
     leadSid,
+    // Real time for the tick logic, the mail and the presence writes.
     now: () => new Date(),
+    // The host frame time, for the widget text only.
+    ...(ctx.nowMs !== undefined ? { frameNowMs: ctx.nowMs } : {}),
     tick: ctx.tick,
     ansi: true,
     tokenBudget: resolveTokenBudget(ctx.env),

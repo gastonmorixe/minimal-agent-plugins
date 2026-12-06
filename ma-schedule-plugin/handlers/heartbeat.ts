@@ -10,6 +10,7 @@
  * @module schedule/handlers/heartbeat
  */
 
+import { frameNow } from "../lib/frame-now.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
 import { cronStoreForSession } from "../lib/store.ts"
 import { runTick } from "../lib/tick.ts"
@@ -23,10 +24,13 @@ export default async function heartbeat(ctx: LiveAreaHandlerContext): Promise<st
   const sid = ctx.agent?.sessionId
   if (!sid) return null
 
+  // Real time for the due checks. The frame time for the status row text.
+  const now = Date.now()
   return runTick({
     store: cronStoreForSession(sid, ctx.env),
     emit: (channel, payload) => ctx.emit?.(channel, payload),
-    now: Date.now(),
+    now,
+    displayNow: frameNow(ctx, now),
     firstTick: ctx.tick === 0,
   })
 }

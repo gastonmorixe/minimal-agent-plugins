@@ -41,6 +41,10 @@ export default async function beat(ctx: LiveAreaHandlerContext): Promise<string 
   if (!self) return null
 
   const env = ctx.env
+  // Real time, not the host frame time `ctx.nowMs`. This slot uses the time
+  // for logic only: the presence write, the GC, the liveness probe and the
+  // busy phase. The footer shows counts and a title, with no time text. If a
+  // later change adds time text to the footer, use `ctx.nowMs` for that text.
   const nowMs = Date.now()
   const nowIso = new Date(nowMs).toISOString()
   const state = readSelfState(selfStatePath(self.sid, env), nowIso)

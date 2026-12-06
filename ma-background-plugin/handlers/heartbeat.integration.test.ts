@@ -113,6 +113,15 @@ describe("heartbeat", () => {
     expect(running ?? "").toContain("running")
   }, 10000)
 
+  test("the row clock uses the host frame time ctx.nowMs", async () => {
+    await bgRun(runCtx("sleep 3"))
+    const spawned = Date.parse(store().get("j1")?.spawnedAt ?? "")
+    expect(Number.isFinite(spawned)).toBe(true)
+    const out = await heartbeat({ ...slotCtx([], 1), nowMs: spawned + 74_321 })
+    const rows = stripAnsi(out ?? "").split("\n")
+    expect(rows[1]).toContain("1:14")
+  }, 10000)
+
   test("no widget row is wider than the terminal columns", async () => {
     const before = Object.getOwnPropertyDescriptor(process.stdout, "columns")
     Object.defineProperty(process.stdout, "columns", { value: 30, configurable: true })

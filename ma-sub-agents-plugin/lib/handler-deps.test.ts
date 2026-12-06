@@ -481,6 +481,13 @@ describe("supervisorDepsFromCtx signals (grace phase)", () => {
     return calls
   }
 
+  it("passes the host frame time ctx.nowMs to the widget, and keeps now() real", () => {
+    const withNow = supervisorDepsFromCtx({ ...supCtx(), nowMs: 1_700_000_000_000 })
+    expect(withNow?.frameNowMs).toBe(1_700_000_000_000)
+    expect(Math.abs((withNow?.now().getTime() ?? 0) - Date.now())).toBeLessThan(5_000)
+    expect(supervisorDepsFromCtx(supCtx())?.frameNowMs).toBeUndefined()
+  })
+
   it("terminate sends SIGTERM and kill sends SIGKILL", () => {
     const deps = supervisorDepsFromCtx(supCtx())
     expect(deps?.terminate).toBeDefined()

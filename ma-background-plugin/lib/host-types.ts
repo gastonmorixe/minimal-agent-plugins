@@ -111,6 +111,12 @@ export interface LiveAreaHandlerContext {
   /** Monotonically increasing tick counter for this slot (0 on first call). */
   tick: number
   /**
+   * Logical frame time (epoch ms). For a periodic tick it is a whole second,
+   * and it can be up to about 400 ms in the future (the host calls the slot
+   * before the frame). Use it for display text only. Undefined on an older host.
+   */
+  nowMs?: number
+  /**
    * Fire-and-forget emit onto the shared plugin event bus. Used to inject a
    * completion digest between turns via `emit("prompt.inject", {text, source})`.
    * Optional and best-effort: `undefined` (or a no-op) when constructed without

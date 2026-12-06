@@ -16,8 +16,9 @@
  *   `+N more` for the active workers that do not fit.
  * - The dot of a running row blinks `●` / `○`, one frame each second. The
  *   period (2 to 5 frames) and the phase of a row come from a hash of its id,
- *   so the rows blink independently and do not stay in step.
- *   With `fade`, the `●` goes from the color to dim in {@link FADE_STEPS} steps.
+ *   so the rows blink independently and do not stay in step. The blink is a
+ *   plain 1 Hz change of the glyph, the same as the Jobs widget and the CLI
+ *   tool tree. It has no color fade.
  * - No row is wider than `columns - 1` cells.
  * - The widget is `null` (no lines) when no worker is active.
  *
@@ -37,7 +38,10 @@ export interface WidgetOptions {
   readonly ansi: boolean
   /** Monotonic tick. Kept for compatibility: the blink uses `nowMs`. */
   readonly tick: number
-  /** Epoch ms (for elapsed times and for the blink). */
+  /**
+   * The frame time (epoch ms, the host `ctx.nowMs`). The elapsed times and the
+   * blink use it.
+   */
   readonly nowMs: number
   /** The lead session id (its first 4 chars label the fleet). */
   readonly leadSid: string
@@ -47,15 +51,10 @@ export interface WidgetOptions {
   readonly tokenBudget?: number
   /** Terminal width. Rows are at most `columns - 1` cells. Default 120. */
   readonly columns?: number
-  /** Fade the `●` in truecolor. `false` (default): only the glyph changes. */
-  readonly fade?: boolean
 }
 
 /** One blink frame lasts this long. A full cycle is two frames. */
 export const BLINK_FRAME_MS = 1000
-
-/** The steps of the fade of a `●` in truecolor. */
-export const FADE_STEPS = 5
 
 /** The default terminal width when the host gives none. */
 export const DEFAULT_COLUMNS = 120
@@ -65,38 +64,6 @@ const MODEL_COL_MAX = 18
 
 /** Seconds without a stream event before a running row shows `idle`. */
 export const IDLE_HINT_SEC = 60
-
-type RGB = readonly [number, number, number]
-
-/** The dim end of the fade. */
-const DIM_RGB: RGB = [96, 96, 96]
-
-const CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const
-
-/** The RGB of a foreground SGR open sequence (`38;2` or `38;5`), or `null`. */
-function sgrToRgb(open: string): RGB | null {
-  const rgb = /\x1b\[38;2;(\d+);(\d+);(\d+)m/.exec(open)
-  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
-  const idx = /\x1b\[38;5;(\d+)m/.exec(open)
-  if (!idx) return null
-  const i = Number(idx[1])
-  if (i >= 232) {
-    const level = 8 + (i - 232) * 10
-    return [level, level, level]
-  }
-  if (i < 16) return null
-  const n = i - 16
-  return [
-    CUBE_LEVELS[Math.floor(n / 36)] ?? 0,
-    CUBE_LEVELS[Math.floor(n / 6) % 6] ?? 0,
-    CUBE_LEVELS[n % 6] ?? 0,
-  ]
-}
-
-function mix(from: RGB, to: RGB, t: number): RGB {
-  const at = (i: 0 | 1 | 2): number => Math.round(from[i] + (to[i] - from[i]) * t)
-  return [at(0), at(1), at(2)]
-}
 
 /** The blink rhythm of a row: `period` frames per cycle, shifted by `phase` frames. */
 export interface BlinkPattern {
@@ -134,25 +101,15 @@ export function blinkPattern(id: string): BlinkPattern {
 
 /**
  * The blinking dot at `nowMs`. In each cycle of `period` frames, the first
- * `ceil(period / 2)` frames show `●`, the others `○`. With `fade` (and `ansi`),
- * the `●` goes from SKY to dim over its frame.
+ * `ceil(period / 2)` frames show `●`, the others `○`. The color is always SKY.
+ * The glyph changes only at a whole second, so the dot does not change inside
+ * one frame.
  */
-export function blinkDot(
-  pattern: BlinkPattern,
-  nowMs: number,
-  ansi: boolean,
-  fade: boolean,
-): string {
+export function blinkDot(pattern: BlinkPattern, nowMs: number, ansi: boolean): string {
   const frame = Math.floor(nowMs / BLINK_FRAME_MS)
   const at = (((frame + pattern.phase) % pattern.period) + pattern.period) % pattern.period
   const on = at < Math.ceil(pattern.period / 2)
-  if (!on) return color(ansi, ANSI.SKY, GLYPHS.dotOff)
-  const from = ansi && fade ? sgrToRgb(ANSI.SKY) : null
-  if (!from) return color(ansi, ANSI.SKY, GLYPHS.dotOn)
-  const into = nowMs - frame * BLINK_FRAME_MS
-  const step = Math.min(FADE_STEPS - 1, Math.floor((into / BLINK_FRAME_MS) * FADE_STEPS))
-  const [r, g, b] = mix(from, DIM_RGB, step / FADE_STEPS)
-  return color(ansi, `\x1b[38;2;${r};${g};${b}m`, GLYPHS.dotOn)
+  return color(ansi, ANSI.SKY, on ? GLYPHS.dotOn : GLYPHS.dotOff)
 }
 
 function shortSid(sid: string): string {
@@ -265,7 +222,7 @@ function agentRow(r: SubagentRecord, tree: string, layout: Layout, opts: WidgetO
   }
 
   const p = s.progress
-  const dot = blinkDot(blinkPattern(r.id), nowMs, ansi, opts.fade === true)
+  const dot = blinkDot(blinkPattern(r.id), nowMs, ansi)
   const head = `${lead} ${dot} ${id} ${label} ${tagCol} ${el} `
   const idleMs = p.lastEventAt !== undefined ? nowMs - p.lastEventAt : 0
   // A tool call can run long legitimately, so only flag a silent stream
@@ -321,7 +278,7 @@ export function renderWidget(
   const sep = ` ${color(ansi, ANSI.DGRAY, GLYPHS.bullet)} `
 
   // Header: ● Fleet 3f2a · 2 running · 1 queued · 46 done · ... · <spend>
-  const dot = blinkDot(HEADER_BLINK, opts.nowMs, ansi, opts.fade === true)
+  const dot = blinkDot(HEADER_BLINK, opts.nowMs, ansi)
   const counts = [color(ansi, ANSI.SKY, `${stats.running} running`)]
   if (stats.queued > 0) counts.push(color(ansi, ANSI.DIM, `${stats.queued} queued`))
   if (stats.done > 0) counts.push(color(ansi, ANSI.LIME, `${stats.done} done`))
