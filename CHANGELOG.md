@@ -382,6 +382,20 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- 2026-12-08: **Fresh typed sub-agents had no WebSearch or Fetch**
+  (`ma-sub-agents-plugin`). Since `ed00a769` (2026-11-27), the role tool
+  lists had no web tools. The lead could not see the cut, because the
+  record said `tools:all`. A scan found 29 hurt child sessions from
+  2026-11-28 to 2026-12-08: `curl` or `urllib` workarounds, incomplete
+  results, and new spawns. Now each role gets tool groups
+  (`lib/library.ts`): read, edit, web and comms. `explorer`, `reviewer` and
+  `worker` get the web tools. `log-miner` and `integrator` do not, because
+  they read private data or run only the gate. The record shows
+  `tools:role(N)`, and the spawn result and AgentStatus list the tools. A
+  resume computes the list and the record again. Every sub-agent prompt
+  (`prompts/result-protocol.tmpl.md`) has a new rule: when a necessary tool
+  is missing, send a `blocker` and set `incomplete`. Do not use `curl` or a
+  script in its place.
 - **The Antigravity quota in the status bar did not refresh.** The host
   primes the quota cache one time, at boot, and `fetchSessionInfo` only read
   that cache. So the footer showed the boot snapshot for the full session,

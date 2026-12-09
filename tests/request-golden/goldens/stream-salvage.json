@@ -1441,7 +1441,7 @@
             "additionalProperties": false,
             "properties": {
               "agent": {
-                "description": "The sub-agent type:\n- `explorer`: read files.\n- `planner`: make a sequence of steps.\n- `worker`: make changes.\n- `reviewer`: find errors in changes.\n- `integrator`: run the checks and make the commit.\n- `log-miner`: examine logs.\n\nWithout it, the tool uses `system`. A `worker` does not use git and does not run the full checks. Do that work in the lead, or give it to an `integrator`.",
+                "description": "The sub-agent type:\n- `explorer`: read files.\n- `planner`: make a sequence of steps.\n- `worker`: make changes.\n- `reviewer`: find errors in changes.\n- `integrator`: run the checks and make the commit.\n- `log-miner`: examine logs.\n\nA type gives Read, Glob, Grep and Bash. `explorer`, `reviewer` and `worker` add WebSearch and Fetch. `worker` adds Edit and Write. `planner` and no type get all your tools. Without a type, the tool uses `system`. A `worker` does not use git or run the full checks.",
                 "type": "string"
               },
               "budget": {
@@ -1491,7 +1491,7 @@
                 "type": "string"
               },
               "system": {
-                "description": "The system prompt for the role of the sub-agent. If you give it, it replaces the prompt of the `agent` type. It goes above the task.",
+                "description": "The system prompt for the role of the sub-agent. If you give it, it replaces the prompt of the `agent` type, but not the tools of the type. It goes above the task.",
                 "type": "string"
               },
               "task": {
@@ -3344,7 +3344,7 @@
             "additionalProperties": false,
             "properties": {
               "agent": {
-                "description": "The sub-agent type:\n- `explorer`: read files.\n- `planner`: make a sequence of steps.\n- `worker`: make changes.\n- `reviewer`: find errors in changes.\n- `integrator`: run the checks and make the commit.\n- `log-miner`: examine logs.\n\nWithout it, the tool uses `system`. A `worker` does not use git and does not run the full checks. Do that work in the lead, or give it to an `integrator`.",
+                "description": "The sub-agent type:\n- `explorer`: read files.\n- `planner`: make a sequence of steps.\n- `worker`: make changes.\n- `reviewer`: find errors in changes.\n- `integrator`: run the checks and make the commit.\n- `log-miner`: examine logs.\n\nA type gives Read, Glob, Grep and Bash. `explorer`, `reviewer` and `worker` add WebSearch and Fetch. `worker` adds Edit and Write. `planner` and no type get all your tools. Without a type, the tool uses `system`. A `worker` does not use git or run the full checks.",
                 "type": "string"
               },
               "budget": {
@@ -3394,7 +3394,7 @@
                 "type": "string"
               },
               "system": {
-                "description": "The system prompt for the role of the sub-agent. If you give it, it replaces the prompt of the `agent` type. It goes above the task.",
+                "description": "The system prompt for the role of the sub-agent. If you give it, it replaces the prompt of the `agent` type, but not the tools of the type. It goes above the task.",
                 "type": "string"
               },
               "task": {

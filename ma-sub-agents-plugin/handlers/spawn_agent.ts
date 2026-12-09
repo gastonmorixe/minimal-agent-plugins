@@ -6,6 +6,7 @@
  * @module sub-agents/handlers/spawn_agent
  */
 
+import { spawnToolsLine } from "../lib/content.ts"
 import { serviceDepsFromCtx } from "../lib/handler-deps.ts"
 import type { ToolAvailability, TUIContext, TUIResult } from "../lib/host-types.ts"
 import { type PromptRender } from "../lib/prompts.ts"
@@ -73,9 +74,11 @@ export default async function spawn(ctx: TUIContext): Promise<TUIResult> {
 
   const rec = r.value
   const disp = renderSpawnDisplay(rec, true)
+  const tools = spawnToolsLine(rec)
   const content =
     `Spawned ${rec.id} (${rec.type} · ${rec.model} · ${rec.isolation}, sid ${rec.sid}). ` +
     `Runs in background. A digest arrives between turns (pull full output with SubAgentsAgentResult ${rec.id}).` +
+    (tools ? `\n${tools}` : "") +
     loweredLine(rec.modeLowered, deps.renderPrompt) +
     providerLine(rec.profileProvider, deps.renderPrompt) +
     credentialLine(rec.credentialFallback, deps.renderPrompt)

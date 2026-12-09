@@ -169,6 +169,20 @@ The worker gets no warning for `maxTokens`.
 "Read-only" is enforced, not just requested: these workers run with
 `--mode ask`, so Edit and Write are denied when the tool is called.
 
+A fresh specialist gets tool groups (`lib/library.ts`), never more than the
+lead has:
+
+| `agent`                   | Groups                 | Tools                                             |
+| ------------------------- | ---------------------- | ------------------------------------------------- |
+| `explorer`, `reviewer`    | read, web, comms       | Read, Glob, Grep, Bash, WebSearch, Fetch, Mailbox |
+| `worker`                  | read, edit, web, comms | the explorer tools, plus Edit and Write           |
+| `log-miner`, `integrator` | read, comms            | Read, Glob, Grep, Bash, Mailbox (no web)          |
+| `planner`, no `agent`     | none                   | all the tools of the lead                         |
+
+`log-miner` and `integrator` get no web tools: they read private data or run
+only the gate. The spawn result and `AgentStatus` list the tools of a worker,
+and the record shows `tools:role(N)`.
+
 The role does **not** pick a model by default. Every worker inherits the
 lead's model, so delegating never silently downgrades it. Set
 `MINIMAL_AGENT_SUBAGENT_AUTO_TIER=1` to map roles to provider-picked models
@@ -296,6 +310,8 @@ The supervisor also publishes presence rows (the lead and each worker) to
 - **Prompts.** The plugin has no `PROMPT.md`. The delegation rules for the
   model are in the tool descriptions of `manifest.json`.
   `prompts/leaf-discipline.md` is folded into every specialist.
+  `prompts/result-protocol.tmpl.md` goes to every worker. It has the
+  missing-tool rule: send a `blocker`, never a `curl` workaround.
 
 ## Cleanup
 

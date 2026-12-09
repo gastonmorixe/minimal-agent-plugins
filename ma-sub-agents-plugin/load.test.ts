@@ -10,10 +10,13 @@
  * @module sub-agents/load.test
  */
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { describe, expect, it } from "bun:test"
+
+import { renderFor } from "../tests/support/prompt-render.ts"
 
 import reportResultHandler, {
   available as reportResultAvailable,
@@ -165,6 +168,28 @@ describe("SpawnAgent validation", () => {
     if (res.kind === "tool_result") {
       expect(res.is_error).toBe(true)
       expect(res.content).toMatch(/task/i)
+    }
+  })
+
+  it("the spawn result names the tools of the worker", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "subagents-spawn-tools-"))
+    try {
+      const res = await spawnHandler({
+        trigger: { type: "tool", name: "SpawnAgent", input: { task: "t", agent: "worker" } },
+        packageDir: import.meta.dir,
+        cwd: dir,
+        // `true` is the worker binary: it exits at once and does nothing.
+        env: { MINIMAL_AGENT_HOME: dir, MINIMAL_AGENT_BIN: "true" },
+        agent: { sessionId: "ba0ad20f-1111-4111-8111-111111111111" },
+        prompts: { render: renderFor("ma-sub-agents-plugin", import.meta.dir) },
+        queryHostPolicy: () => ({ activeModeId: null, modes: [], tools: { kind: "all" } }),
+        log: { info() {}, warn() {}, error() {}, debug() {} },
+      } as never)
+      expect(res.kind === "tool_result" ? res.content : "").toContain(
+        "\nTools of A1: Bash, Edit, Fetch, Glob, Grep, Read, SubAgentsMailbox, WebSearch, Write.",
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

@@ -77,8 +77,11 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  *
  * 2026-11-27 rebase of the screenshot targets on the prompt diet merge: 7451
  * to 7569 words (Computer 696 to 819).
+ *
+ * 2026-12-08 sub-agent tools incident: the SpawnAgent `agent` and `system`
+ * texts name the tools of each type: 7569 to 7592 words.
  */
-export const TOOL_BLOCK_WORDS = 7569
+export const TOOL_BLOCK_WORDS = 7592
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -148,7 +151,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   SubAgentsMailbox: 109,
   // SubAgentsReportResult: worker-only (ships to every worker), not in a golden.
   SubAgentsReportResult: 174,
-  SubAgentsSpawnAgent: 540,
+  SubAgentsSpawnAgent: 563,
   SubAgentsStopAgent: 80,
   Task: 495,
   WebSearch: 221,
@@ -431,6 +434,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "merge: prompt diet + media attachments (prompt diet 396 to 417, tool attachments +22, the image URL fact now in the `url` text)",
   },
+  {
+    tool: "SubAgentsSpawnAgent",
+    from: 540,
+    to: 563,
+    date: "2026-12-08",
+    reason:
+      "sub-agent tools incident (a `worker` had no WebSearch and used curl): the `agent` text names the tools of each type and says no type gives all the lead tools (+16). The `system` text says it does not replace the tools of the type (+7)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -498,6 +509,13 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-11-27",
     reason:
       "rebase of the screenshot targets on the prompt diet merge: 7451 from main, +123 words of Computer (696 to 819)",
+  },
+  {
+    from: 6842,
+    to: 7592,
+    date: "2026-12-08",
+    reason:
+      "sub-agent tools incident: 7569 to 7592, SubAgentsSpawnAgent 540 to 563 (the `agent` text names the tools of each type, the `system` text keeps the tools of the type). See the RAISES row",
   },
 ]
 

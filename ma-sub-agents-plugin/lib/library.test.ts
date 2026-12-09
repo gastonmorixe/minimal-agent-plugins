@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test"
 import { renderFor } from "../../tests/support/prompt-render.ts"
 
 import { getLibrary, libraryNames, resolveDefinition } from "./library.ts"
+import { clampTools } from "./tool-clamp.ts"
 
 const testRender = renderFor("ma-sub-agents-plugin", `${import.meta.dirname}/..`)
 
@@ -49,5 +50,54 @@ describe("library specialists", () => {
     for (const name of ["worker", "integrator"]) {
       expect(resolveDefinition(name, testRender)?.mode).toBeUndefined()
     }
+  })
+})
+
+describe("library tool groups", () => {
+  const WEB = ["WebSearch", "Fetch"]
+  const sentFor = (name: string): readonly string[] =>
+    clampTools({ kind: "all" }, resolveDefinition(name, testRender)?.tools) ?? []
+
+  it("explorer, worker and reviewer get the web group with lead tools all", () => {
+    for (const name of ["explorer", "worker", "reviewer"]) {
+      for (const t of WEB)
+        expect({ name, has: sentFor(name).includes(t) }).toEqual({ name, has: true })
+    }
+  })
+
+  it("log-miner and integrator get no web group", () => {
+    for (const name of ["log-miner", "integrator"]) {
+      for (const t of WEB)
+        expect({ name, has: sentFor(name).includes(t) }).toEqual({ name, has: false })
+    }
+  })
+
+  it("flattens the groups in a fixed order: read, edit, web, comms", () => {
+    const read = ["Read", "Glob", "Grep", "Bash"]
+    expect(resolveDefinition("worker", testRender)?.tools).toEqual([
+      ...read,
+      "Edit",
+      "Write",
+      ...WEB,
+      "SubAgentsMailbox",
+    ])
+    for (const name of ["explorer", "reviewer"]) {
+      expect(resolveDefinition(name, testRender)?.tools).toEqual([
+        ...read,
+        ...WEB,
+        "SubAgentsMailbox",
+      ])
+    }
+    for (const name of ["log-miner", "integrator"]) {
+      expect(resolveDefinition(name, testRender)?.tools).toEqual([...read, "SubAgentsMailbox"])
+    }
+  })
+
+  it("read-only roles get no edit group, and planner keeps the lead tools (no list)", () => {
+    for (const name of ["explorer", "reviewer", "log-miner", "integrator"]) {
+      expect(resolveDefinition(name, testRender)?.tools).not.toContain("Edit")
+      expect(resolveDefinition(name, testRender)?.tools).not.toContain("Write")
+    }
+    expect(resolveDefinition("planner", testRender)?.tools).toBeUndefined()
   })
 })

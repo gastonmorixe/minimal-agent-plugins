@@ -374,6 +374,11 @@ export interface SubagentRecord {
   readonly leadSid: SessionId
   /** Short form of the settings the worker inherited (SPEC R12), e.g. `inherit: agents-md:off tools:lead mode:ask`. */
   readonly inherit?: string
+  /**
+   * The `--tools` list sent to the worker (the clamp output, with the result
+   * tools). Absent when no list was sent: the worker has all tools.
+   */
+  readonly tools?: readonly string[]
   /** Set only when the mode clamp lowered the role mode to the lead mode (SPEC R13). */
   readonly modeLowered?: { readonly from: string; readonly to: string }
   /**

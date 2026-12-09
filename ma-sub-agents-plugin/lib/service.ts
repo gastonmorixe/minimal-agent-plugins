@@ -535,8 +535,11 @@ export async function spawnAgent(
       ...(profileChoice ? { profile: profileChoice.profile } : {}),
       ...(leadTools ? { leadTools } : {}),
       ...(roleTools ? { roleTools } : {}),
+      ...(toolArgs ? { toolArgs } : {}),
       mode,
     }),
+    // The real tool list of the worker, for the spawn result and AgentStatus.
+    ...(toolArgs ? { tools: toolArgs } : {}),
     ...(clamp.lowered ? { modeLowered: { from: roleMode, to: mode } } : {}),
     ...(credentialFallback ? { credentialFallback } : {}),
     ...(profileChoice?.derivedFrom ? { profileProvider: profileChoice.derivedFrom } : {}),
@@ -799,11 +802,21 @@ export async function resumeAgent(
   if (!launched.ok) return err(launched.error)
 
   const nowIso = deps.now().toISOString()
-  const { uncollected: _drop, ...base } = rec
+  const { uncollected: _drop, tools: _oldTools, ...base } = rec
   const resumed: SubagentRecord = {
     ...base,
     status: { kind: "running", pid: launched.value, startedAt: nowIso, progress: ZERO_PROGRESS },
     lastPid: launched.value,
+    // The summary and the list of this attempt: the lead tools can change between attempts.
+    inherit: inheritSummary({
+      state: profileChoice ? "on" : inherit ? "absent" : "off",
+      ...(profileChoice ? { profile: profileChoice.profile } : {}),
+      ...(leadTools ? { leadTools } : {}),
+      ...(roleTools ? { roleTools } : {}),
+      ...(toolArgs ? { toolArgs } : {}),
+      mode,
+    }),
+    ...(toolArgs ? { tools: toolArgs } : {}),
     ...(control ? { controlKeyId: control.keyId } : {}),
   }
   deps.store.upsert(resumed)

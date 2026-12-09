@@ -14,6 +14,7 @@ import type {
   StartupProfileSystemPrompt,
   StartupProfileTools,
 } from "./host-types.ts"
+import { RESULT_TOOLS } from "./tool-clamp.ts"
 
 /** Env switch: `"0"` turns off profile inheritance (SPEC R11). R6/R7 still apply. */
 export const ENV_SUBAGENT_INHERIT = "MINIMAL_AGENT_SUBAGENT_INHERIT"
@@ -84,6 +85,10 @@ export interface InheritSummaryInput {
   readonly profile?: StartupProfile
   /** The lead tool policy the clamp used, if any. */
   readonly leadTools?: StartupProfileTools
+  /** The role tool list the clamp got, if any (absent for fork and inline). */
+  readonly roleTools?: readonly string[]
+  /** The `--tools` list sent to the worker (the clamp output), if any. */
+  readonly toolArgs?: readonly string[]
   /** The worker's final `--mode`. */
   readonly mode: string
 }
@@ -112,8 +117,26 @@ function pluginsPart(p: StartupProfile["plugins"]): string | undefined {
   return bits.length > 0 ? `plugins(${bits.join(",")})` : undefined
 }
 
-function toolsPart(lead: StartupProfileTools | undefined): string {
+/**
+ * The tool names a lead sees for a worker: the sent `--tools` list without
+ * the {@link RESULT_TOOLS} (every worker has them). The AgentStatus `tools:`
+ * line, the spawn result line, and the `tools:role(N)` count all use it.
+ */
+export function shownToolNames(toolArgs: readonly string[]): readonly string[] {
+  return toolArgs.filter((t) => !RESULT_TOOLS.includes(t))
+}
+
+/**
+ * The tools part. Lead `none`: `tools:none`. A role list that the clamp
+ * applied: `tools:role(N)`, N the count of {@link shownToolNames}. Else
+ * `tools:lead` for a lead list, and `tools:all` when no list was sent.
+ */
+function toolsPart(input: InheritSummaryInput): string {
+  const lead = input.leadTools
   if (lead?.kind === "none") return "tools:none"
+  if (input.roleTools && input.toolArgs) {
+    return `tools:role(${shownToolNames(input.toolArgs).length})`
+  }
   if (lead?.kind === "list") return "tools:lead"
   return "tools:all"
 }
@@ -138,7 +161,7 @@ export function inheritSummary(input: InheritSummaryInput): string {
   } else {
     parts.push(input.state === "off" ? "profile:off" : "profile:none")
   }
-  parts.push(toolsPart(input.leadTools))
+  parts.push(toolsPart(input))
   parts.push(`mode:${input.mode}`)
   return `inherit: ${parts.join(" ")}`
 }

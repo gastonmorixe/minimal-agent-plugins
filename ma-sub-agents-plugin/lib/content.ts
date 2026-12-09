@@ -6,6 +6,7 @@
  * @module sub-agents/lib/content
  */
 
+import { shownToolNames } from "./inherit-summary.ts"
 import { fmtElapsed, fmtFleetSpend, fmtSpend } from "./style.ts"
 import {
   fleetStats,
@@ -104,15 +105,36 @@ export function fleetText(records: readonly SubagentRecord[], nowMs: number): st
   return `${head}\n\n${rows.join("\n")}${tail}`
 }
 
+/**
+ * The tools sent to a worker, sorted, without the result tools (every worker
+ * has them). Undefined when no list was sent: the worker has all tools.
+ */
+function shownTools(r: SubagentRecord): string | undefined {
+  if (!r.tools) return undefined
+  const names = shownToolNames(r.tools).toSorted()
+  return names.length > 0 ? names.join(", ") : "none"
+}
+
+/**
+ * The spawn result line with the worker tools, for example
+ * `Tools of A1: Bash, Edit, Read.` Empty when no list was sent.
+ */
+export function spawnToolsLine(r: SubagentRecord): string {
+  const names = shownTools(r)
+  return names ? `Tools of ${r.id}: ${names}.` : ""
+}
+
 /** One worker's detail (AgentStatus). */
 export function statusDetail(r: SubagentRecord, nowMs: number): string {
   const resolved = r.status.kind === "running" ? r.status.progress.model : undefined
   const model = resolved && resolved !== r.model ? resolved : r.model || resolved || "default"
+  const tools = shownTools(r)
   const lines = [
     `${r.id} (${r.type}) · model ${model}${r.effort ? ` · effort ${r.effort}` : ""} · isolation ${r.isolation} · depth ${r.depth}`,
     `status: ${statusText(r.status, nowMs)}`,
     `session: ${r.sid}`,
     ...(r.inherit ? [r.inherit] : []),
+    ...(tools ? [`tools: ${tools}`] : []),
     `task: ${clip(r.task, 160)}`,
   ]
   return lines.join("\n")

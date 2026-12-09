@@ -72,6 +72,44 @@ describe("inheritSummary (SPEC R12)", () => {
       "inherit: profile:none tools:all mode:none",
     )
   })
+
+  it("shows a role cut as tools:role(N), N the count without the result tools, not tools:all", () => {
+    const roleTools = ["Read", "Glob", "Grep", "Bash", "WebSearch", "Fetch", "SubAgentsMailbox"]
+    const toolArgs = [...roleTools, "SubAgentsReportResult", "ReportResult"]
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "all" },
+        roleTools,
+        toolArgs,
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:role(7) mode:ask")
+    // Lead list narrowed by a role list: the role cut wins over tools:lead.
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "list", names: ["Read", "Grep"] },
+        roleTools,
+        toolArgs: ["Read", "Grep", "SubAgentsReportResult", "ReportResult"],
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:role(2) mode:ask")
+    // Lead --no-tools stays tools:none, also with a role list.
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "none" },
+        roleTools,
+        toolArgs: ["SubAgentsReportResult", "ReportResult"],
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:none mode:ask")
+    // No list sent (lead tools unknown): the child sees all tools.
+    expect(inheritSummary({ state: "absent", roleTools, mode: "ask" })).toBe(
+      "inherit: profile:none tools:all mode:ask",
+    )
+  })
 })
 
 describe("provider-specific parts (SPEC 6.4)", () => {

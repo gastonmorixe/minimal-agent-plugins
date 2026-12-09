@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from "bun:test"
 
-import { diskSalvageText, fleetText, resultText } from "./content.ts"
+import { diskSalvageText, fleetText, resultText, spawnToolsLine, statusDetail } from "./content.ts"
 import { type SubagentRecord, type SubagentStatus, sessionId, subagentId } from "./types.ts"
 
 function rec(status: SubagentStatus): SubagentRecord {
@@ -117,6 +117,58 @@ describe("fleetText — the fleet sum is labeled Σctx", () => {
       "Fleet: 0 running · 0 queued · 1 done · 0 failed · 0 stopped · Σctx 61.3k · out 2.8k",
     )
     expect(row).toContain("done · ctx 61.3k · out 2.8k")
+  })
+})
+
+describe("tool list lines (spawn result and AgentStatus)", () => {
+  const SENT = [
+    "Read",
+    "Glob",
+    "Grep",
+    "Bash",
+    "Edit",
+    "Write",
+    "WebSearch",
+    "Fetch",
+    "SubAgentsMailbox",
+    "SubAgentsReportResult",
+    "ReportResult",
+  ]
+  const NAMES = "Bash, Edit, Fetch, Glob, Grep, Read, SubAgentsMailbox, WebSearch, Write"
+  const running: SubagentStatus = {
+    kind: "running",
+    pid: 1,
+    startedAt: "2026-05-30T11:59:00.000Z",
+    progress: { tokens: 0, tools: 0 },
+  }
+  const NOW = Date.parse("2026-05-30T12:00:00.000Z")
+
+  it("the spawn result line names the sent tools, sorted, without the result tools", () => {
+    expect(spawnToolsLine({ ...rec(running), id: subagentId("A1"), tools: SENT })).toBe(
+      `Tools of A1: ${NAMES}.`,
+    )
+  })
+
+  it("AgentStatus has a tools line after the inherit line", () => {
+    const r: SubagentRecord = {
+      ...rec(running),
+      inherit: "inherit: profile:none tools:role(11) mode:none",
+      tools: SENT,
+    }
+    const lines = statusDetail(r, NOW).split("\n")
+    const at = lines.indexOf("inherit: profile:none tools:role(11) mode:none")
+    expect(at).toBeGreaterThan(-1)
+    expect(lines[at + 1]).toBe(`tools: ${NAMES}`)
+  })
+
+  it("shows no tools line when no list was sent (the child has all tools)", () => {
+    expect(spawnToolsLine(rec(running))).toBe("")
+    expect(statusDetail(rec(running), NOW)).not.toContain("tools: ")
+  })
+
+  it("the lines have no em dash, en dash or semicolon", () => {
+    const text = `${spawnToolsLine({ ...rec(running), tools: SENT })}\n${statusDetail({ ...rec(running), tools: SENT }, NOW)}`
+    expect(text).not.toMatch(/[\u2013\u2014;]/u)
   })
 })
 

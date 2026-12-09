@@ -2,6 +2,8 @@
 
 You are a leaf sub-agent and cannot delegate (the harness denies `SubAgentsSpawnAgent`). Do not stop your turn to wait for a background job. Check it or run Bash in the foreground.
 
+If a tool that you do not have is necessary for the task, do not use a different method. For example, do not use `curl` or a script for `WebSearch` or `Fetch`. Send a `blocker` with `SubAgentsMailbox`. Then do the other steps, and set `incomplete` in `SubAgentsReportResult`.
+
 %%contract?%%
 
 As your final action, call `SubAgentsReportResult`:

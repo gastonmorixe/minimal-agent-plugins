@@ -23,16 +23,63 @@
 import { leafDiscipline, type PromptRender } from "./prompts.ts"
 import { type WorkerDefinition } from "./service.ts"
 
-const READ_ONLY_TOOLS: readonly string[] = ["Read", "Glob", "Grep", "Bash", "SubAgentsMailbox"]
-const WRITER_TOOLS: readonly string[] = [
-  "Read",
-  "Edit",
-  "Write",
-  "Glob",
-  "Grep",
-  "Bash",
-  "SubAgentsMailbox",
-]
+/**
+ * Tool groups. A role names its groups. Its `tools` list is the flat union.
+ * Every list still goes through `clampTools`, so a child never gets a tool
+ * the lead does not have.
+ *
+ * 1. `read`: read and search the workspace, and run commands.
+ * 2. `edit`: change files.
+ * 3. `web`: web search and page fetch.
+ * 4. `comms`: the mailbox to the lead.
+ */
+const GROUPS = {
+  read: ["Read", "Glob", "Grep", "Bash"],
+  edit: ["Edit", "Write"],
+  web: ["WebSearch", "Fetch"],
+  comms: ["SubAgentsMailbox"],
+} as const satisfies Record<string, readonly string[]>
+
+/** The name of one tool group. */
+type ToolGroup = keyof typeof GROUPS
+
+/**
+ * Return `order` as is. The type accepts only a list that names every
+ * {@link ToolGroup}: a new key in `GROUPS` that the list does not name is a
+ * compile error (the `missing` property names the key).
+ */
+function everyGroup<const T extends readonly ToolGroup[]>(
+  order: T &
+    ([Exclude<ToolGroup, T[number]>] extends [never]
+      ? unknown
+      : { readonly missing: Exclude<ToolGroup, T[number]> }),
+): readonly ToolGroup[] {
+  return order
+}
+
+/**
+ * The fixed group order of a flat list. The order does not depend on the
+ * order a role names its groups, so the tool list (and the prompt cache) of
+ * a role stays stable. It names every key of `GROUPS` (checked at compile time).
+ */
+const GROUP_ORDER = everyGroup(["read", "edit", "web", "comms"])
+
+/** The flat tool list of the named groups, in {@link GROUP_ORDER}, with no duplicates. */
+function toolsOf(...groups: readonly ToolGroup[]): readonly string[] {
+  const out: string[] = []
+  for (const g of GROUP_ORDER) {
+    if (!groups.includes(g)) continue
+    for (const t of GROUPS[g]) if (!out.includes(t)) out.push(t)
+  }
+  return out
+}
+
+/** Read, search and web research. No edit. */
+const RESEARCH_TOOLS = toolsOf("read", "web", "comms")
+/** Read, edit and web research. */
+const WRITER_TOOLS = toolsOf("read", "edit", "web", "comms")
+/** Read only, with no web: for private logs, untrusted content, and gate runs. */
+const OFFLINE_TOOLS = toolsOf("read", "comms")
 
 /** The shipped specialists before the shared leaf-discipline clause is folded in. */
 const BASE_LIBRARY: readonly WorkerDefinition[] = [
@@ -43,7 +90,7 @@ const BASE_LIBRARY: readonly WorkerDefinition[] = [
     color: "sky",
     // Read-only: deny Edit/Write at dispatch, not just by prompt.
     mode: "ask",
-    tools: READ_ONLY_TOOLS,
+    tools: RESEARCH_TOOLS,
     budget: { maxTurns: 15, deadlineSec: 240 },
     systemPrompt:
       "You are Explorer: a fast, read-only codebase scout. Search and read only, " +
@@ -90,7 +137,7 @@ const BASE_LIBRARY: readonly WorkerDefinition[] = [
     color: "gold",
     // Read-only: review diffs, never edit. Deny Edit/Write at dispatch.
     mode: "ask",
-    tools: READ_ONLY_TOOLS,
+    tools: RESEARCH_TOOLS,
     budget: { maxTurns: 20, deadlineSec: 360 },
     systemPrompt:
       "You are Reviewer: a strict, read-only code reviewer. Examine the git diff, " +
@@ -103,7 +150,8 @@ const BASE_LIBRARY: readonly WorkerDefinition[] = [
     role: "balanced",
     isolation: "fresh",
     color: "lime",
-    tools: READ_ONLY_TOOLS,
+    // No web: the integrator runs the gate and git only.
+    tools: OFFLINE_TOOLS,
     budget: { maxTurns: 25, deadlineSec: 480 },
     systemPrompt:
       "You are Integrator: you run the gate and git steps for one wave of work. Run the " +
@@ -123,7 +171,8 @@ const BASE_LIBRARY: readonly WorkerDefinition[] = [
     color: "purple",
     // Read-only: forensic analysis only. Deny Edit/Write at dispatch.
     mode: "ask",
-    tools: READ_ONLY_TOOLS,
+    // No web: it reads private logs and untrusted content.
+    tools: OFFLINE_TOOLS,
     budget: { maxTurns: 25, deadlineSec: 480 },
     systemPrompt:
       "You are Log-Miner: a careful, read-only forensic analyst of large log and data " +

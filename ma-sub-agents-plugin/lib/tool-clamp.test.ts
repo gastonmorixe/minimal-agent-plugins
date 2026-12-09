@@ -1,10 +1,23 @@
-/** Tests for the pure tool clamp (SPEC T3). */
-import { readFileSync } from "node:fs"
+/** Tests for the pure tool clamp (SPEC T3), and the role tool groups at spawn. */
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { renderFor } from "../../tests/support/prompt-render.ts"
+
+import { statusDetail } from "./content.ts"
+import type { StartupProfileTools } from "./host-types.ts"
+import { resolveDefinition } from "./library.ts"
+import { resumeAgent, type ServiceDeps, spawnAgent } from "./service.ts"
+import { SubagentStore } from "./store.ts"
 import { canonicalIn, clampTools, KNOWN_PLUGIN_TOOLS, RESULT_TOOLS } from "./tool-clamp.ts"
+import { type SubagentStatus, sessionId } from "./types.ts"
+
+const testRender = renderFor("ma-sub-agents-plugin", `${import.meta.dirname}/..`)
+const LEAD = sessionId("ba0ad20f-1111-4111-8111-111111111111")
+const NOW = "2026-05-30T12:00:00.000Z"
 
 describe("clampTools (T3)", () => {
   it("lead --tools Read,Grep + role worker: Read, Grep and the report tool", () => {
@@ -88,5 +101,170 @@ describe("KNOWN_PLUGIN_TOOLS", () => {
     }
     const names = m.headless.tools.map((t) => `SubAgents${t.trigger.tool?.name ?? ""}`)
     expect([...KNOWN_PLUGIN_TOOLS].sort()).toEqual(names.sort())
+  })
+})
+
+describe("spawnAgent role tool groups (real library roles)", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "subagents-groups-"))
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const ASK = { id: "ask", permissions: { allow: ["*"], deny: ["Edit", "Write"] } }
+  const WEB = ["WebSearch", "Fetch"]
+  const argAfter = (argv: string[] | undefined, flag: string): string | undefined =>
+    argv?.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+  const sentTools = (argv: string[] | undefined): string[] =>
+    (argAfter(argv, "--tools") ?? "").split(",").filter((t) => t.length > 0)
+  /** The count of names on the AgentStatus `tools:` line. */
+  const shownCount = (detail: string): number =>
+    (/^tools: (.*)$/m.exec(detail)?.[1] ?? "").split(", ").filter((t) => t.length > 0).length
+  /** Deps with the real shipped library and a live lead tool policy. */
+  const depsFor = (tools: StartupProfileTools): ServiceDeps & { launched: string[][] } => {
+    const launched: string[][] = []
+    let n = 0
+    return {
+      store: new SubagentStore(LEAD, { dir }),
+      spawnDeps: {
+        launch: (argv) => {
+          launched.push([...argv])
+          return 5000 + launched.length
+        },
+      },
+      agentBin: ["minimal-agent"],
+      leadSid: LEAD,
+      depth: 0,
+      cwd: "/repo",
+      sessionsDir: dir,
+      defaultModel: "claude-sonnet-4-6",
+      newSid: () => `9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a69${String(++n).padStart(2, "0")}`,
+      now: () => new Date(NOW),
+      launched,
+      renderPrompt: testRender,
+      resolveDefinition: (name) => resolveDefinition(name, testRender),
+      queryHostPolicy: () => ({ activeModeId: null, modes: [ASK], tools }),
+    }
+  }
+
+  it("a fresh worker with lead tools all gets WebSearch and Fetch", async () => {
+    const deps = depsFor({ kind: "all" })
+    const r = await spawnAgent({ task: "research and edit", agent: "worker" }, deps)
+    expect(r.ok).toBe(true)
+    const sent = sentTools(deps.launched[0])
+    for (const t of WEB) expect(sent).toContain(t)
+  })
+
+  it("a fresh explorer and a fresh reviewer get WebSearch and Fetch", async () => {
+    for (const agent of ["explorer", "reviewer"]) {
+      const deps = depsFor({ kind: "all" })
+      const r = await spawnAgent({ task: "look", agent }, deps)
+      expect(r.ok).toBe(true)
+      const sent = sentTools(deps.launched[0])
+      for (const t of WEB) expect({ agent, has: sent.includes(t) }).toEqual({ agent, has: true })
+    }
+  })
+
+  it("a fresh log-miner and a fresh integrator get no WebSearch and no Fetch", async () => {
+    for (const agent of ["log-miner", "integrator"]) {
+      const deps = depsFor({ kind: "all" })
+      const r = await spawnAgent({ task: "mine", agent }, deps)
+      expect(r.ok).toBe(true)
+      const sent = sentTools(deps.launched[0])
+      expect(sent).toContain("Read")
+      for (const t of WEB) expect({ agent, has: sent.includes(t) }).toEqual({ agent, has: false })
+    }
+  })
+
+  it("a worker never gets a web tool the lead does not have, and gets one the lead has", async () => {
+    const narrow = depsFor({ kind: "list", names: ["Read", "Grep", "Bash", "Edit", "Write"] })
+    await spawnAgent({ task: "edit", agent: "worker" }, narrow)
+    const sent = sentTools(narrow.launched[0])
+    for (const t of WEB) expect(sent).not.toContain(t)
+    expect(sent).toEqual(["Read", "Grep", "Bash", "Edit", "Write", ...RESULT_TOOLS])
+    // Positive control: a lead that has Fetch passes Fetch to a worker.
+    const withFetch = depsFor({ kind: "list", names: ["Read", "Fetch"] })
+    await spawnAgent({ task: "fetch", agent: "worker" }, withFetch)
+    expect(sentTools(withFetch.launched[0])).toEqual(["Read", "Fetch", ...RESULT_TOOLS])
+  })
+
+  it("the inherit summary of a role cut is tools:role(N), N the count on the tools line", async () => {
+    for (const agent of ["worker", "explorer"]) {
+      const deps = depsFor({ kind: "all" })
+      const r = await spawnAgent({ task: "edit", agent }, deps)
+      expect(r.ok).toBe(true)
+      if (!r.ok) return
+      const shown = shownCount(statusDetail(r.value, Date.parse(NOW)))
+      expect(shown).toBe(sentTools(deps.launched[0]).length - RESULT_TOOLS.length)
+      expect(r.value.inherit).toContain(` tools:role(${shown}) `)
+    }
+  })
+
+  it("every sub-agent prompt has the missing-tool rule: a system override, and no type", async () => {
+    const deps = depsFor({ kind: "all" })
+    const typed = await spawnAgent(
+      { task: "research", agent: "worker", system: "You are a custom role." },
+      deps,
+    )
+    const untyped = await spawnAgent({ task: "research" }, deps)
+    expect(typed.ok && untyped.ok).toBe(true)
+    for (const argv of deps.launched) {
+      const prompt = argAfter(argv, "--prompt") ?? ""
+      expect(prompt).toContain("do not use `curl` or a script for `WebSearch` or `Fetch`")
+      expect(prompt).toContain("Send a `blocker` with `SubAgentsMailbox`")
+    }
+    expect(argAfter(deps.launched[0], "--prompt")).toContain("You are a custom role.")
+    expect(deps.launched).toHaveLength(2)
+  })
+
+  it("resume sends, records and summarizes the tools of the new lead policy", async () => {
+    const deps = depsFor({ kind: "all" })
+    const r = await spawnAgent({ task: "edit", agent: "worker" }, deps)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const done: SubagentStatus = {
+      kind: "done",
+      endedAt: NOW,
+      result: { short: "ok", tokens: 1, tools: 1 },
+    }
+    deps.store.upsert({ ...r.value, status: done })
+    // The lead now has only Read.
+    const narrow: ServiceDeps = {
+      ...deps,
+      queryHostPolicy: () => ({
+        activeModeId: null,
+        modes: [ASK],
+        tools: { kind: "list", names: ["Read"] },
+      }),
+    }
+    const again = await resumeAgent(r.value.id, "go on", narrow)
+    expect(again.ok).toBe(true)
+    if (!again.ok) return
+    expect(again.value.tools).toEqual(sentTools(deps.launched[1]))
+    expect(again.value.tools).toEqual(["Read", ...RESULT_TOOLS])
+    const shown = shownCount(statusDetail(again.value, Date.parse(NOW)))
+    expect(shown).toBe(1)
+    expect(again.value.inherit).toContain(` tools:role(${shown}) `)
+    // Lead tools unknown: no list is sent, and the record has no tools.
+    deps.store.upsert({ ...again.value, status: done })
+    const unknown: ServiceDeps = { ...deps, queryHostPolicy: () => undefined }
+    const third = await resumeAgent(r.value.id, "once more", unknown)
+    expect(third.ok).toBe(true)
+    if (!third.ok) return
+    expect(argAfter(deps.launched[2], "--tools")).toBeUndefined()
+    expect(third.value.tools).toBeUndefined()
+    expect(third.value.inherit).toContain(" tools:all ")
+  })
+
+  it("records the sent tool list on the record, and none when the child gets all tools", async () => {
+    const deps = depsFor({ kind: "all" })
+    const r = await spawnAgent({ task: "edit", agent: "worker" }, deps)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.value.tools).toEqual(sentTools(deps.launched[0]))
+    expect(new SubagentStore(LEAD, { dir }).get(r.value.id)?.tools).toEqual(r.value.tools)
+    const inline = await spawnAgent({ task: "inline" }, deps)
+    expect(inline.ok).toBe(true)
+    if (inline.ok) expect(inline.value.tools).toBeUndefined()
   })
 })
