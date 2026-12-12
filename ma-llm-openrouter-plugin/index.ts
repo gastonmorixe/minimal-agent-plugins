@@ -22,6 +22,7 @@ export {
   CAPS_OR_GPT_62_SOL,
   CAPS_OR_GROK_47,
   CAPS_OR_KIMI_K31_PRO,
+  CAPS_OR_LING_30_FLASH,
 } from "./capabilities.ts"
 export {
   findOpenRouterModelByTags,
@@ -39,4 +40,5 @@ export {
   PRICING_OR_GROK_47,
   PRICING_OR_KIMI_K27_CODE,
   PRICING_OR_KIMI_K31_PRO,
+  PRICING_OR_LING_30_FLASH,
 } from "./pricing.ts"

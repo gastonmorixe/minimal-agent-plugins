@@ -668,9 +668,9 @@ describe("GPT-6 Chat caps and sub-agent picks", () => {
     const reg = makeTestRegistry()
     registerOpenAIModels(reg.models)
     expect(findOpenAIModelByTags(["chat", "fast"])).toBe("gpt-5.6-luna-chat")
-    // Newest flagship first (2026-11-18): 6.2-astra-chat / 6.2-astra.
-    expect(findOpenAIModelByTags(["flagship", "chat"])).toBe("gpt-6.2-astra-chat")
-    expect(findOpenAIModelByTags(["flagship", "reasoning"])).toBe("gpt-6.2-astra")
+    // Newest flagship first (2026-12-12): 6.3-astra-chat / 6.3-astra.
+    expect(findOpenAIModelByTags(["flagship", "chat"])).toBe("gpt-6.3-astra-chat")
+    expect(findOpenAIModelByTags(["flagship", "reasoning"])).toBe("gpt-6.3-astra")
   })
 })
 

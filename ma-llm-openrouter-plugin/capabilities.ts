@@ -200,12 +200,12 @@ export const CAPS_OPENROUTER_CHAT: Capabilities = {
 // ---------------------------------------------------------------------------
 
 /**
- * moonshotai/kimi-k3.1-pro: ctx 1_048_576, max out 943_718,
+ * moonshotai/kimi-k3.1-pro: ctx 1_048_576, max out 693_000 (live 2026-12-12),
  * input text+image+video, tools + structured + reasoning (+ include_reasoning),
  * temperature/top_p/top_k/seed/stop.
  */
 export const CAPS_OR_KIMI_K31_PRO: Capabilities = {
-  ...orChatBase(1_048_576, 943_718, M_TIV, {
+  ...orChatBase(1_048_576, 693_000, M_TIV, {
     temperature: true,
     topP: true,
     topK: true,
@@ -331,18 +331,18 @@ export const CAPS_OR_GROK_47: Capabilities = {
 }
 
 /**
- * inclusionai/ling-3.0-tiny (live 2026-11-27, created 2026-08-06): ctx
- * 262_144, max out 250_000, text input only, tools + structured outputs,
- * temperature/top_p/seed/stop (no top_k in `supported_parameters`). The row
+ * inclusionai/ling-3.0-flash (live 2026-12-12): ctx
+ * 262_144, max out 32_768, text input only, tools + structured outputs,
+ * temperature/top_p/top_k/seed/stop in `supported_parameters`. The row
  * lists `reasoning` but not `reasoning_effort` and has no `supported_efforts`
  * (`reasoning.default_enabled: true`), so the adapter has no effort to send:
  * THINK_OFF, and the model reasons at its default.
  */
-export const CAPS_OR_LING_30_TINY: Capabilities = {
-  ...orChatBase(262_144, 250_000, M_T, {
+export const CAPS_OR_LING_30_FLASH: Capabilities = {
+  ...orChatBase(262_144, 32_768, M_T, {
     temperature: true,
     topP: true,
-    topK: false,
+    topK: true,
     seed: true,
     stop: true,
     tools: true,

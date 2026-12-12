@@ -76,9 +76,9 @@ export const openrouterAdapter: ProviderAdapter &
   surfaces: ["openai-chat-completions"] satisfies ReadonlyArray<SurfaceId>,
 
   /**
-   * Session title profile. Ling 3.0 Tiny (inclusionAI, created 2026-08-06)
+   * Session title profile. Ling 3.0 Flash (inclusionAI)
    * is a small current model with structured outputs and a low price:
-   * $0.015 in / $0.045 out per 1M tokens (live /api/v1/models, 2026-11-27).
+   * $0.021 in / $0.063 out per 1M tokens (live /api/v1/models, 2026-12-12).
    * No effort: the live row has no `reasoning_effort` parameter and no
    * effort list, and `buildOpenAIChatBody` cannot send the `reasoning`
    * object (`enabled: false` or `effort`). So the model reasons at its
@@ -86,7 +86,7 @@ export const openrouterAdapter: ProviderAdapter &
    */
   recommendUtilityModel() {
     return {
-      modelId: "inclusionai/ling-3.0-tiny",
+      modelId: "inclusionai/ling-3.0-flash",
       structured: "json_schema",
       stream: "required",
     }

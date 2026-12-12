@@ -548,8 +548,8 @@ describe("ollama registration seam", () => {
     const { ctx, models, adapters, defaultId } = fakeCtx()
     ollamaProviderPlugin.register(ctx)
     // Models contributed only through ctx.models — live /api/tags snapshot
-    // 2026-11-15 (24 live, 22 registered: no clef:27b, no dated :1017 tag).
-    expect(models.length).toBe(22)
+    // 2026-12-12 (27 live, 27 registered).
+    expect(models.length).toBe(27)
     expect(models.every((m) => m.providerId === "ollama")).toBe(true)
     expect(models.every((m) => m.surfaceId === "custom")).toBe(true)
     // A representative spread of families is present (ids match live tags).

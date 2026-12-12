@@ -111,6 +111,8 @@ import {
   CAPS_GPT_6_2_ASTRA_RESPONSES,
   CAPS_GPT_6_2_SOL_CHAT,
   CAPS_GPT_6_2_SOL_RESPONSES,
+  CAPS_GPT_6_3_ASTRA_CHAT,
+  CAPS_GPT_6_3_ASTRA_RESPONSES,
   CAPS_GPT_6_ASTRA_CHAT,
   CAPS_GPT_6_ASTRA_RESPONSES,
   CAPS_GPT_6_LUNA_CHAT,
@@ -149,6 +151,7 @@ import {
   PRICING_GPT_6_1_TERRA,
   PRICING_GPT_6_2_ASTRA,
   PRICING_GPT_6_2_SOL,
+  PRICING_GPT_6_3_ASTRA,
   PRICING_GPT_6_ASTRA,
   PRICING_GPT_6_LUNA,
   PRICING_GPT_6_SOL,
@@ -206,6 +209,34 @@ export function registerOpenAIModels(registrar: ModelRegistrar): string[] {
     localCatalog.push({ id: spec.id, tags: spec.tags ?? [] })
     ids.push(spec.id)
   }
+
+  // GPT-6.3 Astra (live `GET /v1/models` 2026-12-12, no shutdown date).
+  // No model card yet: caps mirror 6.2 Astra, pricing is an unverified
+  // mirror of 6.2 Astra short-context Standard until listed.
+  register({
+    id: "gpt-6.3-astra",
+    aliases: ["astra-6.3"],
+    providerId: "openai",
+    surfaceId: "openai-responses",
+    displayName: "GPT-6.3 Astra",
+    knowledgeCutoff: "2026-05-18",
+    tags: ["gpt-6", "flagship", "reasoning", "production"],
+    capabilities: CAPS_GPT_6_3_ASTRA_RESPONSES,
+    pricing: PRICING_GPT_6_3_ASTRA,
+    vendorIds: { firstParty: "gpt-6.3-astra" },
+  })
+  register({
+    id: "gpt-6.3-astra-chat",
+    aliases: ["astra-6.3-chat"],
+    providerId: "openai",
+    surfaceId: "openai-chat-completions",
+    displayName: "GPT-6.3 Astra (Chat Completions)",
+    knowledgeCutoff: "2026-05-18",
+    tags: ["gpt-6", "flagship", "chat"],
+    capabilities: CAPS_GPT_6_3_ASTRA_CHAT,
+    pricing: PRICING_GPT_6_3_ASTRA,
+    vendorIds: { firstParty: "gpt-6.3-astra" },
+  })
 
   // GPT-6.2 Sol + GPT-6.2 Astra (2026-11-17, released 2026-11-17 per
   // models.dev, live `GET /v1/models` 2026-11-18 with no shutdown date).

@@ -33,12 +33,12 @@ export const PRICING_OR_GPT_4O_MINI: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** moonshotai/kimi-k3.1-pro via OpenRouter (2026-11-18). */
+/** moonshotai/kimi-k3.1-pro via OpenRouter (live 2026-12-12). */
 export const PRICING_OR_KIMI_K31_PRO: MTokRate = {
-  inputUSD: 0.2403,
-  outputUSD: 8.4023,
+  inputUSD: 0.253,
+  outputUSD: 8.1,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.2,
+  cacheReadUSD: 0.18,
   webSearchPerCallUSD: 0,
 }
 
@@ -51,12 +51,12 @@ export const PRICING_OR_KIMI_K27_CODE: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** deepseek/deepseek-v4.1-flash via OpenRouter (2026-11-15). */
+/** deepseek/deepseek-v4.1-flash via OpenRouter (live 2026-12-12). */
 export const PRICING_OR_DEEPSEEK_V41_FLASH: MTokRate = {
-  inputUSD: 0.0507,
-  outputUSD: 0.2028,
+  inputUSD: 0.14,
+  outputUSD: 0.42,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.001014,
+  cacheReadUSD: 0.0042,
   webSearchPerCallUSD: 0,
 }
 
@@ -96,16 +96,13 @@ export const PRICING_OR_GPT_62_SOL: MTokRate = {
   webSearchPerCallUSD: 0.01,
 }
 
-/**
- * inclusionai/ling-3.0-tiny via OpenRouter (live GET
- * https://openrouter.ai/api/v1/models, 2026-11-27): prompt 0.000000015,
- * completion 0.000000045, input_cache_read 0.000000003 USD per token.
- */
-export const PRICING_OR_LING_30_TINY: MTokRate = {
-  inputUSD: 0.015,
-  outputUSD: 0.045,
+/** inclusionai/ling-3.0-flash via OpenRouter (live 2026-12-12): prompt 0.000000021,
+ * completion 0.000000063, input_cache_read 0.0000000042 USD per token. */
+export const PRICING_OR_LING_30_FLASH: MTokRate = {
+  inputUSD: 0.021,
+  outputUSD: 0.063,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.003,
+  cacheReadUSD: 0.0042,
   webSearchPerCallUSD: 0,
 }
 

@@ -361,6 +361,22 @@ export const CAPS_GPT_6_2_ASTRA_CHAT: Capabilities = {
 }
 
 /**
+ * GPT-6.3 Astra (live `GET /v1/models` 2026-12-12, no shutdown date).
+ * No model card source yet: mirrors 6.2 Astra (ladder, window, Fast).
+ */
+export const CAPS_GPT_6_3_ASTRA_RESPONSES: Capabilities = {
+  ...CAPS_GPT_6_2_ASTRA_RESPONSES,
+}
+
+/** GPT-6.3 Astra on Chat Completions. Effort accepted; summaries not streamed. */
+export const CAPS_GPT_6_3_ASTRA_CHAT: Capabilities = {
+  ...CAPS_GPT_6_3_ASTRA_RESPONSES,
+  thinking: { adaptive: false, extended: false, visible: false, interleaved: false },
+  serverSideHistory: false,
+  serverTools: [],
+}
+
+/**
  * GPT-6 Sol (2026-09-22, superseded by 6.1 Sol). Effort
  * `none|low|medium|high|xhigh|max` (default medium). Chat Completions
  * supports function calling only with effort `none`.

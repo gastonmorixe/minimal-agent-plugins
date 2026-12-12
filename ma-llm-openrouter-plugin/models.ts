@@ -27,7 +27,7 @@ import {
   CAPS_OR_GPT_62_SOL,
   CAPS_OR_GROK_47,
   CAPS_OR_KIMI_K31_PRO,
-  CAPS_OR_LING_30_TINY,
+  CAPS_OR_LING_30_FLASH,
 } from "./capabilities.ts"
 import type { MTokRate } from "./lib/host-types.ts"
 import {
@@ -39,7 +39,7 @@ import {
   PRICING_OR_GPT_62_SOL,
   PRICING_OR_GROK_47,
   PRICING_OR_KIMI_K31_PRO,
-  PRICING_OR_LING_30_TINY,
+  PRICING_OR_LING_30_FLASH,
 } from "./pricing.ts"
 
 /**
@@ -126,14 +126,14 @@ export function registerOpenRouterModels(models: ModelRegistrar): string[] {
     capabilities: CAPS_OR_GPT_4O_MINI,
     pricing: PRICING_OR_GPT_4O_MINI,
   })
-  // Session title model (live 2026-11-27). Last, and with no `cheap` tag,
+  // Session title model (live 2026-12-12). Last, and with no `cheap` tag,
   // so the sub-agent role picks stay the same.
   add({
-    id: "inclusionai/ling-3.0-tiny",
-    displayName: "Ling 3.0 Tiny (OpenRouter)",
+    id: "inclusionai/ling-3.0-flash",
+    displayName: "Ling 3.0 Flash (OpenRouter)",
     tags: ["openrouter", "openai-compatible"],
-    capabilities: CAPS_OR_LING_30_TINY,
-    pricing: PRICING_OR_LING_30_TINY,
+    capabilities: CAPS_OR_LING_30_FLASH,
+    pricing: PRICING_OR_LING_30_FLASH,
   })
   return ids
 }

@@ -17,6 +17,18 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Changed
 
+- 2026-12-12: **Refresh LLM model catalogs from live lists**
+  (`ma-llm-ollama-plugin`, `ma-llm-openai-plugin`,
+  `ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`,
+  `ma-llm-openrouter-plugin`, `ma-llm-cursor-plugin`,
+  `ma-llm-wafer-plugin`). Ollama 22 to 27, OpenAI adds `gpt-6.3-astra`
+  plus chat sibling, Zen 87 to 118, Go 32 to 37, OpenRouter swaps
+  `ling-3.0-tiny` to `ling-3.0-flash`, Cursor static catalog 460 to 540,
+  Wafer 13 to 14 with `Ergo` plus live price drift. Anthropic stays 14,
+  HuggingFace stays curated 8, Meta stays 14, Grok stays 13, Antigravity
+  stays 23 static, Generic stays runtime only. Target tests updated.
+  Gate: plugins typecheck plus target tests pass.
+
 - 2026-12-06: **Live clocks render from the host frame time**
   (`ma-background-plugin`, `ma-sub-agents-plugin`, `ma-schedule-plugin`).
   Display text (clocks, blink frame, countdowns) uses the new optional

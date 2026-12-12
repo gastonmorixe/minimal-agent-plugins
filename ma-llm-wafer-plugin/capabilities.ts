@@ -206,3 +206,13 @@ export const CAPS_QWEN3_8_27B: Capabilities = baseWaferCaps({
   speedFast: false,
   modalities: { image: true, audio: false, pdf: false, video: false },
 })
+
+// ---------------------------------------------------------------------------
+// Ergo — context 1048576, vision:false, tools+reasoning, ZDR yes (live 2026-12-12)
+// ---------------------------------------------------------------------------
+
+export const CAPS_ERGO: Capabilities = baseWaferCaps({
+  contextWindow: 1_048_576,
+  speedFast: false,
+  modalities: { ...MODALITIES_TEXT },
+})

@@ -41,10 +41,11 @@ export const PRICING_GLM_5_2: MTokRate = {
 }
 
 /** GLM-5.3 — input 20 / output 180 / cache_read 18 cents-per-million. */
+/** GLM-5.3 — input 18 / output 140 / cache_read 18 cents-per-million (live 2026-12-12). */
 export const PRICING_GLM_5_3: MTokRate = {
-  inputUSD: usd(20),
-  outputUSD: usd(180),
-  cacheWriteUSD: usd(20),
+  inputUSD: usd(18),
+  outputUSD: usd(140),
+  cacheWriteUSD: usd(18),
   cacheReadUSD: usd(18),
   webSearchPerCallUSD: 0,
 }
@@ -58,21 +59,30 @@ export const PRICING_GLM_5_3_FLASH: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** Kimi-K3 — input 60 / output 1500 / cache_read 20 cents-per-million. */
+/** Kimi-K3 — input 19 / output 1500 / cache_read 18 cents-per-million (live 2026-12-12). */
 export const PRICING_KIMI_K3: MTokRate = {
-  inputUSD: usd(60),
+  inputUSD: usd(19),
   outputUSD: usd(1500),
-  cacheWriteUSD: usd(60),
-  cacheReadUSD: usd(20),
+  cacheWriteUSD: usd(19),
+  cacheReadUSD: usd(18),
   webSearchPerCallUSD: 0,
 }
 
-/** Kimi-K3.1-Pro (+ Kimi-K3.1-Pro-US, same live rates) — input 200 / output 1000 / cache_read 20 cents-per-million. */
+/** Kimi-K3.1-Pro (+ Kimi-K3.1-Pro-US, same live rates) — input 180 / output 900 / cache_read 18 cents-per-million (live 2026-12-12). */
 export const PRICING_KIMI_K3_1_PRO: MTokRate = {
-  inputUSD: usd(200),
-  outputUSD: usd(1000),
-  cacheWriteUSD: usd(200),
-  cacheReadUSD: usd(20),
+  inputUSD: usd(180),
+  outputUSD: usd(900),
+  cacheWriteUSD: usd(180),
+  cacheReadUSD: usd(18),
+  webSearchPerCallUSD: 0,
+}
+
+/** Kimi-K3.1-Pro-US — input 180 / output 810 / cache_read 18 cents-per-million (live 2026-12-12). */
+export const PRICING_KIMI_K3_1_PRO_US: MTokRate = {
+  inputUSD: usd(180),
+  outputUSD: usd(810),
+  cacheWriteUSD: usd(180),
+  cacheReadUSD: usd(18),
   webSearchPerCallUSD: 0,
 }
 
@@ -103,38 +113,47 @@ export const PRICING_DEEPSEEK_V4_1_FLASH: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** DeepSeek-V4.1-Flash-1017 — input 13 / output 50 / cache_read 0.8 cents-per-million. */
+/** DeepSeek-V4.1-Flash-1017 — input 7 / output 50 / cache_read 1 cent-per-million (live 2026-12-12). */
 export const PRICING_DEEPSEEK_V4_1_FLASH_1017: MTokRate = {
-  inputUSD: usd(13),
+  inputUSD: usd(7),
   outputUSD: usd(50),
-  cacheWriteUSD: usd(13),
-  cacheReadUSD: usd(0.8),
+  cacheWriteUSD: usd(7),
+  cacheReadUSD: usd(1),
   webSearchPerCallUSD: 0,
 }
 
-/** DeepSeek-V4-Flash-0423 — input 14 / output 28 / cache_read 2.8 cents-per-million. */
+/** DeepSeek-V4-Flash-0423 — input 12 / output 17 / cache_read 2 cents-per-million (live 2026-12-12). */
 export const PRICING_DEEPSEEK_V4_FLASH_0423: MTokRate = {
-  inputUSD: usd(14),
-  outputUSD: usd(28),
-  cacheWriteUSD: usd(14),
-  cacheReadUSD: usd(2.8),
+  inputUSD: usd(12),
+  outputUSD: usd(17),
+  cacheWriteUSD: usd(12),
+  cacheReadUSD: usd(2),
   webSearchPerCallUSD: 0,
 }
 
-/** DeepSeek-V4-Flash-0731-Fast — input 13 / output 23 / cache_read 2.8 cents-per-million. */
+/** DeepSeek-V4-Flash-0731-Fast — input 13 / output 23 / cache_read 3 cents-per-million (live 2026-12-12). */
 export const PRICING_DEEPSEEK_V4_FLASH_0731_FAST: MTokRate = {
   inputUSD: usd(13),
   outputUSD: usd(23),
   cacheWriteUSD: usd(13),
-  cacheReadUSD: usd(2.8),
+  cacheReadUSD: usd(3),
   webSearchPerCallUSD: 0,
 }
 
-/** Qwen3.8-27B — input 6 / output 230 / cache_read 5 cents-per-million. */
+/** Qwen3.8-27B — input 6 / output 196 / cache_read 5 cents-per-million (live 2026-12-12). */
 export const PRICING_QWEN3_8_27B: MTokRate = {
   inputUSD: usd(6),
-  outputUSD: usd(230),
+  outputUSD: usd(196),
   cacheWriteUSD: usd(6),
   cacheReadUSD: usd(5),
+  webSearchPerCallUSD: 0,
+}
+
+/** Ergo — input 100 / output 300 / cache_read 3 cents-per-million (live 2026-12-12). */
+export const PRICING_ERGO: MTokRate = {
+  inputUSD: usd(100),
+  outputUSD: usd(300),
+  cacheWriteUSD: usd(100),
+  cacheReadUSD: usd(3),
   webSearchPerCallUSD: 0,
 }

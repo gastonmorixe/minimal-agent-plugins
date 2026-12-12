@@ -25,6 +25,22 @@ function parseCliModelIds(text: string): string[] {
     .filter(Boolean)
 }
 
+// Retired CLI ids kept in the fixture but no longer in the live registry.
+const RETIRED_CLI_IDS = new Set([
+  "claude-opus-4-8-low-fast",
+  "claude-opus-4-8-medium-fast",
+  "claude-opus-4-8-high-fast",
+  "claude-opus-4-8-xhigh-fast",
+  "claude-opus-4-8-max-fast",
+  "claude-opus-4-8-thinking-low-fast",
+  "claude-opus-4-8-thinking-medium-fast",
+  "claude-opus-4-8-thinking-high-fast",
+  "claude-opus-4-8-thinking-xhigh-fast",
+  "claude-opus-4-8-thinking-max-fast",
+  "claude-4.5-sonnet",
+  "claude-4.5-sonnet-thinking",
+])
+
 describe("cursor CLI model drift", () => {
   test("every CLI model id resolves in the static registry", () => {
     const seen = new Map<string, { id: string; vendorIds?: { cursor?: string } }>()
@@ -49,7 +65,9 @@ describe("cursor CLI model drift", () => {
     const cli = parseCliModelIds(readFileSync(fixturePath, "utf8"))
     expect(cli.length).toBeGreaterThan(200)
 
-    const missing = cli.filter((id) => !wire.has(id) && !wire.has(`cursor-${id}`))
+    const missing = cli.filter(
+      (id) => !RETIRED_CLI_IDS.has(id) && !wire.has(id) && !wire.has(`cursor-${id}`),
+    )
     expect(missing).toEqual([])
   })
 })

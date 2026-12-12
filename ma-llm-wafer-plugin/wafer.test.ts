@@ -140,7 +140,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(adapter.displayName).toBe("Wafer")
   })
 
-  it("registers all 13 built-in models (live 2026-11-18)", () => {
+  it("registers all 14 built-in models (live 2026-12-12)", () => {
     setup()
     const ids = [
       "GLM-5.2",
@@ -156,6 +156,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       "DeepSeek-V4-Flash-0423",
       "DeepSeek-V4-Flash-0731-Fast",
       "Qwen3.8-27B",
+      "Ergo",
     ]
     for (const id of ids) {
       const m = resolveModel(id)
@@ -207,22 +208,23 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(glm52.pricing.inputUSD).toBe(0.19) // 19 cents/mil
     expect(glm52.pricing.outputUSD).toBe(4.4)
 
-    // All 13 models pricing (live API 2026-11-18). Cache read uses the
+    // All 14 models pricing (live API 2026-12-12). Cache read uses the
     // microcents field when present (e.g. MiniMax-M3.1-Flash 1.5 cents).
     const pricingTable: Record<string, { input: number; output: number; cacheRead: number }> = {
       "GLM-5.2": { input: 0.19, output: 4.4, cacheRead: 0.18 },
-      "GLM-5.3": { input: 0.2, output: 1.8, cacheRead: 0.18 },
+      "GLM-5.3": { input: 0.18, output: 1.4, cacheRead: 0.18 },
       "GLM-5.3-Flash": { input: 0.05, output: 0.2, cacheRead: 0.03 },
-      "Kimi-K3": { input: 0.6, output: 15.0, cacheRead: 0.2 },
-      "Kimi-K3.1-Pro": { input: 2.0, output: 10.0, cacheRead: 0.2 },
-      "Kimi-K3.1-Pro-US": { input: 2.0, output: 10.0, cacheRead: 0.2 },
+      "Kimi-K3": { input: 0.19, output: 15.0, cacheRead: 0.18 },
+      "Kimi-K3.1-Pro": { input: 1.8, output: 9.0, cacheRead: 0.18 },
+      "Kimi-K3.1-Pro-US": { input: 1.8, output: 8.1, cacheRead: 0.18 },
       "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cacheRead: 0.02 },
       "DeepSeek-V4-Pro": { input: 0.28, output: 3.96, cacheRead: 0.04 },
       "DeepSeek-V4.1-Flash": { input: 0.19, output: 0.65, cacheRead: 0.01 },
-      "DeepSeek-V4.1-Flash-1017": { input: 0.13, output: 0.5, cacheRead: 0.008 },
-      "DeepSeek-V4-Flash-0423": { input: 0.14, output: 0.28, cacheRead: 0.028 },
-      "DeepSeek-V4-Flash-0731-Fast": { input: 0.13, output: 0.23, cacheRead: 0.028 },
-      "Qwen3.8-27B": { input: 0.06, output: 2.3, cacheRead: 0.05 },
+      "DeepSeek-V4.1-Flash-1017": { input: 0.07, output: 0.5, cacheRead: 0.01 },
+      "DeepSeek-V4-Flash-0423": { input: 0.12, output: 0.17, cacheRead: 0.02 },
+      "DeepSeek-V4-Flash-0731-Fast": { input: 0.13, output: 0.23, cacheRead: 0.03 },
+      "Qwen3.8-27B": { input: 0.06, output: 1.96, cacheRead: 0.05 },
+      Ergo: { input: 1.0, output: 3.0, cacheRead: 0.03 },
     }
     for (const [id, prices] of Object.entries(pricingTable)) {
       const m = resolveModel(id)
@@ -591,7 +593,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       },
     }
     registerWaferModels(spyModels)
-    expect(captured.length).toBe(13)
+    expect(captured.length).toBe(14)
     expect(captured[0]!.id).toBe("GLM-5.2")
     expect(captured[0]!.providerId).toBe("wafer")
     expect(captured[0]!.surfaceId).toBe("openai-chat-completions")

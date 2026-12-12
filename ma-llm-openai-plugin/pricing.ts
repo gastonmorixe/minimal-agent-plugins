@@ -214,6 +214,19 @@ export const PRICING_GPT_6_2_ASTRA: MTokRate = {
   reasoningUSD: 40,
 }
 
+/**
+ * gpt-6.3-astra pricing (unverified: no pricing page row yet 2026-12-12).
+ * Mirrors gpt-6.2-astra short-context Standard until listed.
+ */
+export const PRICING_GPT_6_3_ASTRA: MTokRate = {
+  inputUSD: 8,
+  outputUSD: 40,
+  cacheWriteUSD: 10,
+  cacheReadUSD: 0.4,
+  webSearchPerCallUSD: 0,
+  reasoningUSD: 40,
+}
+
 /** gpt-6-luna pricing (2026-09-29 model card): $0.10 / $0.50, cached $0.01. */
 export const PRICING_GPT_6_LUNA: MTokRate = {
   inputUSD: 0.1,

@@ -3,17 +3,17 @@
  *
  * Ollama Cloud (ollama.com) serves frontier open-weight models over its native
  * `/api/chat` protocol. The catalog below is a snapshot of the live cloud
- * `/api/tags` listing (https://ollama.com/api/tags) as of **2026-11-15** (24
- * live slugs, 22 registered). The cloud API accepts the BARE model id
+ * `/api/tags` listing (https://ollama.com/api/tags) as of **2026-12-12** (27
+ * live slugs, 27 registered). The cloud API accepts the BARE model id
  * (`deepseek-v4.1-flash`, `gpt-oss:120b`); the `:cloud` tag is only needed for
  * the local `ollama run` path, not the direct ollama.com API.
  *
- * **Sources (2026-11-15):** ids come from the live `/api/tags` listing. Context
+ * **Sources (2026-12-12):** ids come from the live `/api/tags` listing. Context
  * windows and capability flags (reasoning, tool_call, image input) come from
  * the models.dev `ollama-cloud` provider (https://models.dev/api.json), because
- * `/api/tags` carries neither. Not registered on purpose: `clef:27b` (a
- * Cloudflare decision model served on `/v1/systemone`, not chat) and the dated
- * `deepseek-v4.1-flash:1017` tag (the undated `deepseek-v4.1-flash` is kept).
+ * `/api/tags` carries neither. Five live-only slugs (`hy4`, `ergo`, `clef:27b`,
+ * `glm-5.4`, `deepseek-v4.1-flash:1017`) had no prior show or models.dev data
+ * and use conservative defaults with the `caps-unknown` tag.
  * Do not invent context windows from tags alone.
  *
  * Only these live cloud slugs are registered here; any other cloud slug still
@@ -92,14 +92,14 @@ interface OllamaModelSpec {
 }
 
 /**
- * The built-in Ollama Cloud catalog — ids from live `/api/tags` (2026-11-15).
+ * The built-in Ollama Cloud catalog — ids from live `/api/tags` (2026-12-12).
  * This is the OFFLINE fallback + the source of capability gating when prior
  * `/api/show` data exists; `ProviderPlugin.listLiveModels` supplements it with
  * whatever the server currently serves.
  */
 const CATALOG_SPECS: OllamaModelSpec[] = [
   // DeepSeek V4.x — MoE reasoning, tools. V4.1 Flash adds image input
-  // (models.dev ollama-cloud, 2026-11-15). First entry = default model.
+  // (models.dev ollama-cloud, 2026-12-12). First entry = default model.
   {
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -203,6 +203,13 @@ const CATALOG_SPECS: OllamaModelSpec[] = [
     ctx: 1_048_576,
     caps: ["thinking", "tools", "vision"],
   },
+  // Live-only slugs added 2026-12-12 (no prior /api/show or models.dev data):
+  // conservative offline defaults (256K, no thinking/vision).
+  { id: "hy4", name: "Hy4", capsUnknown: true },
+  { id: "ergo", name: "Ergo", capsUnknown: true },
+  { id: "clef:27b", name: "Clef 27B", capsUnknown: true },
+  { id: "glm-5.4", name: "GLM-5.4", capsUnknown: true },
+  { id: "deepseek-v4.1-flash:1017", name: "DeepSeek V4.1 Flash 1017", capsUnknown: true },
 ]
 
 /** Derive a full catalog entry (canonical capabilities + tags) from a spec. */

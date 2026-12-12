@@ -337,20 +337,32 @@ CATALOG.unshift({
   const kimiCanonical = CATALOG.find((e) => e.id === "cursor-kimi-k2.7-code")
   if (kimiCanonical) {
     for (const aliasId of ["cursor-kimi", "cursor-kimi-latest"] as const) {
-      if (CATALOG.some((e) => e.id === aliasId)) continue
-      CATALOG.push({
-        id: aliasId,
-        wireId: "kimi-k2.7-code",
-        displayName: kimiCanonical.displayName,
-        capabilities: kimiCanonical.capabilities,
-        tags: [
-          ...kimiCanonical.tags.filter((t) => t !== "default-on"),
-          "alias",
-          "canonical:kimi-k2.7-code",
-        ],
-        defaultParameterValues: kimiCanonical.defaultParameterValues,
-        defaultRunModelId: kimiCanonical.defaultRunModelId,
-      })
+      const aliasTags = [
+        ...kimiCanonical.tags.filter((t) => t !== "default-on"),
+        "alias",
+        "canonical:kimi-k2.7-code",
+      ]
+      const existing = CATALOG.find((e) => e.id === aliasId)
+      if (!existing) {
+        CATALOG.push({
+          id: aliasId,
+          wireId: "kimi-k2.7-code",
+          displayName: kimiCanonical.displayName,
+          capabilities: kimiCanonical.capabilities,
+          tags: aliasTags,
+          defaultParameterValues: kimiCanonical.defaultParameterValues,
+          defaultRunModelId: kimiCanonical.defaultRunModelId,
+        })
+        continue
+      }
+      existing.wireId = "kimi-k2.7-code"
+      existing.displayName = kimiCanonical.displayName
+      existing.capabilities = kimiCanonical.capabilities
+      for (const t of aliasTags) {
+        if (!existing.tags.includes(t)) existing.tags.push(t)
+      }
+      existing.defaultParameterValues = kimiCanonical.defaultParameterValues
+      existing.defaultRunModelId = kimiCanonical.defaultRunModelId
     }
   }
 }

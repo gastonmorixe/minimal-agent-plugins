@@ -1,6 +1,6 @@
 /**
  * Title profile (title SPEC §4.3 R11): `recommendUtilityModel()`, the core
- * `resolveUtilityModel("openrouter")` and the Ling 3.0 Tiny registry row.
+ * `resolveUtilityModel("openrouter")` and the Ling 3.0 Flash registry row.
  * Pure: no network. Fake values only.
  */
 
@@ -21,9 +21,9 @@ import {
 
 import { bootstrapOpenRouter, openrouterAdapter } from "./adapter.ts"
 import { makeTestRegistry } from "./lib/test-registry.ts"
-import { PRICING_OR_LING_30_TINY } from "./pricing.ts"
+import { PRICING_OR_LING_30_FLASH } from "./pricing.ts"
 
-const LING = "inclusionai/ling-3.0-tiny"
+const LING = "inclusionai/ling-3.0-flash"
 
 const PROFILE = { modelId: LING, structured: "json_schema", stream: "required" } as const
 
@@ -46,7 +46,7 @@ beforeEach(reset)
 afterEach(reset)
 
 describe("openrouter title profile", () => {
-  it("recommends Ling 3.0 Tiny: JSON schema, streamed, no effort", () => {
+  it("recommends Ling 3.0 Flash: JSON schema, streamed, no effort", () => {
     expect(openrouterAdapter.recommendUtilityModel()).toEqual(PROFILE)
   })
 
@@ -55,7 +55,7 @@ describe("openrouter title profile", () => {
     expect(resolveUtilityModel("openrouter")).toEqual({
       ...PROFILE,
       providerId: "openrouter",
-      pricing: { ...PRICING_OR_LING_30_TINY },
+      pricing: { ...PRICING_OR_LING_30_FLASH },
     })
   })
 
@@ -89,34 +89,34 @@ describe("openrouter title profile", () => {
   })
 })
 
-describe("openrouter Ling 3.0 Tiny registry row (live /api/v1/models, 2026-11-27)", () => {
-  it("has the live price: $0.015 in, $0.045 out, $0.003 cache read per 1M tokens", () => {
-    expect(PRICING_OR_LING_30_TINY).toEqual({
-      inputUSD: 0.015,
-      outputUSD: 0.045,
+describe("openrouter Ling 3.0 Flash registry row (live /api/v1/models, 2026-12-12)", () => {
+  it("has the live price: $0.021 in, $0.063 out, $0.0042 cache read per 1M tokens", () => {
+    expect(PRICING_OR_LING_30_FLASH).toEqual({
+      inputUSD: 0.021,
+      outputUSD: 0.063,
       cacheWriteUSD: 0,
-      cacheReadUSD: 0.003,
+      cacheReadUSD: 0.0042,
       webSearchPerCallUSD: 0,
     })
   })
 
-  it("has the live flags: structured output, tools, text input, 262K context, 250K out", () => {
+  it("has the live flags: structured output, tools, text input, 262K context, 32K out", () => {
     const reg = makeTestRegistry()
     bootstrapOpenRouter({ models: reg.models, providers: reg.providers })
     const m = reg.resolveModel(LING)
     expect(m.providerId).toBe("openrouter")
     expect(m.surfaceId).toBe("openai-chat-completions")
     expect(m.vendorIds?.firstParty).toBe(LING)
-    expect(m.pricing).toEqual(PRICING_OR_LING_30_TINY)
+    expect(m.pricing).toEqual(PRICING_OR_LING_30_FLASH)
     const c = m.capabilities
     expect(c.structuredOutputs).toBe(true)
     expect(c.tools.userDefined).toBe(true)
     expect(c.contextWindow).toBe(262_144)
-    expect(c.maxOutputTokens).toBe(250_000)
+    expect(c.maxOutputTokens).toBe(32_768)
     expect(c.modalities).toEqual({ image: false, audio: false, pdf: true, video: false })
     expect(c.acceptsTemperature).toBe(true)
     expect(c.acceptsTopP).toBe(true)
-    expect(c.acceptsTopK).toBe(false)
+    expect(c.acceptsTopK).toBe(true)
     expect(c.acceptsSeed).toBe(true)
     expect(c.acceptsStopSequences).toBe(true)
     // No `reasoning_effort` and no `supported_efforts` on the live row.
