@@ -6,18 +6,18 @@
  *
  * Output shape (framed):
  *
- *     ╭ ○ Tasks · ✔ marked done #d04c91 · 3/9
+ *     ╭ ○ Tasks · ✔ marked done 3 · 3/9
  *     │
- *     │    1  ✔  #a7b3c4   Add contextSize to SessionTokens
- *     │    2  ✔  #f8e21a   Update addSessionUsage callers
- *     │    3  ◐  #d04c91   Update src/session-tokens.test.ts
- *     │       ├  ✔  #d04c91a  Zero-state includes contextSize
- *     │       ├  ◐  #d04c91b  Replace-not-accumulate semantics
- *     │       ╰  ○  #d04c91c  Multi-turn growth pinned
- *     │    4  ○  #b18f73   ...
- *     │    5  ✘  #4dcff2   Wire contextSize into footer  (user pivoted)
+ *     │ ✔  1  Add contextSize to SessionTokens
+ *     │ ✔  2  Update addSessionUsage callers
+ *     │ ◐  3  Update src/session-tokens.test.ts
+ *     │ ├  ✔  3a  Zero-state includes contextSize
+ *     │ ├  ◐  3b  Replace-not-accumulate semantics
+ *     │ ╰  ○  3c  Multi-turn growth pinned
+ *     │ ○  4  ...
+ *     │ ✘  5  Wire contextSize into footer  (user pivoted)
  *     │
- *     ╰  3 done · 1 doing · 5 todo
+ *     ╰ 3 done · 1 doing · 5 todo
  *
  * Header is action-specific:
  *  - `marked done`  (verb=done)   → `✔ marked done #<id>`           (LIME ✔)
@@ -37,9 +37,9 @@
  * zero-counts. So a `marked done` that completes the last task with
  * canceled tasks in the mix renders as:
  *
- *     ╭ ○ Tasks · ✔ marked done #af9d93 · ✦ ALL DONE · 10/12
- *     │   ...
- *     ╰  ✦ ALL DONE · 10 done · 2 canceled
+ *     ╭ ○ Tasks · ✔ marked done 10 · ✦ ALL DONE · 10/12
+ *     │ ...
+ *     ╰ ✦ ALL DONE · 10 done · 2 canceled
  *
  * @module tasks/lib/render
  */
@@ -733,7 +733,7 @@ function renderTopLevelRowBody(
   // todo / 0ms rows, so the line ends at the title with no trailing
   // whitespace gutter eating horizontal real estate from the title.
   const durSuffix = renderDurationSuffix(durMs, t.status, ansi, v.ghost)
-  return `  ${stCol}  ${idCol}  ${titleCol}${durSuffix}`
+  return `${stCol}  ${idCol}  ${titleCol}${durSuffix}`
 }
 
 function renderTopLevelRow(
@@ -765,7 +765,7 @@ function renderSubtaskRowBody(
   const durSuffix = renderDurationSuffix(durMs, t.status, ansi, v.ghost)
   // The tree glyph aligns with the parent's status glyph. Child status and id
   // follow one indentation level deeper.
-  return `  ${treeGlyph}  ${stCol}  ${idCol}  ${titleCol}${durSuffix}`
+  return `${treeGlyph}  ${stCol}  ${idCol}  ${titleCol}${durSuffix}`
 }
 
 function renderSubtaskRow(
@@ -920,7 +920,7 @@ function renderCloserText(stats: Stats, ansi: boolean, elapsedMs: number): strin
 
 function renderCloser(stats: Stats, ansi: boolean, elapsedMs: number): string {
   const frame = slots.color(ansi, ANSI.DGRAY, GLYPHS.frameBL)
-  return `${frame}  ${renderCloserText(stats, ansi, elapsedMs)}`
+  return `${frame} ${renderCloserText(stats, ansi, elapsedMs)}`
 }
 
 export interface ToolDisplayParts {
@@ -950,7 +950,7 @@ export function renderToolDisplay(
       const dim = opts.ansi ? `${ANSI.DIM}${ANSI.ITALIC}` : ""
       const reset = opts.ansi ? ANSI.RESET : ""
       bodyLines.push(
-        `  ${dim}Task({action: "add_many", titles: [...]}) to plan a multi-step change${reset}`,
+        `${dim}Task({action: "add_many", titles: [...]}) to plan a multi-step change${reset}`,
       )
     }
   } else {
@@ -973,7 +973,7 @@ export function renderToolDisplay(
   return {
     header: renderHeaderText(opts.action, stats, opts.ansi, nowEpochMs),
     body: bodyLines.join("\n"),
-    footer: views.length === 0 ? "" : ` ${renderCloserText(stats, opts.ansi, elapsedMs)}`,
+    footer: views.length === 0 ? "" : renderCloserText(stats, opts.ansi, elapsedMs),
   }
 }
 
@@ -1004,7 +1004,7 @@ export function renderBlock(views: readonly View[], stats: Stats, opts: RenderOp
       const dim = opts.ansi ? `${ANSI.DIM}${ANSI.ITALIC}` : ""
       const reset = opts.ansi ? ANSI.RESET : ""
       lines.push(
-        `${renderGap(opts.ansi)}   ${dim}Task({action: "add_many", titles: [...]}) to plan a multi-step change${reset}`,
+        `${renderGap(opts.ansi)} ${dim}Task({action: "add_many", titles: [...]}) to plan a multi-step change${reset}`,
       )
     }
     lines.push(renderGap(opts.ansi))

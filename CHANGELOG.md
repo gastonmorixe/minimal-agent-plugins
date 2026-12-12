@@ -6,6 +6,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-12: **Task TUI spacing** (`ma-tasks-plugin`). Removed the extra
+  leading spaces from `renderTopLevelRowBody`, `renderSubtaskRowBody`, the
+  empty list hint, and the footer in `lib/render.ts`. Each body row and
+  closer now starts one space after the tool chrome (`╭ `, `│ `, `╰ `),
+  instead of two or three spaces. Both `renderToolDisplay` (agent
+  transcript) and `renderBlock` (standalone CLI) match.
+
 ### Changed
 
 - 2026-12-06: **Live clocks render from the host frame time**

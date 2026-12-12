@@ -24,7 +24,7 @@ describe("renderBlock — empty", () => {
     const out = plain([], stats(), { action: { kind: "list" } })
     expect(out).toContain(`${GLYPHS.frameTL} ${GLYPHS.pending} Tasks`)
     expect(out).toContain("no tasks")
-    expect(out).toContain("Task({action:")
+    expect(out).toContain(`${GLYPHS.frameML} Task({action:`)
     expect(out).toContain(GLYPHS.frameBL)
   })
   test("renders the cleared state similarly", () => {
@@ -59,17 +59,25 @@ describe("renderBlock — frame structure", () => {
 })
 
 describe("renderToolDisplay — host-owned frame parts", () => {
-  test("returns header, unframed body, and footer separately", () => {
-    const v = topView(task({ status: "doing", title: "x" }), 1)
-    const out = renderToolDisplay([v], stats({ total: 1, doing: 1 }), {
+  test("returns header, unframed body, and footer with no extra leading spaces", () => {
+    const parent = topView(task({ id: "1", status: "doing", title: "x" }), 1)
+    const child = subView(task({ id: "1a", parent: "1", status: "todo", title: "y" }), 0, 1)
+    const out = renderToolDisplay([parent, child], stats({ total: 2, doing: 1, todo: 1 }), {
       ansi: false,
       action: { kind: "started", id: "1" },
     })
+    const bodyLines = out.body.split("\n")
     expect(out.header).toContain(`${GLYPHS.doing} started 1`)
-    expect(out.body).toContain(`  ${GLYPHS.doing}  1  x`)
+    expect(bodyLines[0]).toBe(`${GLYPHS.doing}  1  x`)
+    expect(bodyLines[1]).toBe(`${GLYPHS.treeLast}  ${GLYPHS.pending}  1a  y`)
     expect(out.body).not.toContain(GLYPHS.frameTL)
     expect(out.body).not.toContain(GLYPHS.frameML)
-    expect(out.footer).toContain("1 doing")
+    expect(out.footer).toMatch(/^0 done · 1 doing · 1 todo/)
+  })
+  test("empty list hint starts flush with no leading spaces", () => {
+    const out = renderToolDisplay([], stats(), { ansi: false, action: { kind: "list" } })
+    expect(out.body.startsWith("Task({action:")).toBe(true)
+    expect(out.footer).toBe("")
   })
   test("keeps multiline titles from breaking the host frame", () => {
     const parent = task({ id: "3b6c0e", title: "Refactor session\n\ntoken accounting" })
@@ -264,21 +272,15 @@ describe("renderBlock — subtasks", () => {
     expect(out).toContain(`${GLYPHS.treeLast}  ${GLYPHS.done}`)
   })
   test("subtask tree glyph aligns under parent's status glyph column", () => {
-    // Top-level body shape: `"  ${numCol(2)}  ${stCol}  …"` puts the
-    // parent's status glyph at body offset 6 (2 spaces + 2-char num
-    // col + 2 spaces). The subtask's tree glyph (├ / ╰) must land in
-    // the SAME body offset so the eye anchors the subtree on the
-    // parent's status column. Body offset 6 → 6 leading spaces before
-    // the tree glyph. Asserting on the raw line (no frame, no ansi)
-    // keeps this independent of the cli vs renderToolDisplay path.
+    // Top-level body starts flush with the status glyph, and subtask body
+    // starts flush with the tree glyph. After the single-space frame prefix
+    // `"│ "` (2 cells), both land at line offset 2.
     const views: View[] = [topView(parent, 1), subView(child1, 0, 1)]
     const out = plain(views, stats({ total: 2, done: 1, doing: 1 }))
     const subLine = out.split("\n").find((l) => l.includes(GLYPHS.treeLast) && l.includes("2a"))
     expect(subLine).toBeDefined()
-    // After the frame prefix `"│ "` (2 cells) the body begins. The
-    // tree glyph should sit 6 body-cells in, i.e. at line offset 8.
     const idx = subLine!.indexOf(GLYPHS.treeLast)
-    expect(idx).toBe(4)
+    expect(idx).toBe(2)
     // Same offset as the parent's status glyph on the row above.
     const topLine = out.split("\n").find((line) => line.includes("parent"))
     expect(topLine).toBeDefined()
@@ -291,13 +293,11 @@ describe("renderBlock — subtasks", () => {
 // ---------------------------------------------------------------------------
 
 describe("renderBlock — closer", () => {
-  test("shows N done · M doing · K todo", () => {
+  test("shows N done · M doing · K todo with a single space after ╰", () => {
     const t = task({ status: "todo" })
     const out = plain([topView(t, 1)], stats({ total: 1, todo: 1 }))
     const lines = out.trimEnd().split("\n")
-    expect(lines.at(-1)).toContain("0 done")
-    expect(lines.at(-1)).toContain("0 doing")
-    expect(lines.at(-1)).toContain("1 todo")
+    expect(lines.at(-1)).toBe(`${GLYPHS.frameBL} 0 done · 0 doing · 1 todo`)
   })
   test("appends 'X canceled' only when count > 0", () => {
     const t = task({ status: "todo" })
