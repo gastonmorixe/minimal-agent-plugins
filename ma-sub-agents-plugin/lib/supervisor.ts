@@ -17,6 +17,7 @@
 
 import { fmtElapsed } from "./style.ts"
 import {
+  isContractMiss,
   isTerminal,
   type Progress,
   type ResultDigest,
@@ -122,6 +123,9 @@ export function completionDigest(r: SubagentRecord): string {
       return `Sub-agent ${r.id} (${r.label}) finished${facts}: ${short}. Pull the full result with SubAgentsAgentResult ${r.id}.`
     }
     case "incomplete": {
+      if (r.status.salvage && !isContractMiss(r.status.reason)) {
+        return `Sub-agent ${r.id} (${r.label}) finished INCOMPLETE: ${clip(r.status.reason, 120)}. Not a clean success. Read its summary with SubAgentsAgentResult ${r.id} before you decide.`
+      }
       const salvaged = r.status.salvage
         ? ` Its findings were salvaged (it produced a summary but not the required file). Read them with SubAgentsAgentResult ${r.id} before you decide. You may not need a full re-run.`
         : ` Inspect it with SubAgentsAgentResult ${r.id} and re-spawn if you still need the work.`

@@ -54,6 +54,27 @@ describe("resultText — incomplete with salvage (FIX 5)", () => {
     expect(text).toMatch(/claimed artifacts/i)
   })
 
+  it("self-reported incomplete with salvage does not say required file (S3 M8)", () => {
+    const text = resultText(
+      rec({
+        kind: "incomplete",
+        endedAt: "t",
+        reason: "worker reported it could not finish",
+        tokens: 9000,
+        tools: 12,
+        salvage: "half of the survey is done",
+        artifacts: ["/tmp/notes.md"],
+      }),
+    )
+    expect(text).toContain("reported that it could not finish")
+    expect(text).toContain("--- its summary ---\nhalf of the survey is done")
+    expect(text).toContain("\nclaimed artifacts: /tmp/notes.md")
+    expect(text).not.toContain("required file")
+    expect(text).not.toContain("contract")
+    expect(text).not.toContain("salvaged")
+    expect(text).not.toMatch(/[\u2013\u2014;]/u)
+  })
+
   it("falls back to the bare no-deliverable message when nothing was salvaged", () => {
     const text = resultText(
       rec({

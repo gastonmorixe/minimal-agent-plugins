@@ -23,7 +23,7 @@ import {
   visibleTo,
 } from "../lib/mailbox.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
-import { ENV_LEAD } from "../lib/spawn-plan.ts"
+import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
 import { SubagentStore } from "../lib/store.ts"
 import { type SubagentRecord, sessionId, subagentId } from "../lib/types.ts"
 
@@ -55,10 +55,10 @@ function ctx(input: Record<string, unknown>): TUIContext {
 describe("Mailbox post", () => {
   it("renders the sent body in the display and the kind in the header", async () => {
     const res = await mailbox(
-      ctx({ action: "post", to: "A3", kind: "handoff", body: "stop editing foo.ts" }),
+      ctx({ action: "post", to: "*", kind: "handoff", body: "stop editing foo.ts" }),
     )
     expect(res.is_error).toBeFalsy()
-    expect(res.content).toContain("Posted to A3 as lead.")
+    expect(res.content).toContain("Posted to all sub-agents as lead.")
     expect(res.display).toContain("stop editing foo.ts")
     expect(res.displayHeader).toContain("[handoff]")
   })
@@ -162,5 +162,163 @@ describe("Mailbox continue: the resumed audit record (S1 F11)", () => {
     expect(res.content).toContain("Posted to A1")
     const pushed = drainUnreadMessages(mailPath, "A1")
     expect(pushed.map((m) => m.kind)).toEqual(["continue"])
+  })
+})
+
+describe("Mailbox post: recipient check (S3 M9)", () => {
+  const LEAD_SID = "lead-sid"
+
+  function seedFleet(records: Array<[string, SubagentRecord["status"]]>): string {
+    const sessionsDir = resolveSessionsDir({ MINIMAL_AGENT_HOME: dir })
+    const store = new SubagentStore(LEAD_SID, { dir: sessionsDir })
+    for (const [id, status] of records) {
+      store.upsert({
+        id: subagentId(id),
+        sid: sessionId(`9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a69${id.slice(1).padStart(2, "0")}`),
+        label: "w",
+        type: "inline",
+        model: "m",
+        task: "t",
+        isolation: "fresh",
+        workspace: "inherit-cwd",
+        spawnedAt: "2026-12-15T10:00:00.000Z",
+        status,
+        depth: 1,
+        leadSid: sessionId(LEAD_SID),
+      })
+    }
+    return mailboxPathFor(sessionsDir, LEAD_SID)
+  }
+  const RUN: SubagentRecord["status"] = {
+    kind: "running",
+    pid: 999999,
+    startedAt: "2026-12-15T10:00:00.000Z",
+    progress: { tools: 0, tokens: 0 },
+  }
+  const DONE: SubagentRecord["status"] = {
+    kind: "done",
+    endedAt: "2026-12-15T10:01:00.000Z",
+    result: { short: "r", tokens: 1, tools: 1 },
+  }
+  function asWorker(id: string, input: Record<string, unknown>): TUIContext {
+    const c = ctx(input)
+    return { ...c, env: { ...c.env, [ENV_ID]: id } }
+  }
+  function count(path: string): number {
+    return readMailbox(path).length
+  }
+
+  it("T9.1 + T9.2: an unknown to is an error, lists the valid ids, and writes nothing", async () => {
+    const path = seedFleet([
+      ["A1", RUN],
+      ["A2", DONE],
+      ["A3", { kind: "queued" }],
+    ])
+    const res = await mailbox(ctx({ action: "post", to: "Peter", body: "hi" }))
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe(
+      'Mailbox post: no recipient "Peter". Valid: * (each sub-agent that runs now), A1 (running), A3 (queued). 1 more are done or stopped. Use "lead" for the lead, not its name. Nothing was posted.',
+    )
+    expect(count(path)).toBe(0)
+  })
+
+  it("T9.3: a case fold stores the canonical id", async () => {
+    const path = seedFleet([["A3", RUN]])
+    const res = await mailbox(ctx({ action: "post", to: "a3", body: "hi" }))
+    expect(res.is_error).toBeFalsy()
+    expect(res.content).toContain("Posted to A3")
+    const w = await mailbox(asWorker("A3", { action: "post", to: "LEAD", body: "up" }))
+    expect(w.is_error).toBeFalsy()
+    expect(readMailbox(path).map((m) => m.to)).toEqual(["A3", "lead"])
+  })
+
+  it("T9.4: a post to my own id is an error", async () => {
+    const path = seedFleet([["A3", RUN]])
+    const w = await mailbox(asWorker("A3", { action: "post", to: "a3", body: "x" }))
+    expect(w.is_error).toBe(true)
+    expect(w.content).toContain("cannot post to yourself")
+    const l = await mailbox(ctx({ action: "post", to: "lead", body: "x" }))
+    expect(l.is_error).toBe(true)
+    expect(count(path)).toBe(0)
+  })
+
+  it("T9.5: the lead display name is not an alias", async () => {
+    const path = seedFleet([["A3", RUN]])
+    const c = asWorker("A3", { action: "post", to: "Emma", body: "report" })
+    const res = await mailbox({ ...c, env: { ...c.env, MINIMAL_AGENT_AGENT_NAME: "Emma" } })
+    expect(res.is_error).toBe(true)
+    expect(res.content).toContain('Use "lead" for the lead, not its name.')
+    expect(res.content).toContain("Valid: lead, * (each sub-agent that runs now).")
+    expect(count(path)).toBe(0)
+  })
+
+  it("T9.6: a worker post to a done peer is an error, a lead post to a done worker is kept", async () => {
+    const path = seedFleet([
+      ["A1", RUN],
+      ["A2", DONE],
+    ])
+    const w = await mailbox(asWorker("A1", { action: "post", to: "A2", body: "thanks" }))
+    expect(w.is_error).toBe(true)
+    expect(w.content).toBe(
+      "Mailbox post: A2 is done and gets no mail. Nothing was posted. To reach the lead, post to lead.",
+    )
+    expect(count(path)).toBe(0)
+    const l = await mailbox(ctx({ action: "post", to: "A2", body: "for later" }))
+    expect(l.is_error).toBeFalsy()
+    expect(count(path)).toBe(1)
+  })
+
+  it("T9.7: a post with no to is an error and writes nothing", async () => {
+    const path = seedFleet([["A1", RUN]])
+    const res = await mailbox(asWorker("A1", { action: "post", body: "report" }))
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe(
+      "Mailbox post: to is necessary. Use lead, * or a sub-agent id. Nothing was posted.",
+    )
+    expect(count(path)).toBe(0)
+  })
+
+  it("E20: a list or all gives a hint", async () => {
+    seedFleet([["A3", RUN]])
+    const list = await mailbox(ctx({ action: "post", to: "A3,A4", body: "x" }))
+    expect(list.content).toContain(" One recipient per post.")
+    const all = await mailbox(ctx({ action: "post", to: "All", body: "x" }))
+    expect(all.content).toContain(" Use * for all.")
+  })
+
+  it("E12: with no fleet file, only lead and * are valid", async () => {
+    const w = await mailbox(asWorker("A1", { action: "post", to: "A2", body: "x" }))
+    expect(w.is_error).toBe(true)
+    expect(w.content).toContain("Valid: lead, * (each sub-agent that runs now).")
+    const ok = await mailbox(asWorker("A1", { action: "post", to: "lead", body: "x" }))
+    expect(ok.is_error).toBeFalsy()
+  })
+
+  it("T9.8: kind resumed in any case is an error and writes nothing", async () => {
+    const path = seedFleet([["A1", RUN]])
+    const res = await mailbox(ctx({ action: "post", to: "A1", kind: "Resumed", body: "x" }))
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe(
+      "Mailbox post: kind resumed is reserved. Use note, claim, blocker, handoff or continue. Nothing was posted.",
+    )
+    expect(count(path)).toBe(0)
+  })
+})
+
+describe("Mailbox read: since (S3 M6)", () => {
+  it("T6.1: a since with no zone is an error that shows the form", async () => {
+    const res = await mailbox(ctx({ action: "read", since: "11:58:45" }))
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe(
+      'Mailbox read: since must be a full ISO time with a zone, for example 2026-12-15T11:58:45.000Z. Got "11:58:45".',
+    )
+  })
+
+  it("T6.2: a since with Z and no ms keeps a message later in the same second", async () => {
+    await mailbox(ctx({ action: "post", to: "*", body: "now" }))
+    const since = `${new Date(Date.now() - 1000).toISOString().slice(0, 19)}Z`
+    const res = await mailbox(ctx({ action: "read", since }))
+    expect(res.is_error).toBeFalsy()
+    expect(res.content).toContain("[note] now")
   })
 })

@@ -15,11 +15,14 @@ import type { TUIContext, TUIResult } from "../lib/host-types.ts"
 import {
   CONTINUE_KINDS,
   DEFAULT_MAIL_KIND,
+  MAIL_KINDS,
   type MailMessage,
   makeMailId,
+  parseSince,
   postMessage,
   RESUMED_KIND,
   readMailbox,
+  resolveRecipient,
   visibleTo,
 } from "../lib/mailbox.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
@@ -61,15 +64,32 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
     const body = str(input.body)
     if (!body)
       return { kind: "tool_result", content: "Mailbox post: `body` is required.", is_error: true }
-    const to = str(input.to) ?? "*"
-    const kind = str(input.kind) ?? DEFAULT_MAIL_KIND
-    if (kind === RESUMED_KIND) {
+    const rawTo = str(input.to)
+    if (!rawTo) {
       return {
         kind: "tool_result",
-        content: `Mailbox post: kind "${RESUMED_KIND}" is reserved. Use "continue" to resume a worker.`,
+        content:
+          "Mailbox post: to is necessary. Use lead, * or a sub-agent id. Nothing was posted.",
         is_error: true,
       }
     }
+    const kind = str(input.kind) ?? DEFAULT_MAIL_KIND
+    if (kind.toLowerCase() === RESUMED_KIND) {
+      return {
+        kind: "tool_result",
+        content: `Mailbox post: kind ${RESUMED_KIND} is reserved. Use ${MAIL_KINDS.join(", ").replace(/, (\w+)$/, " or $1")}. Nothing was posted.`,
+        is_error: true,
+      }
+    }
+    // S3 M9: check the recipient before any write. With no fleet file yet, the
+    // store is empty and only `lead` and `*` are valid.
+    const recipients = (storeFromCtx(ctx)?.all() ?? []).map((r) => ({
+      id: r.id,
+      status: r.status.kind,
+    }))
+    const checked = resolveRecipient(rawTo, me, recipients)
+    if (!checked.ok) return { kind: "tool_result", content: checked.error, is_error: true }
+    const to = checked.to
     // Lead-initiated resume of a terminal worker: continue its existing session
     // in place (--resume-same-sid <childSid>) with the follow-up message
     // instead of cold-spawning.
@@ -132,7 +152,15 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
 
   // read
   const since = str(input.since)
-  const mine = visibleTo(readMailbox(path), me, since).slice(-30)
+  const sinceMs = since === undefined ? undefined : parseSince(since)
+  if (since !== undefined && sinceMs === undefined) {
+    return {
+      kind: "tool_result",
+      content: `Mailbox read: since must be a full ISO time with a zone, for example 2026-12-15T11:58:45.000Z. Got "${since}".`,
+      is_error: true,
+    }
+  }
+  const mine = visibleTo(readMailbox(path), me, sinceMs).slice(-30)
   const content =
     mine.length === 0
       ? `No messages${since ? " since the cursor" : ""} for ${me}.`

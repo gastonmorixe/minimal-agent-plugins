@@ -315,6 +315,17 @@ export function isActive(s: SubagentStatus): boolean {
   return !isTerminal(s)
 }
 
+/**
+ * True when an `incomplete` reason is a deliverable contract miss (a required
+ * file is missing or empty). Both contract reasons start with "missing "
+ * (supervisor `classifyExit` and the live sentinel path of `agent_result`).
+ * Any other reason, for example "worker reported it could not finish", is not
+ * a contract miss, and the text must not say that a required file is absent.
+ */
+export function isContractMiss(reason: string): boolean {
+  return reason.startsWith("missing ")
+}
+
 // ---------------------------------------------------------------------------
 // The durable handle (one record per worker)
 // ---------------------------------------------------------------------------

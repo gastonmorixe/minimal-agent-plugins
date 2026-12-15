@@ -10,6 +10,7 @@ import { shownToolNames } from "./inherit-summary.ts"
 import { fmtElapsed, fmtFleetSpend, fmtSpend } from "./style.ts"
 import {
   fleetStats,
+  isContractMiss,
   type Progress,
   SALVAGE_MAX_CHARS,
   type SubagentRecord,
@@ -175,6 +176,15 @@ export function resultText(r: SubagentRecord): string {
       const spent = r.status.tokens
         ? ` (spent ${fmtSpend(r.status)} · ${r.status.tools} tool calls)`
         : ""
+      if (r.status.salvage && !isContractMiss(r.status.reason)) {
+        // The worker said it could not finish (an INCOMPLETE sentinel). No
+        // required file is in question, so do not claim one is missing.
+        const arts =
+          r.status.artifacts && r.status.artifacts.length > 0
+            ? `\nclaimed artifacts: ${r.status.artifacts.join(", ")}`
+            : ""
+        return `Warning: sub-agent ${r.id} (${r.type}) finished INCOMPLETE: it reported that it could not finish${spent}. This is not a clean success. Its summary is below. Read it before you decide whether a re-run is needed.\n\n--- its summary ---\n${r.status.salvage}${arts}`
+      }
       if (r.status.salvage) {
         // The contract was not met (a required file is missing/empty), but the
         // worker DID produce a synthesis. Surface it so the lead can act on the

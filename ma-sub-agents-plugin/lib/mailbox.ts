@@ -100,18 +100,36 @@ export function parseMailbox(text: string): MailMessage[] {
   return out
 }
 
+const SINCE_ZONE = /T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/
+
+/**
+ * Parse the `since` of a `read` (S3 M6). Only a full ISO time with a zone is
+ * valid: `Date.parse` reads a value with no zone as local time, and reads
+ * some text that is not a time (`m-1`) as a date. The result is epoch ms, or
+ * `undefined` for a value that is not valid. Pure.
+ */
+export function parseSince(value: string): number | undefined {
+  if (!SINCE_ZONE.test(value)) return undefined
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? undefined : ms
+}
+
 /**
  * Messages visible to `me`: broadcasts, messages addressed to `me`, and `me`'s
  * own posts (so a reader sees its own thread). Optionally only those strictly
- * after `sinceIso`. Pure.
+ * after `sinceMs` (epoch ms, see {@link parseSince}). The compare is numeric.
+ * A message with a `ts` that does not parse is kept, not hidden. Pure.
  */
 export function visibleTo(
   messages: readonly MailMessage[],
   me: string,
-  sinceIso?: string,
+  sinceMs?: number,
 ): MailMessage[] {
   return messages.filter((m) => {
-    if (sinceIso && !(m.ts > sinceIso)) return false
+    if (sinceMs !== undefined) {
+      const t = Date.parse(m.ts)
+      if (!Number.isNaN(t) && t <= sinceMs) return false
+    }
     return m.to === "*" || m.to === me || m.from === me
   })
 }
@@ -126,6 +144,71 @@ export function incomingFor(messages: readonly MailMessage[], me: string): MailM
   return messages.filter(
     (m) => (m.to === "*" || m.to === me) && m.from !== me && m.kind !== RESUMED_KIND,
   )
+}
+
+/** The fields of a fleet record that the recipient check reads. */
+export interface RecipientRecord {
+  readonly id: string
+  /** The status kind: `queued`, `running`, `done`, `incomplete`, `failed` or `stopped`. */
+  readonly status: string
+}
+
+/** The result of {@link resolveRecipient}: the stored `to`, or the error text. */
+export type RecipientCheck =
+  | { readonly ok: true; readonly to: string }
+  | { readonly ok: false; readonly error: string }
+
+const ACTIVE_KINDS: ReadonlySet<string> = new Set(["queued", "running"])
+
+function unknownRecipientText(
+  raw: string,
+  me: string,
+  records: readonly RecipientRecord[],
+): string {
+  const valid = ["lead", "* (each sub-agent that runs now)"].filter((v) => v.split(" ")[0] !== me)
+  const others = records.filter((r) => r.id !== me)
+  const active = others.filter((r) => ACTIVE_KINDS.has(r.status))
+  for (const r of active) valid.push(`${r.id} (${r.status})`)
+  const ended = others.length - active.length
+  const more = ended > 0 ? ` ${ended} more are done or stopped.` : ""
+  const hint = /^all$/i.test(raw)
+    ? " Use * for all."
+    : /[,\s]/.test(raw)
+      ? " One recipient per post."
+      : ""
+  return `Mailbox post: no recipient "${raw}". Valid: ${valid.join(", ")}.${more}${hint} Use "lead" for the lead, not its name. Nothing was posted.`
+}
+
+/**
+ * Check the `to` of a post before any write (S3 M9). The valid set is `lead`,
+ * `*` and each id in the fleet store, matched with no regard to case. The
+ * result is the canonical form (`a3` gives `A3`, `LEAD` gives `lead`). A post
+ * to the caller itself is an error. A worker post to a peer that has ended is
+ * an error, because no reader gets it (a worker cannot send `continue`). The
+ * lead can post to an ended worker, because it can start it again. Pure.
+ */
+export function resolveRecipient(
+  raw: string,
+  me: string,
+  records: readonly RecipientRecord[],
+): RecipientCheck {
+  const lower = raw.toLowerCase()
+  const rec = records.find((r) => r.id.toLowerCase() === lower)
+  const to = lower === "lead" || lower === "*" ? lower : rec?.id
+  if (to === undefined) return { ok: false, error: unknownRecipientText(raw, me, records) }
+  if (to === me) {
+    return {
+      ok: false,
+      error: `Mailbox post: you are ${me}, and you cannot post to yourself. Nothing was posted.`,
+    }
+  }
+  if (me !== "lead" && rec && !ACTIVE_KINDS.has(rec.status)) {
+    return {
+      ok: false,
+      error: `Mailbox post: ${rec.id} is ${rec.status} and gets no mail. Nothing was posted. To reach the lead, post to lead.`,
+    }
+  }
+  return { ok: true, to }
 }
 
 /** Append one message (creates the file/dir as needed). */

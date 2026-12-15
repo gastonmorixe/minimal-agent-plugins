@@ -1,6 +1,12 @@
 import { describe, expect, it } from "bun:test"
 
-import { DEFAULT_GRACE_SEC, type Effect, supervisorTick, type WorkerProbe } from "./supervisor.ts"
+import {
+  completionDigest,
+  DEFAULT_GRACE_SEC,
+  type Effect,
+  supervisorTick,
+  type WorkerProbe,
+} from "./supervisor.ts"
 import {
   type Progress,
   type ResultDigest,
@@ -696,5 +702,32 @@ describe("supervisorTick — turn and token budgets", () => {
       A1: { alive: true, progress: { tools: 40, tokens: 1 } },
     })
     expect(out.records[0]?.status.kind).toBe("running")
+  })
+})
+
+describe("completionDigest: incomplete cause split (S3 M8)", () => {
+  const base = { endedAt: NOW, tokens: 10, tools: 2, salvage: "partial notes" } as const
+  it("a self-reported incomplete does not claim a missing file", () => {
+    const text = completionDigest(
+      rec("A13", { kind: "incomplete", reason: "worker reported it could not finish", ...base }),
+    )
+    expect(text).toBe(
+      "Sub-agent A13 (explorer) finished INCOMPLETE: worker reported it could not finish. Not a clean success. Read its summary with SubAgentsAgentResult A13 before you decide.",
+    )
+  })
+  it("a contract miss keeps the contract text", () => {
+    const text = completionDigest(
+      rec("A2", {
+        kind: "incomplete",
+        reason: "missing 1/1 required artifact(s): /tmp/x.md",
+        ...base,
+      }),
+    )
+    expect(text).toContain(
+      "deliverable contract not met (missing 1/1 required artifact(s): /tmp/x.md)",
+    )
+    expect(text).toContain(
+      "Its findings were salvaged (it produced a summary but not the required file).",
+    )
   })
 })
