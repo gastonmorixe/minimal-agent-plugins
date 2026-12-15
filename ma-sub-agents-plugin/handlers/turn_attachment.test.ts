@@ -3,7 +3,7 @@
  * object that is the fleet producer and the lead drain.
  */
 
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -15,8 +15,10 @@ import { noteHeartbeatTick } from "../lib/headless-supervisor.ts"
 import { resetLeadWakes } from "../lib/lead-delivery.ts"
 import { pushDigest, resetLeadOutbox } from "../lib/lead-outbox.ts"
 import {
+  cursorFileFor,
   drainUnreadMessages,
   mailboxPathFor,
+  peekUnreadMessages,
   postMessage,
   resetMailboxCursor,
 } from "../lib/mailbox.ts"
@@ -121,5 +123,81 @@ describe("turn_attachment lead drain (S6 D1)", () => {
     const out = makeSubagentsAttachment({ sessionId: null, sideband: sb })
     expect(out.toAttachment()).toBeNull()
     expect(out.consumeAll()).toEqual([])
+  })
+
+  it("S2 T11 (LR): a committed lead seam does not push the same blocker to the next process", () => {
+    const mailPath = mailboxPathFor(resolveSessionsDir(process.env), LEAD)
+    postMessage(mailPath, {
+      id: "m-note0001",
+      ts: NOW,
+      from: "A3",
+      to: "lead",
+      kind: "note",
+      body: "halfway",
+    })
+    postMessage(mailPath, {
+      id: "m-1a2b3c4d",
+      ts: NOW,
+      from: "A3",
+      to: "lead",
+      kind: "blocker",
+      body: "NEED-KEY-7",
+    })
+    const first = makeSubagentsAttachment({ sessionId: LEAD, sideband: sb })
+    expect(
+      first
+        .consumeAll()
+        .map((b) => b.text)
+        .join("\n"),
+    ).toContain("NEED-KEY-7")
+    // Before the commit the state file does not exist (S2 4.4: persist first).
+    expect(existsSync(cursorFileFor(mailPath, "lead") as string)).toBe(false)
+    first.commit?.()
+    expect(existsSync(cursorFileFor(mailPath, "lead") as string)).toBe(true)
+    // A new lead process.
+    resetMailboxCursor()
+    resetLeadWakes()
+    const second = makeSubagentsAttachment({ sessionId: LEAD, sideband: sb })
+    expect(
+      second
+        .consumeAll()
+        .map((b) => b.text)
+        .join("\n"),
+    ).not.toContain("NEED-KEY-7")
+    // The note before the blocker is still unread.
+    expect(peekUnreadMessages(mailPath, "lead").messages.map((m) => m.id)).toEqual(["m-note0001"])
+  })
+
+  it("S2 4.2/4.4: a worker push block has the sideband mark and commit writes the state", () => {
+    const savedLead = process.env[ENV_LEAD]
+    const savedId = process.env[ENV_ID]
+    process.env[ENV_LEAD] = LEAD
+    process.env[ENV_ID] = "A1"
+    try {
+      const mailPath = mailboxPathFor(resolveSessionsDir(process.env), LEAD)
+      postMessage(mailPath, {
+        id: "m-1a2b3c4d",
+        ts: NOW,
+        from: "lead",
+        to: "A1",
+        kind: "note",
+        body: "use v2",
+      })
+      const out = makeSubagentsAttachment({ sessionId: LEAD, sideband: sb })
+      const blocks = out.consumeAll()
+      expect(blocks[0]?.text).toContain("use v2")
+      expect((blocks[0] as { sideband?: unknown }).sideband).toEqual({ kind: "mailbox" })
+      expect(existsSync(cursorFileFor(mailPath, "A1") as string)).toBe(false)
+      out.commit?.()
+      expect(existsSync(cursorFileFor(mailPath, "A1") as string)).toBe(true)
+      resetMailboxCursor()
+      const again = makeSubagentsAttachment({ sessionId: LEAD, sideband: sb })
+      expect(again.consumeAll()).toEqual([])
+    } finally {
+      if (savedLead === undefined) delete process.env[ENV_LEAD]
+      else process.env[ENV_LEAD] = savedLead
+      if (savedId === undefined) delete process.env[ENV_ID]
+      else process.env[ENV_ID] = savedId
+    }
   })
 })

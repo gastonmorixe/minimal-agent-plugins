@@ -22,9 +22,12 @@ import {
   openSync,
   readFileSync,
   readSync,
+  renameSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 /** One mailbox message. `to: "*"` is a broadcast. */
 /**
@@ -244,37 +247,94 @@ export const SHOWN_MAX = 256
 interface DeliveryState {
   offset: number
   shown: Set<string>
+  broadcastFloor: number
 }
 
 const deliveryStates = new Map<string, DeliveryState>()
+/** The serialized state that this process wrote last, per (path, reader). */
+const lastWritten = new Map<string, string>()
 
 function cursorKey(path: string, me: string): string {
   return `${path}\0${me}`
+}
+
+/** A reader name that can name a state file ([A-Za-z0-9_-]+, S2 4.3). */
+const READER_NAME = /^[A-Za-z0-9_-]+$/
+
+/**
+ * The state file of one reader: `<sessionsDir>/<leadSid>.mailbox.cursor.<reader>.json`
+ * (S2 4.3). `undefined` when the reader name cannot name a file.
+ */
+export function cursorFileFor(path: string, reader: string): string | undefined {
+  if (!READER_NAME.test(reader)) return undefined
+  const base = basename(path).replace(/\.jsonl$/i, "")
+  return join(dirname(path), `${base}.cursor.${reader}.json`)
+}
+
+function emptyState(): DeliveryState {
+  return { offset: 0, shown: new Set(), broadcastFloor: 0 }
+}
+
+/** Load one state from the state file. A missing, corrupt or unknown-v file is empty. */
+function loadState(path: string, reader: string): DeliveryState {
+  const state = emptyState()
+  const file = cursorFileFor(path, reader)
+  if (!file || !existsSync(file)) return state
+  try {
+    const o = JSON.parse(readFileSync(file, "utf-8"))
+    if (!o || typeof o !== "object" || o.v !== 1) return emptyState()
+    if (Number.isInteger(o.offset) && o.offset >= 0) state.offset = o.offset
+    if (Number.isInteger(o.broadcastFloor) && o.broadcastFloor >= 0) {
+      state.broadcastFloor = o.broadcastFloor
+    }
+    if (Array.isArray(o.shown)) {
+      for (const k of o.shown) if (typeof k === "string") state.shown.add(k)
+    }
+  } catch {
+    return emptyState()
+  }
+  return state
+}
+
+function serializeState(state: DeliveryState): string {
+  const shown = state.shown.size === 0 ? [] : [...state.shown]
+  const out: { v: number; offset: number; shown: string[]; broadcastFloor?: number } = {
+    v: 1,
+    offset: state.offset,
+    shown,
+  }
+  if (state.broadcastFloor > 0) out.broadcastFloor = state.broadcastFloor
+  return `${JSON.stringify(out)}\n`
 }
 
 function stateFor(path: string, me: string): DeliveryState {
   const key = cursorKey(path, me)
   let state = deliveryStates.get(key)
   if (!state) {
-    state = { offset: 0, shown: new Set() }
+    state = loadState(path, me)
     deliveryStates.set(key, state)
   }
   return state
 }
 
-/** Reset the in-memory delivery states (for tests or cleanup). */
+/** Reset the in-memory delivery states (for tests or cleanup). Memory only. */
 export function resetMailboxCursor(path?: string, me?: string): void {
   if (!path) {
     deliveryStates.clear()
+    lastWritten.clear()
     return
   }
   if (me) {
     deliveryStates.delete(cursorKey(path, me))
+    lastWritten.delete(cursorKey(path, me))
     return
   }
   const prefix = `${path}\0`
-  for (const key of deliveryStates.keys()) {
-    if (key.startsWith(prefix)) deliveryStates.delete(key)
+  for (const key of [...deliveryStates.keys(), ...lastWritten.keys()]) {
+    if (key.startsWith(prefix)) {
+      deliveryStates.delete(key)
+      lastWritten.delete(key)
+    }
   }
 }
 
@@ -336,7 +396,7 @@ function passOf(path: string, me: string, limit = MAX_DRAIN_BYTES): Pass | undef
     const nl = buf.indexOf(0x0a, from)
     if (nl < 0) break
     const [m] = parseMailbox(buf.subarray(from, nl).toString("utf-8"))
-    const forMe = m !== undefined && incomingFor([m], me).length > 0
+    const forMe = m !== undefined && isForReader(m, me, offset + from, state.broadcastFloor)
     lines.push({
       start: offset + from,
       end: offset + nl + 1,
@@ -350,6 +410,15 @@ function passOf(path: string, me: string, limit = MAX_DRAIN_BYTES): Pass | undef
 
 function isUnread(line: PassLine, shown: ReadonlySet<string>): boolean {
   return line.msg !== undefined && !shown.has(line.key ?? "")
+}
+
+/**
+ * True when a line is FOR the reader: `incomingFor` keeps it, and it is not a
+ * `*` line that starts below `broadcastFloor` (S2 4.5, E13).
+ */
+function isForReader(m: MailMessage, me: string, lineStart: number, floor: number): boolean {
+  if (m.to === "*" && lineStart < floor) return false
+  return incomingFor([m], me).length > 0
 }
 
 /**
@@ -465,6 +534,150 @@ export function drainUnreadMessages(
   return drainUnreadBatch(path, me, keep).messages
 }
 
+/** The position after the last newline of the mailbox file (0 when absent or empty). */
+function endAfterLastNewline(path: string): number {
+  let size = 0
+  try {
+    size = statSync(path).size
+  } catch {
+    return 0
+  }
+  const CHUNK = 65536
+  let last = -1
+  for (let pos = 0; pos < size; pos += CHUNK) {
+    const buf = readRange(path, pos, Math.min(CHUNK, size - pos))
+    if (!buf) break
+    const idx = buf.lastIndexOf(0x0a)
+    if (idx >= 0) last = pos + idx
+  }
+  return last + 1
+}
+
+function writeStateFile(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`
+  try {
+    writeFileSync(tmp, text)
+    renameSync(tmp, file)
+  } catch (err) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // best-effort cleanup
+    }
+    throw err
+  }
+}
+
+/**
+ * The keys of the complete lines from `from` on, up to the byte limit. Used to
+ * keep `shown` to keys of lines at or after the offset (invariant I3) after a
+ * merge with a state file from another process.
+ */
+function keysFrom(path: string, from: number): Set<string> {
+  const out = new Set<string>()
+  let size = 0
+  try {
+    size = statSync(path).size
+  } catch {
+    return out
+  }
+  if (size <= from) return out
+  const buf = readRange(path, from, Math.min(size - from, MAX_DRAIN_BYTES))
+  if (!buf) return out
+  let pos = 0
+  for (;;) {
+    const nl = buf.indexOf(0x0a, pos)
+    if (nl < 0) break
+    const [m] = parseMailbox(buf.subarray(pos, nl).toString("utf-8"))
+    if (m) out.add(mailKey(m))
+    pos = nl + 1
+  }
+  return out
+}
+
+/** True when the memory state must win over the disk state (mailbox got smaller, E9). */
+function memoryWins(path: string, mem: DeliveryState, disk: DeliveryState): boolean {
+  let size = 0
+  try {
+    size = statSync(path).size
+  } catch {
+    return true
+  }
+  return size < Math.max(mem.offset, disk.offset)
+}
+
+/**
+ * Write the memory state of one reader to its state file (25-delivery-state.md
+ * 4.4). It does nothing when the memory state equals the last state that this
+ * process wrote. It reads the file and merges: `offset` and `broadcastFloor`
+ * take the larger value, `shown` the union. When the mailbox got smaller, the
+ * memory state wins. The file is a temp file and a rename. Best-effort: a
+ * write error changes no state in memory.
+ */
+export function commitMailboxCursor(path: string, me: string): void {
+  const file = cursorFileFor(path, me)
+  if (!file) return
+  const key = cursorKey(path, me)
+  const state = deliveryStates.get(key)
+  if (!state) return
+  const memText = serializeState(state)
+  if (lastWritten.get(key) === memText) return
+  try {
+    const disk = loadState(path, me)
+    const merged: DeliveryState = memoryWins(path, state, disk)
+      ? state
+      : {
+          offset: Math.max(state.offset, disk.offset),
+          broadcastFloor: Math.max(state.broadcastFloor, disk.broadcastFloor),
+          shown: new Set([...state.shown, ...disk.shown]),
+        }
+    // Invariant I3: `shown` holds only keys of lines at or after the offset.
+    const inRange = keysFrom(path, merged.offset)
+    for (const k of [...merged.shown]) if (!inRange.has(k)) merged.shown.delete(k)
+    const text = serializeState(merged)
+    writeStateFile(file, text)
+    deliveryStates.set(key, merged)
+    lastWritten.set(key, text)
+  } catch {
+    // best-effort: the next seam commits again
+  }
+}
+
+/** The mode of {@link initReaderCursor}: a new worker, or a continued one. */
+export interface ReaderCursorInit {
+  readonly mode: "spawn" | "continue"
+}
+
+/**
+ * The lead writes the state file of a reader that has no process yet (S2 4.5,
+ * 25-delivery-state.md 4.3). Spawn: `offset` = the position after the last
+ * newline, `shown` empty: no old mail. Continue: keep `offset` and `shown`,
+ * and set `broadcastFloor` = that position. A continue with no state file
+ * starts at the end, as a spawn. "End" is never the raw size: a value in the
+ * middle of a line would lose that line. Best-effort.
+ */
+export function initReaderCursor(path: string, reader: string, opts: ReaderCursorInit): void {
+  const file = cursorFileFor(path, reader)
+  if (!file) return
+  try {
+    const end = endAfterLastNewline(path)
+    const key = cursorKey(path, reader)
+    const next: DeliveryState =
+      opts.mode === "continue" && existsSync(file)
+        ? { ...loadState(path, reader), broadcastFloor: end }
+        : { offset: end, shown: new Set(), broadcastFloor: 0 }
+    const text = serializeState(next)
+    writeStateFile(file, text)
+    // No process of `reader` runs here, so memory of this process is dropped
+    // and the next caller loads the file.
+    deliveryStates.delete(key)
+    lastWritten.delete(key)
+  } catch {
+    // best-effort: no state file means the reader starts from the offset 0 rule
+  }
+}
+
 /** True when a message is a steering or interrupt update that must be applied before exit. */
 export function isSteeringMessage(m: MailMessage): boolean {
   return m.from === "lead" || m.kind === "steer" || m.kind === "interrupt"
@@ -493,22 +706,36 @@ export function formatMailboxPush(me: string, messages: readonly MailMessage[]):
 export interface MailboxTextBlock {
   readonly type: "text"
   readonly text: string
+  /** Harness text mark (S2 4.2). Core keeps it and the restore does not read the text as a draft. */
+  readonly sideband?: { readonly kind: string }
 }
+
+/** The sideband mark of a pushed mailbox block (S2 4.2). */
+export const MAILBOX_BLOCK_SIDEBAND = { kind: "mailbox" } as const
 
 /**
  * Create a `TurnContentDrain` that pushes unread mailbox updates into a running
  * worker between tool rounds (via core's `nextRoundContent` saveEcho drain).
+ * `commit` (core `TurnContentDrain.commit`, S2 4.4) writes the delivery state
+ * file after the block is in the session log.
  */
 export function createWorkerMailboxDrain(
   path: string,
   me: string,
-): { consumeAll: () => MailboxTextBlock[] } {
+): { consumeAll: () => MailboxTextBlock[]; commit: () => void } {
   return {
     consumeAll: () => {
       // Shows all unread mail, so `drainUnreadMessages` marks all of it (R0).
       const msgs = drainUnreadMessages(path, me)
       if (msgs.length === 0) return []
-      return [{ type: "text", text: formatMailboxPush(me, msgs) }]
+      return [
+        {
+          type: "text",
+          text: formatMailboxPush(me, msgs),
+          sideband: MAILBOX_BLOCK_SIDEBAND,
+        },
+      ]
     },
+    commit: () => commitMailboxCursor(path, me),
   }
 }

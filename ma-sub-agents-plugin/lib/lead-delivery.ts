@@ -8,13 +8,20 @@
  * takes the digests of the lead outbox, and puts both in the model input. So
  * mail is marked only when a model gets it, on every host (REPL, `-p`, web).
  *
- * The delivery state is in memory until wave W7 (no `commit()` yet).
+ * The delivery state is durable since wave W7: `commit` writes the state file
+ * of reader `lead` after the seam is in the session log (S2 4.4).
  *
  * @module sub-agents/lib/lead-delivery
  */
 
 import { pendingDigests, takeDigests } from "./lead-outbox.ts"
-import { drainUnreadBatch, type MailMessage, mailKey, peekUnreadMessages } from "./mailbox.ts"
+import {
+  commitMailboxCursor,
+  drainUnreadBatch,
+  type MailMessage,
+  mailKey,
+  peekUnreadMessages,
+} from "./mailbox.ts"
 
 /** The reader name of the lead in the mailbox. */
 export const LEAD_READER = "lead"
@@ -64,7 +71,7 @@ export function leadItemsReady(mailPath: string, leadSid: string): boolean {
 export function createLeadDrain(
   mailPath: string,
   leadSid: string,
-): { consumeAll: () => LeadTextBlock[] } {
+): { consumeAll: () => LeadTextBlock[]; commit: () => void } {
   return {
     consumeAll: () => {
       const out: LeadTextBlock[] = []
@@ -85,6 +92,9 @@ export function createLeadDrain(
       }
       return out
     },
+    // S2 4.4: core calls this after the lead seam is in the session log, so
+    // the lead state file never gets ahead of the transcript.
+    commit: () => commitMailboxCursor(mailPath, LEAD_READER),
   }
 }
 

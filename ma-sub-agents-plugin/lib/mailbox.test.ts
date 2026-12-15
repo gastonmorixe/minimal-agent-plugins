@@ -1,12 +1,24 @@
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import {
+  commitMailboxCursor,
+  createWorkerMailboxDrain,
+  cursorFileFor,
   drainUnreadBatch,
   drainUnreadMessages,
+  initReaderCursor,
   type MailMessage,
   mailKey,
   markShown,
@@ -216,5 +228,189 @@ describe("delivery state (25-delivery-state.md, W3 memory only)", () => {
     markShown(path, "A1", [x])
     resetMailboxCursor()
     expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-x"])
+  })
+})
+
+describe("durable cursor file (S2 4.3, 25-delivery-state.md, W7)", () => {
+  let dir: string
+  let path: string
+  beforeEach(() => {
+    resetMailboxCursor()
+    dir = mkdtempSync(join(tmpdir(), "subagents-cursor-"))
+    path = join(dir, "lead.mailbox.jsonl")
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  function post(id: string, over: Partial<MailMessage> = {}): MailMessage {
+    const m = msg({ id, from: "lead", to: "A1", body: `body ${id}`, ...over })
+    postMessage(path, m)
+    return m
+  }
+  const ids = (ms: readonly MailMessage[]) => ms.map((m) => m.id)
+  const readState = (reader: string) => {
+    const file = cursorFileFor(path, reader)
+    if (!file) throw new Error("no cursor file path")
+    return JSON.parse(readFileSync(file, "utf-8"))
+  }
+  const newProcess = () => resetMailboxCursor()
+
+  it("T2: drain all, commit: the file has offset = end and shown = []", () => {
+    post("m-1")
+    post("m-2")
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-1", "m-2"])
+    commitMailboxCursor(path, "A1")
+    const s = readState("A1")
+    expect(s).toEqual({ v: 1, offset: statSync(path).size, shown: [] })
+    expect(newProcess()).toBeUndefined()
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+  })
+
+  it("T6: a mark with no commit comes again in a new process; with a commit it does not", () => {
+    const x = post("m-x")
+    markShown(path, "A1", [x])
+    newProcess()
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-x"])
+    commitMailboxCursor(path, "A1")
+    newProcess()
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+  })
+
+  it("T6: no commit call means the state file does not change", () => {
+    post("m-1")
+    peekUnreadMessages(path, "A1")
+    commitMailboxCursor(path, "A1")
+    const before = readFileSync(cursorFileFor(path, "A1") as string, "utf-8")
+    post("m-2")
+    drainUnreadMessages(path, "A1")
+    expect(readFileSync(cursorFileFor(path, "A1") as string, "utf-8")).toBe(before)
+  })
+
+  it("T3: five unread, mark 2 and 4, commit: offset stays and shown has 2 keys", () => {
+    const all = ["m-1", "m-2", "m-3", "m-4", "m-5"].map((i) => post(i))
+    markShown(path, "A1", [all[1], all[3]] as MailMessage[])
+    commitMailboxCursor(path, "A1")
+    const s = readState("A1")
+    expect(s.offset).toBe(0)
+    expect(s.shown.length).toBe(2)
+    newProcess()
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-1", "m-3", "m-5"])
+    commitMailboxCursor(path, "A1")
+    expect(readState("A1")).toEqual({ v: 1, offset: statSync(path).size, shown: [] })
+  })
+
+  it("T4: keep filter; commit; a new process keeps the note unread and the blocker done", () => {
+    const urgent = (m: MailMessage) => m.kind === "blocker"
+    post("m-n1", { from: "A1", to: "lead", kind: "note" })
+    post("m-b1", { from: "A1", to: "lead", kind: "blocker" })
+    expect(ids(drainUnreadMessages(path, "lead", urgent))).toEqual(["m-b1"])
+    commitMailboxCursor(path, "lead")
+    const s = readState("lead")
+    expect(s.offset).toBe(0)
+    expect(s.shown).toEqual(["m-b1"])
+    newProcess()
+    expect(drainUnreadMessages(path, "lead", urgent)).toEqual([])
+    expect(ids(peekUnreadMessages(path, "lead").messages)).toEqual(["m-n1"])
+  })
+
+  it("E4/E5: the commit merges and never makes the file smaller", () => {
+    const a = post("m-1")
+    const b = post("m-2")
+    // This process has the messages in memory, marked but not committed yet.
+    markShown(path, "A1", [a, b])
+    // Another process wrote a file with a larger offset, a key and a floor.
+    const end = statSync(path).size
+    writeFileSync(
+      cursorFileFor(path, "A1") as string,
+      JSON.stringify({ v: 1, offset: end, shown: [], broadcastFloor: 5 }),
+    )
+    const c = post("m-3")
+    markShown(path, "A1", [c])
+    commitMailboxCursor(path, "A1")
+    const s = readState("A1")
+    expect(s.offset).toBe(statSync(path).size)
+    expect(s.shown).toEqual([])
+    expect(s.broadcastFloor).toBe(5)
+  })
+
+  it("T10/E8: no shown, corrupt file and unknown v load as an empty state", () => {
+    post("m-1")
+    const file = cursorFileFor(path, "A1") as string
+    writeFileSync(file, JSON.stringify({ v: 1, offset: 0 }))
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-1"])
+    newProcess()
+    writeFileSync(file, "{not json")
+    expect(ids(peekUnreadMessages(path, "A1").messages)).toEqual(["m-1"])
+    newProcess()
+    writeFileSync(file, JSON.stringify({ v: 2, offset: 10, shown: ["m-1"] }))
+    expect(ids(peekUnreadMessages(path, "A1").messages)).toEqual(["m-1"])
+  })
+
+  it("T7: a spawn sets offset to the end, so old broadcasts give nothing", () => {
+    post("m-old", { from: "A2", to: "*" })
+    initReaderCursor(path, "A3", { mode: "spawn" })
+    expect(readState("A3")).toEqual({ v: 1, offset: statSync(path).size, shown: [] })
+    newProcess()
+    expect(drainUnreadMessages(path, "A3")).toEqual([])
+    post("m-new", { from: "A2", to: "*" })
+    expect(ids(drainUnreadMessages(path, "A3"))).toEqual(["m-new"])
+  })
+
+  it("T7: the spawn offset is after the last newline, never a partial line", () => {
+    post("m-1")
+    appendFileSync(path, '{"id":"m-part","from":"lead","to":"A3"')
+    const whole = statSync(path).size
+    initReaderCursor(path, "A3", { mode: "spawn" })
+    expect(readState("A3").offset).toBe(whole - '{"id":"m-part","from":"lead","to":"A3"'.length)
+    appendFileSync(path, ',"ts":"t","kind":"note","body":"late"}\n')
+    // The offset is at the start of that line, so the line is not lost.
+    expect(drainUnreadMessages(path, "A3").map((m) => m.body)).toEqual(["late"])
+  })
+
+  it("T8: a continue keeps offset and shown and sets broadcastFloor = end", () => {
+    const a = post("m-1", { from: "lead", to: "A3" })
+    markShown(path, "A3", [a])
+    commitMailboxCursor(path, "A3")
+    const before = readState("A3")
+    post("m-bc", { from: "lead", to: "*" })
+    initReaderCursor(path, "A3", { mode: "continue" })
+    const s = readState("A3")
+    expect(s.offset).toBe(before.offset)
+    expect(s.shown).toEqual(before.shown)
+    expect(s.broadcastFloor).toBe(statSync(path).size)
+  })
+
+  it("T8: a continue skips a broadcast below the floor and keeps mail to its id", () => {
+    post("m-bc-old", { from: "lead", to: "*" })
+    initReaderCursor(path, "A3", { mode: "continue" })
+    post("m-bc-new", { from: "lead", to: "*" })
+    post("m-to-id", { from: "lead", to: "A3" })
+    expect(ids(drainUnreadMessages(path, "A3"))).toEqual(["m-bc-new", "m-to-id"])
+  })
+
+  it("T8: a continue with no state file sets offset to the end", () => {
+    post("m-1", { from: "lead", to: "A3" })
+    initReaderCursor(path, "A3", { mode: "continue" })
+    expect(readState("A3")).toEqual({ v: 1, offset: statSync(path).size, shown: [] })
+  })
+
+  it("a reader name that cannot name a file writes no file", () => {
+    post("m-1")
+    expect(cursorFileFor(path, "A/1")).toBeUndefined()
+    commitMailboxCursor(path, "A/1")
+    initReaderCursor(path, "A/1", { mode: "spawn" })
+    expect(existsSync(join(dir, "lead.mailbox.cursor.A/1.json"))).toBe(false)
+    expect(ids(drainUnreadMessages(path, "A/1"))).toEqual([])
+  })
+
+  it("S2 4.2: the worker push block has the mailbox sideband mark, and commit writes", () => {
+    post("m-1")
+    const drain = createWorkerMailboxDrain(path, "A1")
+    const blocks = drain.consumeAll()
+    expect(blocks[0]?.sideband).toEqual({ kind: "mailbox" })
+    expect(existsSync(cursorFileFor(path, "A1") as string)).toBe(false)
+    drain.commit()
+    expect(readState("A1")).toEqual({ v: 1, offset: statSync(path).size, shown: [] })
   })
 })

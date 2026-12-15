@@ -45,7 +45,9 @@ interface TurnAttachmentContext {
  */
 export default function makeSubagentsAttachment(
   ctx: TurnAttachmentContext,
-): { toAttachment: () => null; consumeAll: () => MailboxTextBlock[] } | LeadTurnContent {
+):
+  | { toAttachment: () => null; consumeAll: () => MailboxTextBlock[]; commit: () => void }
+  | LeadTurnContent {
   const leadSid = process.env[ENV_LEAD]?.trim()
   const workerId = process.env[ENV_ID]?.trim()
   if (leadSid && workerId) {
@@ -54,19 +56,22 @@ export default function makeSubagentsAttachment(
     return {
       toAttachment: () => null,
       consumeAll: drain.consumeAll,
+      commit: drain.commit,
     }
   }
   const fleet = new SubagentsAttachment(ctx.sessionId, {}, Date.now, ctx.sideband)
   const sid = ctx.sessionId?.trim()
   if (!sid) return { toAttachment: () => fleet.toAttachment(), consumeAll: () => [] }
   // A lead: one object that is the fleet producer and the lead drain (S6 D1
-  // step 3). Core wires it into both lists. No `commit()` until wave W7.
+  // step 3). Core wires it into both lists. `commit` writes the state file of
+  // reader `lead` after the seam is in the session log (S2 4.4).
   // In the TUI the heartbeat delivers by inject (saved, in scrollback), so the
   // drain gives nothing there. A loop-seam block is not saved (finding F4).
   const drain = createLeadDrain(mailboxPathFor(resolveSessionsDir(process.env), sid), sid)
   return {
     toAttachment: () => fleet.toAttachment(),
     consumeAll: () => (tuiHeartbeatActive(sid) ? [] : drain.consumeAll()),
+    commit: drain.commit,
   }
 }
 
@@ -74,4 +79,5 @@ export default function makeSubagentsAttachment(
 export interface LeadTurnContent {
   readonly toAttachment: () => ReturnType<SubagentsAttachment["toAttachment"]>
   readonly consumeAll: () => LeadTextBlock[]
+  readonly commit?: () => void
 }

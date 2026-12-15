@@ -15,12 +15,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import mailboxHandler from "./handlers/mailbox.ts"
 import reportResult, { resetReportGate } from "./handlers/report_result.ts"
 import type { TUIContext } from "./lib/host-types.ts"
-import { createLeadDrain, resetLeadWakes } from "./lib/lead-delivery.ts"
+import { createLeadDrain, LEAD_READER, resetLeadWakes } from "./lib/lead-delivery.ts"
 import { resetLeadOutbox } from "./lib/lead-outbox.ts"
 import {
   createWorkerMailboxDrain,
   mailboxPathFor,
   makeMailId,
+  peekUnreadMessages,
   postMessage,
   resetMailboxCursor,
 } from "./lib/mailbox.ts"
@@ -147,5 +148,43 @@ describe("mailbox delivery state across consumers (W3)", () => {
       env,
     } as unknown as TUIContext)
     expect(res.is_error).toBeUndefined()
+  })
+
+  it("LR: a resumed lead does not get an old blocker again after a committed seam", () => {
+    const sessionsDir = resolveSessionsDir({ MINIMAL_AGENT_HOME: dir })
+    const mailPath = mailboxPathFor(sessionsDir, LEAD)
+    postMessage(mailPath, {
+      id: "m-note",
+      ts: NOW,
+      from: "A1",
+      to: "lead",
+      kind: "note",
+      body: "halfway there",
+    })
+    postMessage(mailPath, {
+      id: "m-block",
+      ts: NOW,
+      from: "A1",
+      to: "lead",
+      kind: "blocker",
+      body: "missing API key",
+    })
+    const first = createLeadDrain(mailPath, LEAD)
+    const blocks = first.consumeAll()
+    expect(blocks.map((b) => b.text).join("\n")).toContain("missing API key")
+    expect(blocks[0]?.sideband).toEqual({ kind: "mailbox" })
+    first.commit()
+    // A new lead process: memory is gone, the state file stays.
+    resetMailboxCursor()
+    resetLeadWakes()
+    const second = createLeadDrain(mailPath, LEAD)
+    expect(
+      second
+        .consumeAll()
+        .map((b) => b.text)
+        .join("\n"),
+    ).not.toContain("missing API key")
+    // The note before the blocker is still unread.
+    expect(peekUnreadMessages(mailPath, LEAD_READER).messages.map((m) => m.id)).toEqual(["m-note"])
   })
 })

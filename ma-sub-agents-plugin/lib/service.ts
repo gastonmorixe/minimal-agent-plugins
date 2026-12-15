@@ -16,6 +16,7 @@ import { approvalFailureText } from "./error-text.ts"
 import { DEFAULT_POLICY, evaluateSpawnGuard, type GuardPolicy } from "./guard.ts"
 import type { HostPolicySnapshot, StartupProfile } from "./host-types.ts"
 import { inheritSummary, needsProviderDerive, stripProviderSpecific } from "./inherit-summary.ts"
+import { initReaderCursor, mailboxPathFor } from "./mailbox.ts"
 import { clampMode } from "./mode-clamp.ts"
 import { profilePathFor, writeStartupProfile } from "./profile-io.ts"
 import { type PromptRender, renderResultProtocol } from "./prompts.ts"
@@ -431,6 +432,8 @@ export async function spawnAgent(
 
   const childSid = sessionId(deps.newSid())
   const id = deps.store.nextId()
+  // S2 4.5: no backlog for a new worker. Its state file starts at the end.
+  initReaderCursor(mailboxPathFor(deps.sessionsDir, deps.leadSid), id, { mode: "spawn" })
   const resultPath = `${deps.sessionsDir}/${childSid}.result.json`
   // The worker's key for the target control channel (a switch of the lead reaches it).
   const control = childControlOrNone(deps.sessionsDir, childSid, deps.warn)
@@ -806,6 +809,8 @@ export async function resumeAgent(
   // Clear the prior sentinel only now, so the supervisor does not finalize on
   // attempt 1's result. A plan or archive error returns above and keeps it.
   const oldSentinel = takeSentinel(resultPath)
+  // S2 4.5: a continue keeps `offset` and `shown` and sets `broadcastFloor`.
+  initReaderCursor(mailboxPathFor(deps.sessionsDir, deps.leadSid), id, { mode: "continue" })
   const launched = launchWorker(planResult.value, deps.spawnDeps, logPath, streamPath)
   if (!launched.ok) {
     // The record stays terminal, so the live names must hold the old run again.
