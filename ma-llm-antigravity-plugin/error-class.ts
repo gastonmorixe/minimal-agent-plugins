@@ -50,6 +50,12 @@ export interface GoogleErrorBody {
   retryAfter?: string | null
   /** `RetryInfo` delay in milliseconds, when the body carries one. */
   retryDelayMs?: number
+  /** True when a detail names a quota (`QuotaFailure`, or `ErrorInfo` with a quota reason). */
+  quotaDetail?: boolean
+  /** Absolute quota reset (epoch ms) from `ErrorInfo.metadata.quotaResetTimeStamp`. */
+  quotaResetAt?: number
+  /** Quota reset delay in milliseconds from `quotaResetDelay` (detail or metadata). */
+  quotaResetDelayMs?: number
 }
 
 /** One `details[]` entry of a `google.rpc.Status`. */
@@ -58,7 +64,12 @@ interface GoogleErrorDetail {
   retryDelay?: string
   quotaResetDelay?: string
   violations?: Array<{ quotaMetric?: string }>
+  reason?: string
+  metadata?: Record<string, unknown>
 }
+
+/** Minimum wait that makes a 429 a quota wait. A shorter wait is a per-minute rate limit. */
+export const QUOTA_MIN_WAIT_MS = 60_000
 
 /** Read a numeric field that may come as a number or a numeric string. */
 function asNumber(value: unknown): number | undefined {
@@ -73,6 +84,43 @@ export function parseGoogleDuration(value: string | undefined): number | undefin
   const match = /^(\d+(?:\.\d+)?)s$/.exec(value.trim())
   if (!match) return undefined
   return Math.round(Number(match[1]) * 1000)
+}
+
+/**
+ * Turn an `h`/`m`/`s` duration such as `"96h9m48s"`, `"2m21s"` or `"1.5s"`
+ * into milliseconds.
+ *
+ * @param value - The duration text. Each part is optional, but one must exist.
+ * @returns The milliseconds, or `undefined` when the text is not a duration.
+ */
+export function parseHmsDuration(value: string | undefined): number | undefined {
+  if (!value) return undefined
+  const match = /^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?$/.exec(value.trim())
+  if (!match || (match[1] === undefined && match[2] === undefined && match[3] === undefined)) {
+    return undefined
+  }
+  const hours = Number(match[1] ?? 0)
+  const minutes = Number(match[2] ?? 0)
+  const seconds = Number(match[3] ?? 0)
+  return Math.round(((hours * 60 + minutes) * 60 + seconds) * 1000)
+}
+
+/**
+ * Read the reset delay from a message such as `"... Resets in 96h9m48s."`.
+ *
+ * @param message - The backend message.
+ * @returns The milliseconds, or `undefined` when the message names no reset.
+ */
+export function parseResetsInMessage(message: string | undefined): number | undefined {
+  if (!message) return undefined
+  const match = /\bresets? in\s+((?:\d+h)?(?:\d+m(?!s))?(?:\d+(?:\.\d+)?s)?)/i.exec(message)
+  return parseHmsDuration(match?.[1])
+}
+
+/** True when the message names an account or plan quota, not a short rate limit. */
+function isQuotaMessage(message: string | undefined): boolean {
+  if (!message) return false
+  return /individual quota|quota reached|upgrade your subscription|\bresets? in\s+\d/i.test(message)
 }
 
 /**
@@ -107,14 +155,70 @@ export function parseGoogleError(body: string): GoogleErrorBody {
   if (Array.isArray(details)) {
     for (const detail of details as GoogleErrorDetail[]) {
       const delay = parseGoogleDuration(detail?.retryDelay ?? detail?.quotaResetDelay)
-      if (delay !== undefined) {
+      if (delay !== undefined && out.retryDelayMs === undefined) {
         out.retryAfter = `${delay / 1000}s`
         out.retryDelayMs = delay
-        break
       }
     }
+    readQuotaDetails(details as GoogleErrorDetail[], out)
   }
   return out
+}
+
+/** Read the quota fields of `QuotaFailure` and `ErrorInfo` details into `out`. */
+function readQuotaDetails(details: GoogleErrorDetail[], out: GoogleErrorBody): void {
+  for (const detail of details) {
+    if (typeof detail !== "object" || detail === null) continue
+    const type = typeof detail["@type"] === "string" ? detail["@type"] : ""
+    const meta =
+      typeof detail.metadata === "object" && detail.metadata !== null ? detail.metadata : {}
+    if (type.endsWith("google.rpc.QuotaFailure")) out.quotaDetail = true
+    if (
+      type.endsWith("google.rpc.ErrorInfo") &&
+      typeof detail.reason === "string" &&
+      /quota/i.test(detail.reason)
+    ) {
+      out.quotaDetail = true
+    }
+    const stamp = meta.quotaResetTimeStamp ?? meta.quotaResetTimestamp
+    if (typeof stamp === "string" && out.quotaResetAt === undefined) {
+      const at = Date.parse(stamp)
+      if (Number.isFinite(at)) out.quotaResetAt = at
+    }
+    const delayText = typeof meta.quotaResetDelay === "string" ? meta.quotaResetDelay : undefined
+    const delay = parseHmsDuration(delayText ?? detail.quotaResetDelay)
+    if (delay !== undefined && out.quotaResetDelayMs === undefined) out.quotaResetDelayMs = delay
+  }
+}
+
+/**
+ * Compute the quota reset time (epoch ms) of a quota-type 429.
+ *
+ * Order: the `ErrorInfo` reset time stamp, `quotaResetDelay`, `RetryInfo`
+ * `retryDelay`, then the `"Resets in 96h9m48s"` message text. The result is
+ * only for a quota-type error (a quota message or a quota detail) whose wait
+ * is at least {@link QUOTA_MIN_WAIT_MS}. A short per-minute rate limit gets
+ * `undefined` and stays a transient backoff.
+ *
+ * @param status - HTTP status of the response.
+ * @param parsed - The parsed body.
+ * @param nowMs - The clock.
+ * @returns The reset time, or `undefined`.
+ */
+export function quotaResetAt(
+  status: number,
+  parsed: GoogleErrorBody,
+  nowMs: number,
+): number | undefined {
+  const code = parsed.code
+  const quotaCode = code === "RESOURCE_EXHAUSTED" || code === "QUOTA_EXHAUSTED"
+  if (status !== 429 && !quotaCode) return undefined
+  if (!(parsed.quotaDetail === true || isQuotaMessage(parsed.message))) return undefined
+  const delay =
+    parsed.quotaResetDelayMs ?? parsed.retryDelayMs ?? parseResetsInMessage(parsed.message)
+  const at = parsed.quotaResetAt ?? (delay !== undefined ? nowMs + delay : undefined)
+  if (at === undefined || at - nowMs < QUOTA_MIN_WAIT_MS) return undefined
+  return at
 }
 
 /** The host category of a gRPC status name, for a stream error event. */
@@ -143,12 +247,15 @@ function categoryOf(
  * @param status - HTTP status of the response, or the `code` of a stream error.
  * @param body - Raw body text.
  * @param headers - Response headers, for `Retry-After`.
- * @returns An `Error` with the host error class fields attached.
+ * @param nowMs - The clock, for the quota reset time. Tests inject it.
+ * @returns An `Error` with the host error class fields attached. A quota-type
+ *   429 with a known reset becomes `recoverable` + `wait_for_quota`.
  */
 export function taggedAntigravityError(
   status: number,
   body: string,
   headers?: { get(name: string): string | null } | null,
+  nowMs: number = Date.now(),
 ): Error & ErrorClassFields & { streamErrorType?: string } {
   const parsed = parseGoogleError(body)
   const upstreamCode =
@@ -163,10 +270,13 @@ export function taggedAntigravityError(
   const headerWait = headers?.get("retry-after") ?? null
   const retryAfter =
     headerWait ?? (parsed.retryDelayMs !== undefined ? String(parsed.retryDelayMs / 1000) : null)
+  const resetAt = quotaResetAt(status, parsed, nowMs)
   const classified = classifyUpstreamError({
     httpStatus: status,
     upstreamCode,
     retryAfter,
+    nowMs,
+    ...(resetAt !== undefined ? { resetAt } : {}),
     ...(isContextOverflow(parsed.message) ? { contextOverflow: true } : {}),
   })
   return tagUpstreamError(err, classified)

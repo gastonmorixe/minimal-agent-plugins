@@ -19,8 +19,10 @@ export type PromptRender = (
  * finishes (call `ReportResult`), with the manual sentinel path as the
  * documented fallback. `%%resultPath%%` is the exact path the fallback writes
  * to. When the lead set `expectArtifacts`, the optional `%%contract?%%` slot
- * gets the rendered `result-contract.tmpl.md`: the required paths, and how to
- * deliver them through `ReportResult.deliverables` (works in read-only mode).
+ * gets the rendered `result-contract.tmpl.md`: the required paths. The default
+ * route is: write each file, then list it in `ReportResult.artifacts`. Only a
+ * read-only worker uses `ReportResult.deliverables`, with small file text, so
+ * no tool argument gets large (a provider can send it as one silent frame).
  */
 export function renderResultProtocol(
   render: PromptRender,

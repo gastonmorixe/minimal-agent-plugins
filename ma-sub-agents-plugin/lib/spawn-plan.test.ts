@@ -210,6 +210,12 @@ describe("renderResultProtocol (the markdown template)", () => {
     expect(out).toContain("- /abs/a.md\n- /abs/b.md")
     expect(out).toMatch(/ReportResult\.deliverables/)
     expect(out).toMatch(/read-only/)
+    // default route: write the file, list its path in `artifacts` (no big tool argument)
+    expect(out).toMatch(/Default: if you can edit files, write each file first/)
+    expect(out).toMatch(/ReportResult\.artifacts/)
+    // the read-only route keeps each deliverable small
+    expect(out).toMatch(/less than 8000 bytes/)
+    expect(out).not.toMatch(/full text/)
     expect(out).not.toMatch(/with the Write tool/)
     expect(out).not.toContain("%%")
     expect(out).toContain("/sessions/abc.result.json")

@@ -16,6 +16,8 @@ import {
   classifyStreamError,
   parseGoogleDuration,
   parseGoogleError,
+  parseHmsDuration,
+  parseResetsInMessage,
   taggedAntigravityError,
 } from "./error-class.ts"
 
@@ -29,6 +31,7 @@ describe("parseGoogleError", () => {
       message: "You have exhausted your capacity on this model. Your quota will reset after 30s.",
       retryAfter: "30s",
       retryDelayMs: 30_000,
+      quotaDetail: true,
     })
   })
 
@@ -99,6 +102,89 @@ describe("taggedAntigravityError", () => {
   it("prefers a Retry-After header over a missing RetryInfo", () => {
     const headers = { get: (n: string) => (n.toLowerCase() === "retry-after" ? "7" : null) }
     expect(taggedAntigravityError(429, "{}", headers).retryAfterMs).toBe(7_000)
+  })
+})
+
+describe("quota reset time (SPEC-AG-3)", () => {
+  const now = 1_800_000_000_000
+  const quotaMessage =
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h9m48s."
+  const quota429 = (message: string, details?: unknown[]) =>
+    JSON.stringify({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message, details } })
+
+  it("parses h, m and s parts", () => {
+    expect(parseHmsDuration("96h9m48s")).toBe(346_188_000)
+    expect(parseHmsDuration("2m21s")).toBe(141_000)
+    expect(parseHmsDuration("3h")).toBe(10_800_000)
+    expect(parseHmsDuration("1.5s")).toBe(1_500)
+    expect(parseHmsDuration("")).toBeUndefined()
+    expect(parseHmsDuration("soon")).toBeUndefined()
+    expect(parseResetsInMessage(quotaMessage)).toBe(346_188_000)
+    expect(parseResetsInMessage("no reset here")).toBeUndefined()
+  })
+
+  it("maps the real log quota message to wait_for_quota with resetAt", () => {
+    const err = taggedAntigravityError(429, quota429(quotaMessage), null, now)
+    expect(err.message).toBe(`Google Antigravity API 429 RESOURCE_EXHAUSTED: ${quotaMessage}`)
+    expect(err.errorClass).toBe("recoverable")
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBe(now + 346_188_000)
+  })
+
+  it("keeps a short RetryInfo-only 429 transient", () => {
+    const body = quota429("Rate limited.", [
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
+    ])
+    const err = taggedAntigravityError(429, body, null, now)
+    expect(err.errorClass).toBe("transient")
+    expect(err.resetAt).toBeUndefined()
+    expect(err.retryAfterMs).toBe(30_000)
+  })
+
+  it("reads a short 'Resets in 2m21s' quota message", () => {
+    const err = taggedAntigravityError(
+      429,
+      quota429("Individual quota reached. Resets in 2m21s."),
+      null,
+      now,
+    )
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBe(now + 141_000)
+  })
+
+  it("prefers quotaResetDelay over RetryInfo for a QuotaFailure", () => {
+    const body = quota429("Quota exceeded.", [
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" },
+      { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [] },
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        reason: "RATE_LIMIT_EXCEEDED",
+        metadata: { quotaResetDelay: "1h2m3s" },
+      },
+    ])
+    const err = taggedAntigravityError(429, body, null, now)
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBe(now + 3_723_000)
+    expect(err.retryAfterMs).toBe(30_000)
+  })
+
+  it("prefers an ErrorInfo reset time stamp over every delay", () => {
+    const body = quota429(quotaMessage, [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        reason: "QUOTA_EXHAUSTED",
+        metadata: { quotaResetTimeStamp: "2027-02-01T08:00:00Z", quotaResetDelay: "10s" },
+      },
+    ])
+    const err = taggedAntigravityError(429, body, null, now)
+    expect(err.resetAt).toBe(Date.parse("2027-02-01T08:00:00Z"))
+  })
+
+  it("tags a mid-stream error frame (no envelope) the same way", () => {
+    const frame = { code: 429, status: "QUOTA_EXHAUSTED", message: quotaMessage }
+    const err = taggedAntigravityError(429, JSON.stringify(frame), null, now)
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBe(now + 346_188_000)
   })
 })
 
