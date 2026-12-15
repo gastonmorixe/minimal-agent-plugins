@@ -24,7 +24,6 @@ import {
   formatMailLines,
   type MailMessage,
   mailboxPathFor,
-  mailKey,
   markShown,
   peekUnreadMessages,
 } from "../lib/mailbox.ts"
@@ -179,12 +178,17 @@ const CLIP = 60
 function unappliedClause(m: MailMessage): string {
   const one = m.body.replace(/\s+/g, " ").trim()
   const body = one.length <= CLIP ? one : `${one.slice(0, CLIP - 3)}...`
-  return `${mailKey(m)} (${m.from}, ${m.kind}: "${body}")`
+  return `${shownId(m)} (${m.from}, ${m.kind}: "${body}")`
+}
+
+/** The id a person reads. `mailKey` has NUL bytes for a line with no id: state only. */
+function shownId(m: MailMessage): string {
+  return m.id ?? `${m.from}@${m.ts}`
 }
 
 function unappliedOf(msgs: readonly MailMessage[]): UnappliedMail | undefined {
   if (msgs.length === 0) return undefined
-  return { ids: msgs.map(mailKey), note: msgs.map(unappliedClause).join(", ") }
+  return { ids: msgs.map(shownId), note: msgs.map(unappliedClause).join(", ") }
 }
 
 /** The outcome of the pre-exit mail gate. */

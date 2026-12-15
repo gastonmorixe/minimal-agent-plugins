@@ -188,6 +188,7 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
   const sent = flags.filter((f) => f === "sent").length
   const lines = mine.map((m, i) => fmt(m, flags[i] ?? ""))
   // S3 M1: `read` shows its incoming lines to a model, so it marks them.
+  // `markShown` covers only the 1 MiB window from `offset` (spec 25, E11).
   markShown(
     path,
     me,

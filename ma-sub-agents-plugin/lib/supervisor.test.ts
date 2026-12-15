@@ -353,6 +353,43 @@ describe("supervisorTick — expectArtifacts contract (FIX 4)", () => {
   })
 })
 
+describe("supervisorTick — unapplied mail survives to the terminal record (S3 M2)", () => {
+  const withUnapplied = {
+    short: "partial work",
+    tokens: 10,
+    tools: 2,
+    incomplete: true,
+    unapplied: ["m-1", "B@2026-01-01T00:00:00Z"],
+    unappliedNote: "the worker did not see 2 messages",
+  }
+
+  it("keeps unapplied on the clean-exit incomplete path (c0)", () => {
+    const out = tick([rec("A1", running())], {
+      A1: { alive: false, exitCode: 0, result: withUnapplied },
+    })
+    const st = out.records[0]?.status
+    expect(st?.kind).toBe("incomplete")
+    if (st?.kind === "incomplete") {
+      expect(st.unapplied).toEqual(["m-1", "B@2026-01-01T00:00:00Z"])
+      expect(st.unappliedNote).toBe("the worker did not see 2 messages")
+    }
+  })
+
+  it("keeps unapplied on the missing-artifacts incomplete path", () => {
+    const r = { ...rec("A1", running()), expectArtifacts: ["/out.md"] }
+    const out = tick([r], {
+      A1: { alive: false, exitCode: 0, result: withUnapplied, missingArtifacts: ["/out.md"] },
+    })
+    const st = out.records[0]?.status
+    expect(st?.kind).toBe("incomplete")
+    if (st?.kind === "incomplete") {
+      expect(st.reason).toContain("/out.md")
+      expect(st.unapplied).toEqual(["m-1", "B@2026-01-01T00:00:00Z"])
+      expect(st.unappliedNote).toBe("the worker did not see 2 messages")
+    }
+  })
+})
+
 describe("supervisorTick — tasks linkage", () => {
   it("emits subagent.taskUpdate(done) when a linked worker finishes cleanly", () => {
     const r = { ...rec("A1", running()), taskId: "a7b3c4" }

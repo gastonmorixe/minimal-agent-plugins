@@ -151,7 +151,7 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
     if (urgent.length > 0) {
       const more =
         passedOver > 0
-          ? `\n${passedOver} older notes were not shown. Use SubAgentsMailbox read.`
+          ? `\n${passedOver === 1 ? "1 older message was" : `${passedOver} older messages were`} not shown. Use SubAgentsMailbox read.`
           : ""
       const lines =
         urgent.map((m, i) => `${i + 1}. [${m.from} ${m.kind}] ${m.body}`).join("\n") + more

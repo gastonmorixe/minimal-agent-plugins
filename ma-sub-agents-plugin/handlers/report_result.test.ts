@@ -396,4 +396,14 @@ describe("ReportResult mail gate (S3 M2 option C)", () => {
     expect(second.is_error).toBeFalsy()
     expect(sentinel()?.unapplied).toEqual([late.id as string])
   })
+
+  it("F3: a line with no id shows from@ts, with no NUL bytes", async () => {
+    put({ id: undefined, from: "lead", body: "old line" })
+    const res = await call({ summary: "s", incomplete: true }, env)
+    expect(res.is_error).toBeFalsy()
+    const d = sentinel()
+    expect(d?.unapplied).toEqual(["lead@2026-12-15T11:00:00.000Z"])
+    expect(d?.unappliedNote).toBe('lead@2026-12-15T11:00:00.000Z (lead, note: "old line")')
+    expect(readFileSync(resultPath, "utf-8")).not.toContain("\\u0000")
+  })
 })

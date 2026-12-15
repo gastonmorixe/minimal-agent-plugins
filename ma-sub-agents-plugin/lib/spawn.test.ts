@@ -470,6 +470,29 @@ describe("parseResultDigest", () => {
   it("leaves incomplete unset for an ordinary finished sentinel", () => {
     expect(parseResultDigest({ short: "found 3 callers" })?.incomplete).toBeUndefined()
   })
+  it("keeps unapplied ids and the note when present", () => {
+    const d = parseResultDigest({
+      short: "x",
+      unapplied: ["m-1", "m-2"],
+      unappliedNote: "did not see",
+    })
+    expect(d?.unapplied).toEqual(["m-1", "m-2"])
+    expect(d?.unappliedNote).toBe("did not see")
+  })
+  it("treats an old sentinel with no unapplied field as empty", () => {
+    const d = parseResultDigest({ short: "x" })
+    expect(d?.unapplied ?? []).toEqual([])
+    expect(d?.unappliedNote).toBeUndefined()
+  })
+  it("drops bad unapplied types", () => {
+    expect(parseResultDigest({ short: "x", unapplied: "m-1" })?.unapplied ?? []).toEqual([])
+    expect(parseResultDigest({ short: "x", unapplied: [1, null, "m-3"] })?.unapplied).toEqual([
+      "m-3",
+    ])
+    const d = parseResultDigest({ short: "x", unapplied: ["m-4"], unappliedNote: 5 })
+    expect(d?.unapplied).toEqual(["m-4"])
+    expect(d?.unappliedNote).toBeUndefined()
+  })
 })
 
 describe("workerEnv", () => {

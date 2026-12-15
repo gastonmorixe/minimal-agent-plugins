@@ -652,6 +652,9 @@ function finalizeRunning(
       ...spendOf(s.progress),
       ...(salvage ? { salvage } : {}),
       ...(claimed && claimed.length > 0 ? { artifacts: claimed } : {}),
+      ...(probe.result?.unapplied && probe.result.unapplied.length > 0
+        ? { unapplied: probe.result.unapplied, unappliedNote: probe.result.unappliedNote ?? "" }
+        : {}),
     }
     return { status, effects: terminalEffects(r, status, now) }
   }

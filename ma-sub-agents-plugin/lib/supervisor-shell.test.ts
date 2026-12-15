@@ -4,6 +4,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { mailboxPathFor, postMessage, resetMailboxCursor, SHOWN_MAX } from "./mailbox.ts"
 import { readMesh } from "./presence.ts"
 import { type ProbeDeps } from "./spawn.ts"
 import { SubagentStore } from "./store.ts"
@@ -239,5 +240,52 @@ describe("runSupervisor", () => {
     runSupervisor(deps)
     expect(store.get("A1")?.status.kind).toBe("done")
     expect(terminated).toEqual([4242])
+  })
+})
+
+describe("runSupervisor lead mailbox alert (F4 wording)", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "subagents-alert-"))
+    resetMailboxCursor()
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function alertWith(notes: number): string {
+    const path = mailboxPathFor(dir, LEAD)
+    const at = "2026-05-30T12:00:00.000Z"
+    for (let i = 0; i < notes; i++)
+      postMessage(path, { id: `m-n${i}`, ts: at, from: "A1", to: "lead", kind: "note", body: "n" })
+    for (let i = 0; i < SHOWN_MAX + 1; i++)
+      postMessage(path, {
+        id: `m-b${i}`,
+        ts: at,
+        from: "A1",
+        to: "lead",
+        kind: "blocker",
+        body: "b",
+      })
+    const store = new SubagentStore(LEAD, { dir })
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => true, readResult: () => undefined },
+      { sessionsDir: dir },
+    )
+    runSupervisor(deps)
+    const inject = deps.emitted.find((e) => e.channel === "prompt.inject")
+    return (inject?.payload as { text?: string } | undefined)?.text ?? ""
+  }
+
+  it("says '1 older message was' for one passed-over message", () => {
+    expect(alertWith(1)).toContain("\n1 older message was not shown. Use SubAgentsMailbox read.")
+  })
+
+  it("says 'N older messages were' for more than one", () => {
+    const text = alertWith(2)
+    expect(text).toContain("\n2 older messages were not shown. Use SubAgentsMailbox read.")
+    expect(text).not.toContain("notes")
   })
 })
