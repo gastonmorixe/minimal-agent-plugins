@@ -15,6 +15,7 @@ import {
   workerEnv,
 } from "./spawn.ts"
 import { buildSpawnPlan, type SpawnInput } from "./spawn-plan.ts"
+import { createStreamState, realStreamReaderDeps, streamReader } from "./stream.ts"
 import { type Progress, sessionId, subagentId } from "./types.ts"
 
 function plan(isolation: "fresh" | "fork" = "fresh") {
@@ -272,6 +273,95 @@ describe("probeWorker", () => {
     )
     expect(probe.crash).toBeUndefined()
     expect(probe.distilled).toBe("my synthesis")
+  })
+
+  // S1 E9 and 4.3 Part 4: with a stream file, the transcript (which also holds
+  // the old runs of a continue) is not used for the final text or progress.
+  const withStream = { ...target(1), streamPath: "/s.ndjson" }
+
+  it("R7: a stream with no text does not fall back to the transcript's old final text", () => {
+    const probe = probeWorker(withStream, {
+      pidAlive: () => false,
+      readResult: () => undefined,
+      readStream: () => createStreamState(),
+      readFinalText: () => "the OLD run's answer",
+      exitCode: () => 0,
+    })
+    expect(probe.distilled).toBeUndefined()
+  })
+
+  it("R6 (probe): a stream with 0 lines gives no progress, not the transcript total", () => {
+    const probe = probeWorker(withStream, {
+      pidAlive: () => true,
+      readResult: () => undefined,
+      readStream: () => createStreamState(),
+      readProgress: () => ({ tools: 40, tokens: 5000 }),
+    })
+    expect(probe.alive).toBe(true)
+    expect(probe.progress).toBeUndefined()
+  })
+
+  it("a worker with NO stream file keeps the transcript fallback", () => {
+    const probe = probeWorker(withStream, {
+      pidAlive: () => false,
+      readResult: () => undefined,
+      readStream: () => undefined,
+      readProgress: () => ({ tools: 4, tokens: 500 }),
+      readFinalText: () => "old-cli answer",
+      exitCode: () => 0,
+    })
+    expect(probe.progress).toEqual({ tools: 4, tokens: 500 })
+    expect(probe.distilled).toBe("old-cli answer")
+  })
+
+  // Review m3: a dead pid is finalized from the END of its stream, also when
+  // the stream is larger than the per-call read cap and the reader is new
+  // (a lead restart). The cap is set small through the reader deps.
+  it("m3: a dead pid with a stream above the read cap is finalized from EOF", () => {
+    const SID = "98faecf9-0000-4000-8000-e807755bf90e"
+    const env = (seq: number) => `"sessionId":"${SID}","seq":${seq},"ts":${1000 + seq}`
+    const run = (pads: number): string =>
+      [
+        `{"type":"session_started","streamVersion":1,"sessionId":"${SID}","resumedFrom":null,"model":"m","provider":"p","effort":null,"cwd":"/tmp","version":"0.1.0","outputFormat":"stream-json",${env(0)}}`,
+        ...Array.from(
+          { length: pads },
+          (_, i) => `{"type":"notice","notice":{"message":"pad ${"x".repeat(100)}"},${env(i + 1)}}`,
+        ),
+        `{"type":"item_completed","itemType":"text","id":"9:0","text":"FINAL ANSWER",${env(pads + 1)}}`,
+        `{"type":"run_finished","outcome":"completed",${env(pads + 2)}}`,
+        `{"type":"result","text":"FINAL ANSWER","stopReason":"end_turn","outcome":"completed","model":"m","provider":"p","durationMs":5,${env(pads + 3)}}`,
+        "",
+      ].join("\n")
+    const dir = mkdtempSync(join(tmpdir(), "ma-m3-"))
+    try {
+      const probeOf = (text: string) => {
+        const streamPath = join(dir, `s-${text.length}.ndjson`)
+        writeFileSync(streamPath, text)
+        const readStream = streamReader({ ...realStreamReaderDeps(), maxReadBytes: 512 })
+        return probeWorker(
+          { ...target(1), streamPath },
+          {
+            pidAlive: () => false,
+            readResult: () => undefined,
+            readStream,
+            readFinalText: () => "transcript text",
+            exitCode: () => 0,
+          },
+        )
+      }
+      const small = probeOf(run(0))
+      const large = run(60)
+      expect(Buffer.byteLength(large)).toBeGreaterThan(512 * 4)
+      const big = probeOf(large)
+      expect(small.distilled).toBe("FINAL ANSWER")
+      expect(big.distilled).toBe("FINAL ANSWER")
+      expect(big.runEnded).toBe(small.runEnded)
+      expect(big.runEnded).toBe(true)
+      expect(big.runFailed).toBe(small.runFailed)
+      expect(big.crash).toBe(small.crash)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

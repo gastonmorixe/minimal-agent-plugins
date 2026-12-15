@@ -37,6 +37,13 @@ export const MAIL_KINDS = ["note", "claim", "blocker", "handoff", "continue"] as
 /** Kinds that start a terminal sub-agent again (`resume` is the old alias). */
 export const CONTINUE_KINDS: ReadonlySet<string> = new Set(["continue", "resume"])
 
+/**
+ * Reserved audit kind: the lead resumed a terminal worker with a continue
+ * (S1 F11). Only the handler writes it. It is not in {@link MAIL_KINDS}, a
+ * tool post with it is refused, and {@link incomingFor} skips it.
+ */
+export const RESUMED_KIND = "resumed"
+
 /** The kind of a message posted with no `kind`. */
 export const DEFAULT_MAIL_KIND = "note"
 
@@ -111,10 +118,14 @@ export function visibleTo(
 
 /**
  * Incoming messages addressed to `me` (or broadcast `"*"`), excluding `me`'s own
- * posts so push notifications never echo the sender's own messages.
+ * posts so push notifications never echo the sender's own messages. An audit
+ * record ({@link RESUMED_KIND}) is never incoming: its text is already the
+ * prompt of the resumed run.
  */
 export function incomingFor(messages: readonly MailMessage[], me: string): MailMessage[] {
-  return messages.filter((m) => (m.to === "*" || m.to === me) && m.from !== me)
+  return messages.filter(
+    (m) => (m.to === "*" || m.to === me) && m.from !== me && m.kind !== RESUMED_KIND,
+  )
 }
 
 /** Append one message (creates the file/dir as needed). */

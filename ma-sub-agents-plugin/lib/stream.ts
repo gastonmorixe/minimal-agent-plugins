@@ -202,6 +202,14 @@ export function createStreamState(): StreamState {
   }
 }
 
+/** Reset `s` in place to {@link createStreamState}, and keep only `lines`. */
+function resetStreamState(s: StreamState): void {
+  const { lines } = s
+  const target = s as unknown as Record<string, unknown>
+  for (const key of Object.keys(target)) delete target[key]
+  Object.assign(s, createStreamState(), { lines })
+}
+
 // ---------------------------------------------------------------------------
 // Wire views (tolerant: every field optional)
 // ---------------------------------------------------------------------------
@@ -276,6 +284,11 @@ function pushActivity(s: StreamState, a: StreamActivity): void {
 
 /** Fold one parsed stream line into `s`. Unknown types are ignored. */
 export function applyStreamLine(s: StreamState, e: MaybeLine): void {
+  // A second `session_started` is a new run in the same file (a continue that
+  // appended). Start from a clean state and keep only the line count, so the
+  // old `result` does not end the new run and counters are of the new run.
+  // `feedStream` counts the line before the fold, so the first one has lines 1.
+  if (e.type === "session_started" && s.lines > 1) resetStreamState(s)
   const ts = typeof e.ts === "number" ? e.ts : s.lastEventAt
   if (ts !== undefined) {
     s.lastEventAt = ts
@@ -568,6 +581,29 @@ export interface StreamReaderDeps {
   readonly readRange: (path: string, offset: number, length: number) => string
   /** Optional raw-byte reader so newline byte offsets never drift on invalid UTF-8. */
   readonly readBytes?: (path: string, offset: number, length: number) => Buffer
+  /**
+   * Optional inode of the file, or `null` when unknown. A new inode at the
+   * same path (a continue moved the old stream aside) resets the reader.
+   */
+  readonly ino?: (path: string) => number | null
+  /**
+   * Optional single stat: size and inode from one call, so a rename between
+   * two calls cannot pair an old size with a new inode. When set, it wins over
+   * `size` and `ino`. `null` when the file is absent.
+   */
+  readonly stat?: (path: string) => { readonly size: number; readonly ino: number | null } | null
+  /** Optional per-call read cap in bytes (tests). Default {@link MAX_READ_BYTES}. */
+  readonly maxReadBytes?: number
+}
+
+/** Options for one call of the {@link streamReader} function. */
+export interface StreamReadOptions {
+  /**
+   * Read until no new bytes come (EOF), not one capped chunk. Use it for a
+   * dead pid: the file does not grow, and a final answer must come from the
+   * end of the stream, not from the first chunk.
+   */
+  readonly toEof?: boolean
 }
 
 /** Production deps: `statSync` + a positioned `readSync`. */
@@ -592,6 +628,21 @@ export function realStreamReaderDeps(): StreamReaderDeps {
     },
     readBytes,
     readRange: (p, offset, length) => readBytes(p, offset, length).toString("utf-8"),
+    ino: (p) => {
+      try {
+        return statSync(p).ino
+      } catch {
+        return null
+      }
+    },
+    stat: (p) => {
+      try {
+        const st = statSync(p)
+        return { size: st.size, ino: st.ino }
+      } catch {
+        return null
+      }
+    },
   }
 }
 
@@ -601,8 +652,9 @@ const MAX_READ_BYTES = 4 * 1024 * 1024
 /**
  * A cached, incremental stream reader. Each call reads only the bytes appended
  * since the previous call for that path and folds them into a per-path
- * {@link StreamState}. A file that shrank (rotated / rewritten) is re-read from
- * zero. Returns `undefined` when the file does not exist.
+ * {@link StreamState}. A file that shrank (rotated / rewritten), or a new file
+ * at the same path (other inode), is re-read from zero. Returns `undefined`
+ * when the file does not exist.
  *
  * A UTF-8 character split across two reads would decode as U+FFFD, so the
  * reader only consumes up to the last `\n` byte it saw and re-reads the tail.
@@ -611,21 +663,30 @@ const MAX_READ_BYTES = 4 * 1024 * 1024
  */
 export function streamReader(
   deps: StreamReaderDeps = realStreamReaderDeps(),
-): (path: string) => StreamState | undefined {
+): (path: string, opts?: StreamReadOptions) => StreamState | undefined {
+  const cap = deps.maxReadBytes ?? MAX_READ_BYTES
   const cache = new Map<
     string,
-    { offset: number; state: StreamState; skippingOversized: boolean }
+    { offset: number; state: StreamState; skippingOversized: boolean; ino: number | null }
   >()
-  return (path) => {
+  const statOf = (path: string): { size: number; ino: number | null } | null => {
+    if (deps.stat) return deps.stat(path)
     const size = deps.size(path)
-    if (size === null) return cache.get(path)?.state
+    return size === null ? null : { size, ino: deps.ino?.(path) ?? null }
+  }
+  // One capped read. True when the offset moved, so a `toEof` caller loops.
+  const readOnce = (path: string): boolean => {
+    const st = statOf(path)
+    if (st === null) return false
+    const { size, ino } = st
     let entry = cache.get(path)
-    if (!entry || size < entry.offset) {
-      entry = { offset: 0, state: createStreamState(), skippingOversized: false }
+    if (!entry || size < entry.offset || (ino !== null && ino !== entry.ino)) {
+      entry = { offset: 0, state: createStreamState(), skippingOversized: false, ino }
       cache.set(path, entry)
     }
+    const before = entry.offset
     if (size > entry.offset) {
-      const length = Math.min(size - entry.offset, MAX_READ_BYTES)
+      const length = Math.min(size - entry.offset, cap)
       if (deps.readBytes) {
         const buf = deps.readBytes(path, entry.offset, length)
         if (entry.skippingOversized) {
@@ -639,7 +700,7 @@ export function streamReader(
               feedStream(entry.state, rest.subarray(0, lastNl + 1).toString("utf-8"))
               entry.offset += lastNl + 1
             }
-          } else if (buf.length === MAX_READ_BYTES) {
+          } else if (buf.length === cap) {
             entry.offset += buf.length
           }
         } else {
@@ -647,8 +708,8 @@ export function streamReader(
           if (cut >= 0) {
             feedStream(entry.state, buf.subarray(0, cut + 1).toString("utf-8"))
             entry.offset += cut + 1
-          } else if (buf.length === MAX_READ_BYTES) {
-            // Single NDJSON line exceeds MAX_READ_BYTES; skip past it so offset never wedges.
+          } else if (buf.length === cap) {
+            // Single NDJSON line exceeds the cap; skip past it so offset never wedges.
             entry.offset += buf.length
             entry.skippingOversized = true
           }
@@ -667,7 +728,7 @@ export function streamReader(
               feedStream(entry.state, whole)
               entry.offset += Buffer.byteLength(whole, "utf-8")
             }
-          } else if (length === MAX_READ_BYTES) {
+          } else if (length === cap) {
             entry.offset += length
           }
         } else {
@@ -676,13 +737,20 @@ export function streamReader(
             const whole = chunk.slice(0, cut + 1)
             feedStream(entry.state, whole)
             entry.offset += Buffer.byteLength(whole, "utf-8")
-          } else if (length === MAX_READ_BYTES) {
+          } else if (length === cap) {
             entry.offset += length
             entry.skippingOversized = true
           }
         }
       }
     }
-    return entry.state
+    return entry.offset !== before
+  }
+  return (path, opts) => {
+    // A bound on the loop: each pass that moves the offset moves it by at
+    // least one byte, but a file that grows while it is read must not spin.
+    let passes = 0
+    while (readOnce(path) && opts?.toEof && passes < 1_000_000) passes++
+    return cache.get(path)?.state
   }
 }

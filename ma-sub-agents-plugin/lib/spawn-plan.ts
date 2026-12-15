@@ -121,9 +121,10 @@ export interface SpawnInput {
   /** Context isolation tier. */
   readonly isolation: Isolation
   /**
-   * Optional existing child session id to resume (`--resume <resumeChildSid>`).
-   * Used by `resumeAgent` to continue a terminal worker with its full prior
-   * conversation and prompt cache instead of spawning a cold child.
+   * Optional existing child session id to resume in place
+   * (`--resume-same-sid <resumeChildSid>`). Used by `resumeAgent` to continue
+   * a terminal worker under the same session id, so it keeps its full prior
+   * conversation instead of a cold child.
    */
   readonly resumeChildSid?: string
   /** Specialization preamble (the worker definition body), folded into the prompt. */
@@ -242,9 +243,12 @@ export function buildSpawnPlan(input: SpawnInput): Result<SpawnPlan> {
   // `--session-id` pins getSessionId() to the child). This inherits the lead's
   // context AND shares its prompt cache, with no extra core machinery. `fresh`
   // opens a brand-new session with only the task. Both pin `--session-id` so
-  // the supervisor knows the sid up front.
+  // the supervisor knows the sid up front. A continue (`resumeChildSid`)
+  // resumes the child's own sid IN PLACE with `--resume-same-sid`: the store
+  // opens `<sid>.jsonl` and appends. `--resume` would fork the sid onto
+  // itself, which throws and leaves the run with no session store.
   if (input.resumeChildSid && input.resumeChildSid.trim().length > 0) {
-    flags.push("--resume", input.resumeChildSid.trim())
+    flags.push("--resume-same-sid", input.resumeChildSid.trim())
   } else if (input.isolation === "fork") {
     flags.push("--resume", input.leadSid)
   }

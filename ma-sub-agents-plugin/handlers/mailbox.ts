@@ -18,6 +18,7 @@ import {
   type MailMessage,
   makeMailId,
   postMessage,
+  RESUMED_KIND,
   readMailbox,
   visibleTo,
 } from "../lib/mailbox.ts"
@@ -62,8 +63,16 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
       return { kind: "tool_result", content: "Mailbox post: `body` is required.", is_error: true }
     const to = str(input.to) ?? "*"
     const kind = str(input.kind) ?? DEFAULT_MAIL_KIND
+    if (kind === RESUMED_KIND) {
+      return {
+        kind: "tool_result",
+        content: `Mailbox post: kind "${RESUMED_KIND}" is reserved. Use "continue" to resume a worker.`,
+        is_error: true,
+      }
+    }
     // Lead-initiated resume of a terminal worker: continue its existing session
-    // (--resume <childSid>) with the follow-up message instead of cold-spawning.
+    // in place (--resume-same-sid <childSid>) with the follow-up message
+    // instead of cold-spawning.
     if (me === "lead" && CONTINUE_KINDS.has(kind) && to !== "*") {
       const store = storeFromCtx(ctx)
       const target = store?.get(to)
@@ -78,6 +87,19 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
         }
         const resumed = await resumeAgent(to, body, deps)
         if (!resumed.ok) return { kind: "tool_result", content: resumed.error, is_error: true }
+        // Audit record of the continue (S1 F11). Best effort: the worker already runs.
+        try {
+          postMessage(path, {
+            id: makeMailId(),
+            ts: new Date().toISOString(),
+            from: me,
+            to,
+            kind: RESUMED_KIND,
+            body,
+          })
+        } catch {
+          // ignore: an audit line must not fail a resume that started
+        }
         return {
           kind: "tool_result",
           content: `Resumed ${resumed.value.id} (${resumed.value.type}, sid ${resumed.value.sid}) with follow-up message.`,

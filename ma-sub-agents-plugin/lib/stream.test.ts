@@ -219,6 +219,158 @@ describe("streamReader (incremental)", () => {
     expect(s3?.lines).toBe(2)
     expect(s3?.error?.message).toContain("reasoning effort")
   })
+
+  it("R4: a second session_started clears the run fields and keeps only the line count", () => {
+    // Run 2 of a continue, appended to the same file: one turn, 7 output tokens, no end yet.
+    const run2 = [
+      `{"type":"session_started","streamVersion":1,"sessionId":"${SID}","resumedFrom":null,"model":"claude-sonnet-4-6","provider":"anthropic","effort":null,"cwd":"/tmp","version":"0.1.0","outputFormat":"stream-json","seq":0,"ts":9000}`,
+      `{"type":"turn_started","turn":1,${env(1, 9005)}}`,
+      `{"type":"turn_completed","turn":1,"stopReason":"tool_use","usage":{"inputTokens":4,"outputTokens":7,"cacheReadTokens":0,"cacheCreationTokens":0},${env(2, 9100)}}`,
+    ].join("\n")
+    const s = createStreamState()
+    feedStream(s, `${COMPLETED}\n`)
+    expect(streamEnded(s)).toBe(true)
+    expect(s.turns).toBe(2)
+
+    feedStream(s, `${run2.split("\n")[0]}\n`)
+    expect(streamEnded(s)).toBe(false)
+    expect(s.result).toBeUndefined()
+    expect(s.outcome).toBeUndefined()
+    expect(s.lastResponseText).toBeUndefined()
+    expect(s.activity).toEqual([])
+    expect(s.phase).toBe("starting")
+    expect(s.lines).toBe(15)
+    expect(s.startedAt).toBe(9000)
+    expect(s.model).toBe("claude-sonnet-4-6")
+
+    feedStream(s, `${run2.split("\n").slice(1).join("\n")}\n`)
+    // Counters are of the new run only: not 2 + 1 turns, not 58 + 7 output tokens.
+    expect(s.turns).toBe(1)
+    expect(s.tools).toBe(0)
+    expect(s.toolMs).toBe(0)
+    expect(s.outputTokens).toBe(7)
+    expect(s.contextTokens).toBe(4)
+    expect(s.thinkingTokens).toBeUndefined()
+    expect(streamEnded(s)).toBe(false)
+  })
+
+  it("R4: the first session_started of a file does not reset (one run, one line before it)", () => {
+    const s = createStreamState()
+    feedStream(s, `${COMPLETED.split("\n").slice(0, 6).join("\n")}\n`)
+    expect(s.tools).toBe(1)
+    expect(s.outputTokens).toBe(53)
+  })
+})
+
+describe("streamReader: a new file at the same path (S1-b, 4.3 Part 3)", () => {
+  /** One fake file with an inode. `ino` is in the deps only when `withIno` is true. */
+  function fake(withIno: boolean) {
+    const f = { text: "", ino: 1 }
+    const reads: number[] = []
+    const read = streamReader({
+      size: () => Buffer.byteLength(f.text),
+      readRange: (_p, offset, length) => {
+        reads.push(offset)
+        return Buffer.from(f.text)
+          .subarray(offset, offset + length)
+          .toString("utf-8")
+      },
+      ...(withIno ? { ino: () => f.ino } : {}),
+    })
+    return { f, read, reads }
+  }
+  const OLD = `${COMPLETED}\n`
+  const START = COMPLETED.split("\n")[0] ?? ""
+  /** A new run of exactly `bytes` bytes: `session_started`, then one padded `notice` line. */
+  function newRunOfSize(bytes: number): string {
+    const head = `${START}\n`
+    const open = `{"type":"notice","notice":{"message":"`
+    const close = `"},${env(1, 9001)}}\n`
+    const pad = bytes - Buffer.byteLength(head) - Buffer.byteLength(open) - Buffer.byteLength(close)
+    if (pad < 0) throw new Error("test setup: the old stream is too small to pad to")
+    return `${head}${open}${"x".repeat(pad)}${close}`
+  }
+
+  it("resets when the new file has the same size as the old offset", () => {
+    const { f, read } = fake(true)
+    f.text = OLD
+    expect(streamEnded(read("/s") ?? createStreamState())).toBe(true)
+
+    f.text = newRunOfSize(Buffer.byteLength(OLD))
+    f.ino = 2
+    expect(Buffer.byteLength(f.text)).toBe(Buffer.byteLength(OLD))
+    const s = read("/s")
+    expect(s?.lines).toBe(2)
+    expect(s?.result).toBeUndefined()
+    expect(s && streamEnded(s)).toBe(false)
+  })
+
+  it("m2: a single stat dep gives size and inode together, and wins over size/ino", () => {
+    const f = { text: OLD, ino: 1 }
+    const read = streamReader({
+      stat: () => ({ size: Buffer.byteLength(f.text), ino: f.ino }),
+      size: () => {
+        throw new Error("size must not be called when stat is set")
+      },
+      ino: () => {
+        throw new Error("ino must not be called when stat is set")
+      },
+      readRange: (_p, offset, length) =>
+        Buffer.from(f.text)
+          .subarray(offset, offset + length)
+          .toString("utf-8"),
+    })
+    expect(streamEnded(read("/s") ?? createStreamState())).toBe(true)
+    f.text = newRunOfSize(Buffer.byteLength(OLD))
+    f.ino = 2
+    const s = read("/s")
+    expect(s?.lines).toBe(2)
+    expect(s && streamEnded(s)).toBe(false)
+  })
+
+  it("resets when the new file is larger than the old offset, and reads it from byte 0", () => {
+    const { f, read, reads } = fake(true)
+    f.text = OLD
+    read("/s")
+
+    f.text = newRunOfSize(Buffer.byteLength(OLD) + 300)
+    f.ino = 2
+    const s = read("/s")
+    expect(reads.at(-1)).toBe(0)
+    expect(s?.lines).toBe(2)
+    expect(s?.turns).toBe(0)
+    expect(s && streamEnded(s)).toBe(false)
+  })
+
+  it("resets on a new 0-byte file, and does not reset while the inode stays", () => {
+    const { f, read, reads } = fake(true)
+    f.text = OLD
+    const first = read("/s")
+    expect(read("/s")).toBe(first)
+    expect(reads.length).toBe(1)
+
+    f.text = ""
+    f.ino = 2
+    const s = read("/s")
+    expect(s).not.toBe(first)
+    expect(s?.lines).toBe(0)
+  })
+
+  it("deps with no ino keep the old behavior: only a smaller file resets", () => {
+    const { f, read } = fake(false)
+    f.text = OLD
+    const first = read("/s")
+
+    f.text = newRunOfSize(Buffer.byteLength(OLD))
+    f.ino = 2
+    // Same size, no inode to compare: the reader reads nothing and gives the old state.
+    const same = read("/s")
+    expect(same).toBe(first)
+    expect(same && streamEnded(same)).toBe(true)
+
+    f.text = `${BOOT_FAIL}\n`
+    expect(read("/s")?.lines).toBe(2)
+  })
 })
 
 describe("probeWorker with a stream", () => {

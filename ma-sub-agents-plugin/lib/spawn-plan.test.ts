@@ -336,6 +336,33 @@ describe("buildSpawnPlan — fork", () => {
     expect(argv[argv.indexOf("--session-id") + 1]).toBe("9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a6978")
     expect(argv.indexOf("--resume")).toBeLessThan(argv.indexOf("--session-id"))
   })
+
+  it("U2: fork keeps --resume <leadSid> and has no --resume-same-sid", () => {
+    const r = buildSpawnPlan(input({ isolation: "fork" }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.value.argv).not.toContain("--resume-same-sid")
+    expect(r.value.argv.filter((a) => a === "--resume").length).toBe(1)
+  })
+})
+
+describe("buildSpawnPlan: continue (S1 4.1, F5)", () => {
+  const CHILD = "9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a6978"
+  const argAfter = (argv: readonly string[], flag: string): string | undefined =>
+    argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined
+
+  it("U1: a continue resumes in place with --resume-same-sid and the same --session-id", () => {
+    for (const isolation of ["fresh", "fork"] as const) {
+      const r = buildSpawnPlan(input({ isolation, resumeChildSid: CHILD }))
+      expect(r.ok).toBe(true)
+      if (!r.ok) return
+      const { argv } = r.value
+      expect(argAfter(argv, "--resume-same-sid")).toBe(CHILD)
+      // `--resume` forks the source onto the pinned sid. Onto itself, that fork throws.
+      expect(argv).not.toContain("--resume")
+      expect(argAfter(argv, "--session-id")).toBe(CHILD)
+    }
+  })
 })
 
 describe("buildSpawnPlan — validation (Result, not throw)", () => {

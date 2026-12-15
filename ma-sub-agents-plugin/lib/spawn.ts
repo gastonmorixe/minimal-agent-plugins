@@ -157,9 +157,13 @@ export interface ProbeDeps {
    * Fold the worker's stream-json stdout into a {@link StreamState}, or
    * `undefined` when there is no stream file (an old worker). When present it
    * is the primary source: progress, final text, outcome and failure cause.
-   * The transcript and log readers stay as fallbacks.
+   * The transcript and log readers stay as fallbacks. With `toEof`, read the
+   * whole remaining file, not one capped chunk (a dead pid is finalized now).
    */
-  readonly readStream?: (streamPath: string) => StreamState | undefined
+  readonly readStream?: (
+    streamPath: string,
+    opts?: { readonly toEof?: boolean },
+  ) => StreamState | undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +236,12 @@ export function probeWorker(target: ProbeTarget, deps: ProbeDeps): WorkerProbe {
   // The stream-json stdout is the primary telemetry source. It is read
   // incrementally (only new bytes per tick). The transcript stays the fallback
   // for an old worker launched without a stream file.
-  const stream = target.streamPath ? deps.readStream?.(target.streamPath) : undefined
+  // A dead pid is finalized on this tick, so read its stream to EOF: one capped
+  // chunk of a large stream (a new reader after a lead restart) would give
+  // the final text and status of the start of the run, not of its end.
+  const stream = target.streamPath
+    ? deps.readStream?.(target.streamPath, alive ? undefined : { toEof: true })
+    : undefined
   const rawResult = deps.readResult(target.resultPath)
   // FIX 3: a worker can CLAIM artifacts in its sentinel without writing them.
   // Cross-check the sentinel's own `artifacts[]` and prepend a loud warning to
@@ -250,9 +259,10 @@ export function probeWorker(target: ProbeTarget, deps: ProbeDeps): WorkerProbe {
 
   // Read progress alive AND dead: a fast worker can exit (or write its
   // sentinel) before any tick saw it running, and the final counts must
-  // still come from its stream / transcript.
-  const progress =
-    (stream ? streamProgress(stream) : undefined) ?? deps.readProgress?.(target.transcriptPath)
+  // still come from its stream / transcript. When the stream file exists, it
+  // is the only source: the transcript also holds the earlier runs of a
+  // continue, and their tokens would trip `maxTokens` at once (S1 4.3 Part 4).
+  const progress = stream ? streamProgress(stream) : deps.readProgress?.(target.transcriptPath)
   const durationMs = stream?.result?.durationMs
   // A failed run as the child itself reported it. Structural, so unlike a
   // log-mined crash it is trusted even when the worker left partial text.
@@ -286,13 +296,15 @@ export function probeWorker(target: ProbeTarget, deps: ProbeDeps): WorkerProbe {
   // left NO structured sentinel — the sentinel always wins (see supervisorTick
   // precedence). Exit-only: while alive a "final" message may just be mid-turn
   // chatter. The stream's `result.text` is the exact final answer; the
-  // transcript parse is the fallback.
+  // transcript parse is the fallback, only when there is no stream file: the
+  // transcript of a continue ends with the OLD run's answer (S1 E9).
   // Read the FULL text, then clip it here at SALVAGE_MAX_CHARS, so the probe
   // can tell when it clipped (AgentResult then says so).
   const fullText = result
     ? undefined
-    : ((stream ? streamFinalText(stream, Number.POSITIVE_INFINITY) : undefined) ??
-      deps.readFinalText?.(target.transcriptPath))
+    : stream
+      ? streamFinalText(stream, Number.POSITIVE_INFINITY)
+      : deps.readFinalText?.(target.transcriptPath)
   const distilledClipped = fullText !== undefined && fullText.length > SALVAGE_MAX_CHARS
   const distilled = distilledClipped
     ? `${fullText.slice(0, SALVAGE_MAX_CHARS - 1).trimEnd()}…`

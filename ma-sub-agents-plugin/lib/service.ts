@@ -11,8 +11,6 @@
  * @module sub-agents/lib/service
  */
 
-import { rmSync } from "node:fs"
-
 import { budgetEnv } from "./budget-warning.ts"
 import { approvalFailureText } from "./error-text.ts"
 import { DEFAULT_POLICY, evaluateSpawnGuard, type GuardPolicy } from "./guard.ts"
@@ -21,6 +19,13 @@ import { inheritSummary, needsProviderDerive, stripProviderSpecific } from "./in
 import { clampMode } from "./mode-clamp.ts"
 import { profilePathFor, writeStartupProfile } from "./profile-io.ts"
 import { type PromptRender, renderResultProtocol } from "./prompts.ts"
+import {
+  archiveRunFiles,
+  type RunFileOps,
+  restoreRunFiles,
+  restoreSentinel,
+  takeSentinel,
+} from "./run-files.ts"
 import {
   ENV_EXPECT_ARTIFACTS,
   ENV_RESULT_PATH,
@@ -211,6 +216,8 @@ export interface ServiceDeps {
    */
   readonly leadProvider?: string
   readonly policy?: GuardPolicy
+  /** File moves of a continue (archive of the old stream and log). Default: real fs. */
+  readonly runFileOps?: RunFileOps
   /**
    * The lead's live mode + tool policy (host `ctx.queryHostPolicy`). Read at
    * spawn time for the mode clamp (SPEC R7) and the tool clamp (SPEC R6).
@@ -715,8 +722,9 @@ export function stopAllAgents(
 
 /**
  * Resume a terminal sub-agent (`done`, `incomplete`, `failed`, or `stopped`)
- * with a follow-up prompt, reusing its existing session (`--resume <childSid>`)
- * and KV prompt cache instead of booting a cold worker.
+ * with a follow-up prompt. It resumes its own session in place
+ * (`--resume-same-sid <childSid>`), so the continue keeps the history. The old
+ * stream file moves aside first, so the new run gets a new stream.
  */
 export async function resumeAgent(
   id: string,
@@ -754,12 +762,6 @@ export async function resumeAgent(
   if (profileChoice && "error" in profileChoice) return err(profileChoice.error)
 
   const resultPath = `${deps.sessionsDir}/${rec.sid}.result.json`
-  // Clear any prior sentinel so the supervisor does not finalize on attempt 1's result.
-  try {
-    rmSync(resultPath, { force: true })
-  } catch {
-    // ignore missing file
-  }
   const logPath = `${deps.sessionsDir}/${rec.sid}.log`
   const streamPath = streamPathFor(deps.sessionsDir, rec.sid)
   const resultProtocol = renderResultProtocol(deps.renderPrompt, resultPath, rec.expectArtifacts)
@@ -798,8 +800,19 @@ export async function resumeAgent(
   })
   if (!planResult.ok) return err(planResult.error)
 
+  // A resumed run must not inherit the end-of-run mark of the old run (S1 F10).
+  const archived = archiveRunFiles(streamPath, logPath, deps.runFileOps)
+  if (!archived.ok) return err(archived.error)
+  // Clear the prior sentinel only now, so the supervisor does not finalize on
+  // attempt 1's result. A plan or archive error returns above and keeps it.
+  const oldSentinel = takeSentinel(resultPath)
   const launched = launchWorker(planResult.value, deps.spawnDeps, logPath, streamPath)
-  if (!launched.ok) return err(launched.error)
+  if (!launched.ok) {
+    // The record stays terminal, so the live names must hold the old run again.
+    restoreRunFiles(archived.value, deps.runFileOps)
+    restoreSentinel(resultPath, oldSentinel)
+    return err(launched.error)
+  }
 
   const nowIso = deps.now().toISOString()
   const { uncollected: _drop, tools: _oldTools, ...base } = rec

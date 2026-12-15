@@ -636,7 +636,33 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
     expect(existsSync(resultPath)).toBe(true)
   })
 
-  it("resumeAgent reuses childSid via --resume and clears old sentinel", async () => {
+  it("S1-a: the resumed audit record does not hold the first ReportResult", async () => {
+    const sessionsDir = join(dir, "sessions")
+    const mailPath = mailboxPathFor(sessionsDir, LEAD)
+    const resultPath = join(sessionsDir, "w.result.json")
+    postMessage(mailPath, {
+      id: makeMailId(),
+      ts: NOW,
+      from: "lead",
+      to: "A4",
+      kind: "resumed",
+      body: "the follow-up, already the prompt",
+    })
+    const ctx = {
+      trigger: { type: "tool", input: { summary: "done" } },
+      env: {
+        MINIMAL_AGENT_HOME: dir,
+        [ENV_RESULT_PATH]: resultPath,
+        [ENV_LEAD]: LEAD,
+        [ENV_ID]: "A4",
+      },
+    } as unknown as TUIContext
+    const first = await reportResult(ctx)
+    expect(first.is_error).toBeUndefined()
+    expect(existsSync(resultPath)).toBe(true)
+  })
+
+  it("U3: resumeAgent reuses childSid in place and clears old sentinel", async () => {
     const launched: { argv: readonly string[]; env: Record<string, string> }[] = []
     const deps = makeServiceDeps(dir, launched)
     const oldSentinel = join(dir, `${CHILD}.result.json`)
@@ -647,8 +673,10 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
     const res = await resumeAgent("A1", "check file B too", deps)
     expect(res.ok).toBe(true)
     expect(existsSync(oldSentinel)).toBe(false)
-    expect(launched[0]?.argv).toContain("--resume")
-    expect(launched[0]?.argv).toContain(CHILD)
+    const argv = launched[0]?.argv ?? []
+    expect(argv[argv.indexOf("--resume-same-sid") + 1]).toBe(CHILD)
+    expect(argv).not.toContain("--resume")
+    expect(argv[argv.indexOf("--session-id") + 1]).toBe(CHILD)
     expect(deps.store.get("A1")?.status.kind).toBe("running")
   })
 

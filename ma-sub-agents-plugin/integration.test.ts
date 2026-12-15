@@ -10,7 +10,7 @@
  * @module sub-agents/integration.test
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -213,6 +213,9 @@ describe("sub-agents end-to-end (real process, no network)", () => {
     expect(sp.ok).toBe(true)
     if (!sp.ok) return
     await waitForExit(sp.value.status.kind === "running" ? sp.value.status.pid : 0)
+    // The fake writes no stream line. The transcript is the fallback only for a
+    // worker with NO stream file (an old CLI), so model that (S1 E9).
+    rmSync(join(dir, `${childSid}.stream.ndjson`), { force: true })
 
     runSupervisor(supDeps(store, []))
     const rec = store.get(sp.value.id)
@@ -220,6 +223,51 @@ describe("sub-agents end-to-end (real process, no network)", () => {
     if (rec?.status.kind === "done") {
       expect(rec.status.result.short).toMatch(/smoking gun/i)
       // flagged as distilled (no structured sentinel was written)
+      expect(rec.status.result.distilled).toBe(true)
+    }
+  })
+
+  it("distills the final text from the STREAM when a worker exits with NO sentinel (review m5)", async () => {
+    // The real launch sends the child stdout to `<sid>.stream.ndjson`. This
+    // fake writes stream-json lines there (no `result` line), and a transcript
+    // with OTHER text. The supervisor must take the stream text (S1 E9).
+    const childSid = "9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a6978"
+    const transcriptPath = join(dir, `${childSid}.jsonl`)
+    const env = (seq: number) => `"sessionId":"${childSid}","seq":${seq},"ts":${1000 + seq}`
+    const lines = [
+      `{"type":"session_started","streamVersion":1,"sessionId":"${childSid}","resumedFrom":null,"model":"m","provider":"p","effort":null,"cwd":"/tmp","version":"0.1.0","outputFormat":"stream-json",${env(0)}}`,
+      `{"type":"item_completed","itemType":"text","id":"1:0","text":"STREAM ANSWER: the smoking gun is in session Y.",${env(1)}}`,
+      `{"type":"run_finished","outcome":"completed",${env(2)}}`,
+    ]
+    const oldLine = JSON.stringify({
+      kind: "assistant",
+      content: [{ type: "text", text: "TRANSCRIPT ANSWER: the old run." }],
+    })
+    const streamScript = join(dir, "stream-worker.ts")
+    writeFileSync(
+      streamScript,
+      [
+        "import { writeFileSync } from 'node:fs'",
+        `writeFileSync(${JSON.stringify(transcriptPath)}, ${JSON.stringify(oldLine)} + "\\n")`,
+        `process.stdout.write(${JSON.stringify(`${lines.join("\n")}\n`)})`,
+        "process.exit(0)",
+      ].join("\n"),
+    )
+    const store = new SubagentStore(LEAD, { dir })
+    const deps = { ...svcDeps(store), agentBin: [process.execPath, streamScript] }
+
+    const sp = await spawnAgent({ task: "mine the logs" }, deps)
+    expect(sp.ok).toBe(true)
+    if (!sp.ok) return
+    await waitForExit(sp.value.status.kind === "running" ? sp.value.status.pid : 0)
+    expect(existsSync(join(dir, `${childSid}.stream.ndjson`))).toBe(true)
+
+    runSupervisor(supDeps(store, []))
+    const rec = store.get(sp.value.id)
+    expect(rec?.status.kind).toBe("done")
+    if (rec?.status.kind === "done") {
+      expect(rec.status.result.short).toMatch(/STREAM ANSWER/)
+      expect(rec.status.result.short).not.toMatch(/TRANSCRIPT ANSWER/)
       expect(rec.status.result.distilled).toBe(true)
     }
   })
