@@ -770,8 +770,9 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
         await Bun.sleep(20)
       }
       // This client did not advertise `session.notices`: the notice is a message chunk.
-      expect(waitText()).toBe(
-        "\n[wait] The request had an error (rate_limit_error). The session tries again in 1 h (try 2). To continue now, change the provider or the model.\n",
+      // A Retry-After above 300 s is a quota wait: the notice names the reset time.
+      expect(waitText()).toMatch(
+        /^\n\[wait\] The provider quota is full \(rate_limit_error\)\. The session tries again in 1 h, at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z \(try 2\)\. To continue now, change the provider or the model\.\n$/,
       )
       expect(chunkTexts().some((t) => t.includes("DONE"))).toBe(false)
 
