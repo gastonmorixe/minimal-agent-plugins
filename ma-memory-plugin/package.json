@@ -8,6 +8,6 @@
     "test": "bun test --pass-with-no-tests"
   },
   "peerDependencies": {
-    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#ecc7642092d60e27e8928bdf9fe4e9ecc5a344f8"
+    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#59304c23b6ba34eefd40599a5f45dbdc765aaefa"
   }
 }
