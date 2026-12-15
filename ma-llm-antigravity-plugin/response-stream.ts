@@ -148,7 +148,10 @@ export async function* translateAntigravityStream(
 
   for await (const frame of frames) {
     if (frame.error) {
-      const status = frame.error.code ?? 500
+      // A frame with no number still names a quota by its gRPC status. Map it
+      // to 429, so the host keeps the quota reset and does not use the 5xx path.
+      const quotaName = /RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED/.test(frame.error.status ?? "")
+      const status = frame.error.code ?? (quotaName ? 429 : 500)
       throw taggedAntigravityError(status, JSON.stringify(frame.error), null)
     }
     const response = frame.response

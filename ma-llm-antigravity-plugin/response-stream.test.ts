@@ -253,6 +253,35 @@ describe("translateAntigravityStream errors", () => {
     await expect(run()).rejects.toThrow(/429/)
   })
 
+  it("maps a quota frame with no code to 429 and keeps resetAt (M3)", async () => {
+    const bad: GeminiSseFrame[] = [
+      {
+        error: {
+          message: "Individual quota reached. Resets in 3h.",
+          status: "RESOURCE_EXHAUSTED",
+        },
+      },
+    ]
+    const before = Date.now()
+    let caught: unknown
+    try {
+      for await (const _ of translateAntigravityStream(
+        (async function* () {
+          yield* bad
+        })(),
+        { modelId: "gemini-4-neon" },
+      )) {
+        void _
+      }
+    } catch (err) {
+      caught = err
+    }
+    const err = caught as { status?: number; recovery?: string; resetAt?: number }
+    expect(err.status).toBe(429)
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBeGreaterThanOrEqual(before + 10_800_000)
+  })
+
   it("produces a valid message even when the stream carries no frame", async () => {
     const events: CanonicalEvent[] = []
     for await (const ev of translateAntigravityStream((async function* () {})(), {

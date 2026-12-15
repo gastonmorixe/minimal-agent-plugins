@@ -214,7 +214,9 @@ describe("renderResultProtocol (the markdown template)", () => {
     expect(out).toMatch(/Default: if you can edit files, write each file first/)
     expect(out).toMatch(/ReportResult\.artifacts/)
     // the read-only route keeps each deliverable small
-    expect(out).toMatch(/less than 8000 bytes/)
+    expect(out).toMatch(/less than 24000 bytes, but not empty/)
+    expect(out).toMatch(/remaining text and all other data in `summary`/)
+    expect(out).toMatch(/cannot use the `Write` tool\. Thus they must use `deliverables`/)
     expect(out).not.toMatch(/full text/)
     expect(out).not.toMatch(/with the Write tool/)
     expect(out).not.toContain("%%")

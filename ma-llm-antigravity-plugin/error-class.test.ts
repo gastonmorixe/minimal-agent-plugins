@@ -123,6 +123,27 @@ describe("quota reset time (SPEC-AG-3)", () => {
     expect(parseResetsInMessage("no reset here")).toBeUndefined()
   })
 
+  it("parses a day part and decimal parts (m5)", () => {
+    expect(parseHmsDuration("1d2h3m4s")).toBe(93_784_000)
+    expect(parseHmsDuration("2d")).toBe(172_800_000)
+    expect(parseHmsDuration("1.5h")).toBe(5_400_000)
+    expect(parseHmsDuration("2.5m")).toBe(150_000)
+    expect(parseHmsDuration("1d")).toBe(86_400_000)
+    expect(parseHmsDuration("500ms")).toBeUndefined()
+    expect(parseResetsInMessage("Quota reached. Resets in 1d2h3m4s.")).toBe(93_784_000)
+    expect(parseResetsInMessage("Quota reached. Resets in 1.5h.")).toBe(5_400_000)
+  })
+
+  it("keeps resetAt for a quota body with no number and a 500 status (M3)", () => {
+    const body = JSON.stringify({
+      error: { status: "RESOURCE_EXHAUSTED", message: "Individual quota reached. Resets in 3h." },
+    })
+    const err = taggedAntigravityError(500, body, null, now)
+    expect(err.errorClass).toBe("recoverable")
+    expect(err.recovery).toBe("wait_for_quota")
+    expect(err.resetAt).toBe(now + 10_800_000)
+  })
+
   it("maps the real log quota message to wait_for_quota with resetAt", () => {
     const err = taggedAntigravityError(429, quota429(quotaMessage), null, now)
     expect(err.message).toBe(`Google Antigravity API 429 RESOURCE_EXHAUSTED: ${quotaMessage}`)

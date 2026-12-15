@@ -86,23 +86,29 @@ export function parseGoogleDuration(value: string | undefined): number | undefin
   return Math.round(Number(match[1]) * 1000)
 }
 
+/** One decimal number, for each part of a duration. */
+const NUM = String.raw`\d+(?:\.\d+)?`
+/** The body of a `d`/`h`/`m`/`s` duration. `m` must not be the start of `ms`. */
+const HMS_BODY = `(?:${NUM}d)?(?:${NUM}h)?(?:${NUM}m(?!s))?(?:${NUM}s)?`
+/** The same duration, with one capture group for each part. */
+const HMS_PATTERN = new RegExp(`^(?:(${NUM})d)?(?:(${NUM})h)?(?:(${NUM})m(?!s))?(?:(${NUM})s)?$`)
+
 /**
- * Turn an `h`/`m`/`s` duration such as `"96h9m48s"`, `"2m21s"` or `"1.5s"`
- * into milliseconds.
+ * Turn a `d`/`h`/`m`/`s` duration such as `"1d2h3m4s"`, `"96h9m48s"`,
+ * `"1.5h"` or `"1.5s"` into milliseconds. Each part can be a decimal.
  *
  * @param value - The duration text. Each part is optional, but one must exist.
  * @returns The milliseconds, or `undefined` when the text is not a duration.
  */
 export function parseHmsDuration(value: string | undefined): number | undefined {
   if (!value) return undefined
-  const match = /^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?$/.exec(value.trim())
-  if (!match || (match[1] === undefined && match[2] === undefined && match[3] === undefined)) {
-    return undefined
-  }
-  const hours = Number(match[1] ?? 0)
-  const minutes = Number(match[2] ?? 0)
-  const seconds = Number(match[3] ?? 0)
-  return Math.round(((hours * 60 + minutes) * 60 + seconds) * 1000)
+  const match = HMS_PATTERN.exec(value.trim())
+  if (!match || match.slice(1).every((part) => part === undefined)) return undefined
+  const days = Number(match[1] ?? 0)
+  const hours = Number(match[2] ?? 0)
+  const minutes = Number(match[3] ?? 0)
+  const seconds = Number(match[4] ?? 0)
+  return Math.round((((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000)
 }
 
 /**
@@ -113,7 +119,7 @@ export function parseHmsDuration(value: string | undefined): number | undefined 
  */
 export function parseResetsInMessage(message: string | undefined): number | undefined {
   if (!message) return undefined
-  const match = /\bresets? in\s+((?:\d+h)?(?:\d+m(?!s))?(?:\d+(?:\.\d+)?s)?)/i.exec(message)
+  const match = new RegExp(`\\bresets? in\\s+(${HMS_BODY})`, "i").exec(message)
   return parseHmsDuration(match?.[1])
 }
 
@@ -271,8 +277,9 @@ export function taggedAntigravityError(
   const retryAfter =
     headerWait ?? (parsed.retryDelayMs !== undefined ? String(parsed.retryDelayMs / 1000) : null)
   const resetAt = quotaResetAt(status, parsed, nowMs)
+  // A known quota reset always uses the 429 path. The 5xx path drops resetAt.
   const classified = classifyUpstreamError({
-    httpStatus: status,
+    httpStatus: resetAt !== undefined ? 429 : status,
     upstreamCode,
     retryAfter,
     nowMs,
