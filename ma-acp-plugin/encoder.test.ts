@@ -222,6 +222,32 @@ describe("tool updates (design section 6)", () => {
     })
   })
 
+  it("a status heartbeat sends nothing: it does not start the next call of the same tool", () => {
+    const { sent, feed } = setup()
+    const call = (callId: string, toolName: string): AgentEvent => ({
+      type: "tool_call",
+      callId,
+      toolName,
+      input: {},
+      inputSummary: "",
+    })
+    feed(call("c1", "Bash"), call("c2", "Bash"), {
+      type: "status",
+      phase: "running_tool",
+      toolName: "Bash",
+    })
+    const before = sent.length
+    // c1 runs for minutes: the core repeats its phase each 30 s.
+    feed(
+      { type: "status", phase: "running_tool", toolName: "Bash", heartbeat: true },
+      { type: "status", phase: "receiving", heartbeat: true },
+      { type: "status", phase: "waiting_for_quota", resetAt: 5000, heartbeat: true },
+    )
+    expect(sent.length).toBe(before)
+    const running = sent.filter((u) => u.status === "in_progress").map((u) => u.toolCallId)
+    expect(running).toEqual(["c1"])
+  })
+
   it("sends the data of a tool result as rawOutput in the last update", () => {
     const { sent, feed } = setup()
     feed({ type: "tool_result", id: "c1", name: "Read", isError: false, data: { a: 1 } })

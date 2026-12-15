@@ -338,6 +338,9 @@ export function createSessionEncoder(options: SessionEncoderOptions): SessionEnc
         return
       }
       case "status": {
+        // A heartbeat repeats the current phase each 30 s. The client already
+        // has that phase, so a heartbeat sends nothing (no notice, no tool update).
+        if (event.heartbeat === true) return
         if (event.phase !== "running_tool") return sendWaitNotice(event)
         const id = nextToRun(event.toolName)
         const call = id === undefined ? undefined : openToolCalls.get(id)
