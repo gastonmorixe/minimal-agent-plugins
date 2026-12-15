@@ -69,57 +69,12 @@ export const PRICING_GLM_5_3: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** Source: docs/go pricing table (2026-08-20). */
-export const PRICING_GLM_5_2: MTokRate = {
-  inputUSD: 1.4,
-  outputUSD: 4.4,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.26,
-  webSearchPerCallUSD: 0,
-}
-
-/** Source: docs/go pricing table (2026-07-30). models.dev agrees. */
-export const PRICING_KIMI_K2_7_CODE: MTokRate = {
-  inputUSD: 0.95,
-  outputUSD: 4.0,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.19,
-  webSearchPerCallUSD: 0,
-}
-
 /** Source: docs/go pricing table (2026-07-30). models.dev agrees. */
 export const PRICING_KIMI_K3: MTokRate = {
   inputUSD: 3.0,
   outputUSD: 15.0,
-  cacheWriteUSD: 0,
+  cacheWriteUSD: 3.0,
   cacheReadUSD: 0.3,
-  webSearchPerCallUSD: 0,
-}
-
-/** Source: docs/go pricing table (2026-07-30). models.dev agrees. */
-export const PRICING_HY3: MTokRate = {
-  inputUSD: 0.14,
-  outputUSD: 0.58,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.035,
-  webSearchPerCallUSD: 0,
-}
-
-/** Source: docs/go pricing table (2026-09-07). models.dev agrees. */
-export const PRICING_HY4_PREVIEW: MTokRate = {
-  inputUSD: 0.834,
-  outputUSD: 2.501,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.042,
-  webSearchPerCallUSD: 0,
-}
-
-/** Source: docs/go pricing table (2026-09-07). models.dev agrees. */
-export const PRICING_LONGCAT_2_0: MTokRate = {
-  inputUSD: 0.3,
-  outputUSD: 1.2,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.006,
   webSearchPerCallUSD: 0,
 }
 
@@ -133,9 +88,85 @@ export const PRICING_HY4: MTokRate = {
 }
 
 /**
- * Source: models.dev opencode-go (2026-11-15). Free model has no Go list rate.
+ * LongCat-2.5 — live https://opencode.ai/inference/go/openai/v1/models
+ * (2026-12-15): $0.30 / $1.20 / cache read $0.006, cache write 0.
  */
-export const PRICING_LONGCAT_2_5_FREE: MTokRate = {
+export const PRICING_LONGCAT_2_5: MTokRate = {
+  inputUSD: 0.3,
+  outputUSD: 1.2,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0.006,
+  webSearchPerCallUSD: 0,
+}
+
+/**
+ * Step 5 — live https://opencode.ai/inference/go/openai/v1/models (2026-12-15):
+ * $1.00 / $2.70 / cache read $0.10. Replaces step-5-preview.
+ */
+export const PRICING_STEP_5: MTokRate = {
+  inputUSD: 1.0,
+  outputUSD: 2.7,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0.1,
+  webSearchPerCallUSD: 0,
+}
+
+/**
+ * Hy4 flash — live https://opencode.ai/inference/go/openai/v1/models
+ * (2026-12-15): $0.07 / $0.281 / cache read $0.003. Replaces hy4-flash-free.
+ */
+export const PRICING_HY4_FLASH: MTokRate = {
+  inputUSD: 0.07,
+  outputUSD: 0.281,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0.003,
+  webSearchPerCallUSD: 0,
+}
+
+/**
+ * GLM-5.4 — live https://opencode.ai/inference/go/openai/v1/models (2026-12-15):
+ * $1.40 / $4.40 / cache read $0.26.
+ */
+export const PRICING_GLM_5_4: MTokRate = {
+  inputUSD: 1.4,
+  outputUSD: 4.4,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0.26,
+  webSearchPerCallUSD: 0,
+}
+
+/**
+ * MiniMax M4 — live https://opencode.ai/inference/go/openai/v1/models
+ * (2026-12-15): $0.80 / $3.10 / cache read $0.05.
+ */
+export const PRICING_MINIMAX_M4: MTokRate = {
+  inputUSD: 0.8,
+  outputUSD: 3.1,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0.05,
+  webSearchPerCallUSD: 0,
+}
+
+/** Source: live go models (2026-12-15). Free model, no Go list rate. */
+export const PRICING_BEAM_CONTRIBUTOR: MTokRate = {
+  inputUSD: 0,
+  outputUSD: 0,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0,
+  webSearchPerCallUSD: 0,
+}
+
+/** Source: live go models (2026-12-15). Free model, no Go list rate. */
+export const PRICING_SUBQ_SAVANT_1_4_FREE: MTokRate = {
+  inputUSD: 0,
+  outputUSD: 0,
+  cacheWriteUSD: 0,
+  cacheReadUSD: 0,
+  webSearchPerCallUSD: 0,
+}
+
+/** Source: live go models (2026-12-15). Free model, no Go list rate. */
+export const PRICING_MUSE_EMBER_1_1_FREE: MTokRate = {
   inputUSD: 0,
   outputUSD: 0,
   cacheWriteUSD: 0,
@@ -174,25 +205,15 @@ export const PRICING_DEEPSEEK_V4_1_FLASH: MTokRate = {
 }
 
 /**
- * Source: models.dev opencode-go (2026-10-16). Free model has no Go list rate.
- */
-export const PRICING_BEAM_FREE: MTokRate = {
-  inputUSD: 0,
-  outputUSD: 0,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0,
-  webSearchPerCallUSD: 0,
-}
-
-/**
- * Source: models.dev opencode-go (2026-10-13): $2/$10/$0.10.
- * No docs/go entry at refresh time; keep the Go list shape.
+ * Source: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15):
+ * $4.00 / $20.00 / cache read $0.20. The earlier models.dev value ($2/$10/$0.10)
+ * is half of what the live list gives now.
  */
 export const PRICING_GEMINI_4_ARGON: MTokRate = {
-  inputUSD: 2.0,
-  outputUSD: 10.0,
+  inputUSD: 4.0,
+  outputUSD: 20.0,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.1,
+  cacheReadUSD: 0.2,
   webSearchPerCallUSD: 0,
 }
 
@@ -227,28 +248,6 @@ export const PRICING_MINIMAX_M3_1_FLASH: MTokRate = {
   outputUSD: 0.6,
   cacheWriteUSD: 0,
   cacheReadUSD: 0.015,
-  webSearchPerCallUSD: 0,
-}
-
-/**
- * Source: models.dev opencode-go (2026-09-20): $1/$2.70/$0.10.
- */
-export const PRICING_STEP_5_PREVIEW: MTokRate = {
-  inputUSD: 1.0,
-  outputUSD: 2.7,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0.1,
-  webSearchPerCallUSD: 0,
-}
-
-/**
- * Source: models.dev opencode-go (2026-11-16). Free model has no Go list rate.
- */
-export const PRICING_HY4_FLASH_FREE: MTokRate = {
-  inputUSD: 0,
-  outputUSD: 0,
-  cacheWriteUSD: 0,
-  cacheReadUSD: 0,
   webSearchPerCallUSD: 0,
 }
 

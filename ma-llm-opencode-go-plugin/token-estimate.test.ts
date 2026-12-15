@@ -24,7 +24,7 @@ describe("opencode-go token estimators", () => {
     expect(specs.get("claude-haiku-5-5")?.estimateTokens).toBe(estimatorForFamily("claude-5x"))
     expect(specs.get("qwen3.8-max")?.estimateTokens).toBe(estimatorForFamily("qwen"))
     expect(specs.get("glm-5.3")?.estimateTokens).toBe(estimatorForFamily("glm"))
-    expect(specs.get("step-5-preview")?.estimateTokens).toBe(estimatorForFamily("generic"))
+    expect(specs.get("step-5")?.estimateTokens).toBe(estimatorForFamily("generic"))
   })
 
   it("gives an ad-hoc model the family of its id", () => {

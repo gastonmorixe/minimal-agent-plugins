@@ -8,9 +8,10 @@
  * respective wire translators.
  *
  * Each model has its own `Capabilities` record and `MTokRate` — no buckets.
- * IDs: live `https://opencode.ai/zen/go/v1/models`. Caps: models.dev
- * `opencode-go`. Pricing: docs/go first, models.dev for omitted slugs
- * (2026-11-18).
+ * IDs: live `https://opencode.ai/inference/go/openai/v1/models` (2026-12-15,
+ * 31 chat ids; the 3 decision and 3 embedding ids have no surface here).
+ * Caps and pricing: the same live list, which carries both. DeepSeek V4.1
+ * Flash is the 1214 build.
  *
  * @module llm/providers/opencode/models
  */
@@ -20,75 +21,73 @@ import type { Capabilities } from "@minimal-agent/core/plugin-api/llm/capabiliti
 import { estimatorForModelId } from "../ma-token-estimate-kit/src/index.ts"
 
 import {
-  CAPS_BEAM_FREE,
+  CAPS_BEAM_CONTRIBUTOR,
   CAPS_CLAUDE_HAIKU_5_5,
   CAPS_DEEPSEEK_V4_1_FLASH,
   CAPS_DEEPSEEK_V4_PRO,
   CAPS_GEMINI_4_ARGON,
-  CAPS_GLM_5_2,
   CAPS_GLM_5_3,
   CAPS_GLM_5_3_FLASH,
+  CAPS_GLM_5_4,
   CAPS_GPT_5_6_LUNA,
   CAPS_GPT_6_LUNA,
   CAPS_GROK_4_7,
-  CAPS_HY3,
   CAPS_HY4,
-  CAPS_HY4_FLASH_FREE,
-  CAPS_HY4_PREVIEW,
+  CAPS_HY4_FLASH,
   CAPS_ICEMAN_CONTRIBUTOR_FREE,
-  CAPS_KIMI_K2_7_CODE,
   CAPS_KIMI_K3,
   CAPS_KIMI_K3_1_PRO,
-  CAPS_LONGCAT_2_0,
-  CAPS_LONGCAT_2_5_FREE,
+  CAPS_LONGCAT_2_5,
   CAPS_MIMO_V2_6_FLASH,
   CAPS_MIMO_V2_6_PRO,
   CAPS_MINIMAX_M3,
   CAPS_MINIMAX_M3_1_FLASH,
+  CAPS_MINIMAX_M4,
+  CAPS_MUSE_EMBER_1_1_FREE,
   CAPS_MUSE_SPARK_1_2_CONTRIBUTOR,
   CAPS_MUSE_SPARK_1_3_CONTRIBUTOR,
   CAPS_QWEN3_7_PLUS,
   CAPS_QWEN3_8_FLASH,
   CAPS_QWEN3_8_MAX,
   CAPS_QWEN4_MAX,
-  CAPS_STEP_5_PREVIEW,
+  CAPS_STEP_5,
+  CAPS_SUBQ_SAVANT_1_4_FREE,
 } from "./capabilities.ts"
 import { withOpencodeInputMimeTypes } from "./input-formats.ts"
 import type { SurfaceId } from "./lib/host-types.ts"
 import type { ModelRegistrar, ProviderModelSpec } from "./lib/provider-plugin.ts"
 import {
-  PRICING_BEAM_FREE,
+  PRICING_BEAM_CONTRIBUTOR,
   PRICING_CLAUDE_HAIKU_5_5,
   PRICING_DEEPSEEK_V4_1_FLASH,
   PRICING_DEEPSEEK_V4_PRO,
   PRICING_GEMINI_4_ARGON,
-  PRICING_GLM_5_2,
   PRICING_GLM_5_3,
   PRICING_GLM_5_3_FLASH,
+  PRICING_GLM_5_4,
   PRICING_GPT_5_6_LUNA,
   PRICING_GPT_6_LUNA,
   PRICING_GROK_4_7,
-  PRICING_HY3,
   PRICING_HY4,
-  PRICING_HY4_FLASH_FREE,
-  PRICING_HY4_PREVIEW,
+  PRICING_HY4_FLASH,
   PRICING_ICEMAN_CONTRIBUTOR_FREE,
-  PRICING_KIMI_K2_7_CODE,
   PRICING_KIMI_K3,
   PRICING_KIMI_K3_1_PRO,
-  PRICING_LONGCAT_2_0,
-  PRICING_LONGCAT_2_5_FREE,
+  PRICING_LONGCAT_2_5,
   PRICING_MIMO_V2_6_FLASH,
   PRICING_MIMO_V2_6_PRO,
   PRICING_MINIMAX_M3,
   PRICING_MINIMAX_M3_1_FLASH,
+  PRICING_MINIMAX_M4,
+  PRICING_MUSE_EMBER_1_1_FREE,
   PRICING_MUSE_SPARK_1_2_CONTRIBUTOR,
   PRICING_MUSE_SPARK_1_3_CONTRIBUTOR,
   PRICING_QWEN3_7_PLUS,
   PRICING_QWEN3_8_FLASH,
   PRICING_QWEN3_8_MAX,
   PRICING_QWEN4_MAX,
-  PRICING_STEP_5_PREVIEW,
+  PRICING_STEP_5,
+  PRICING_SUBQ_SAVANT_1_4_FREE,
 } from "./pricing.ts"
 
 /**
@@ -184,18 +183,11 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       pricing: PRICING_GLM_5_3,
       surfaceId: "openai-chat-completions",
     }),
-    makeSpec("glm-5.2", {
-      displayName: "GLM-5.2",
+    makeSpec("glm-5.4", {
+      displayName: "GLM-5.4",
       tags: ["opencode-go", "openai-compatible", "glm"],
-      capabilities: CAPS_GLM_5_2,
-      pricing: PRICING_GLM_5_2,
-      surfaceId: "openai-chat-completions",
-    }),
-    makeSpec("kimi-k2.7-code", {
-      displayName: "Kimi K2.7 Code",
-      tags: ["opencode-go", "openai-compatible", "kimi"],
-      capabilities: CAPS_KIMI_K2_7_CODE,
-      pricing: PRICING_KIMI_K2_7_CODE,
+      capabilities: CAPS_GLM_5_4,
+      pricing: PRICING_GLM_5_4,
       surfaceId: "openai-chat-completions",
     }),
     makeSpec("kimi-k3", {
@@ -205,13 +197,6 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       pricing: PRICING_KIMI_K3,
       surfaceId: "openai-chat-completions",
     }),
-    makeSpec("hy3", {
-      displayName: "Hy3",
-      tags: ["opencode-go", "openai-compatible", "hy"],
-      capabilities: CAPS_HY3,
-      pricing: PRICING_HY3,
-      surfaceId: "openai-chat-completions",
-    }),
     makeSpec("hy4", {
       displayName: "Hy4",
       tags: ["opencode-go", "openai-compatible", "hy"],
@@ -219,32 +204,18 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       pricing: PRICING_HY4,
       surfaceId: "openai-chat-completions",
     }),
-    makeSpec("hy4-preview", {
-      displayName: "Hy4 Preview",
-      tags: ["opencode-go", "openai-compatible", "hy"],
-      capabilities: CAPS_HY4_PREVIEW,
-      pricing: PRICING_HY4_PREVIEW,
+    makeSpec("hy4-flash", {
+      displayName: "Hy4 flash",
+      tags: ["opencode-go", "openai-compatible", "hy", "cheap", "flagship"],
+      capabilities: CAPS_HY4_FLASH,
+      pricing: PRICING_HY4_FLASH,
       surfaceId: "openai-chat-completions",
     }),
-    makeSpec("hy4-flash-free", {
-      displayName: "Hy4 Flash Free",
-      tags: ["opencode-go", "openai-compatible", "hy", "free", "cheap"],
-      capabilities: CAPS_HY4_FLASH_FREE,
-      pricing: PRICING_HY4_FLASH_FREE,
-      surfaceId: "openai-chat-completions",
-    }),
-    makeSpec("longcat-2.0", {
-      displayName: "LongCat-2.0",
+    makeSpec("longcat-2.5", {
+      displayName: "LongCat-2.5",
       tags: ["opencode-go", "openai-compatible", "longcat"],
-      capabilities: CAPS_LONGCAT_2_0,
-      pricing: PRICING_LONGCAT_2_0,
-      surfaceId: "openai-chat-completions",
-    }),
-    makeSpec("longcat-2.5-free", {
-      displayName: "LongCat 2.5 Free",
-      tags: ["opencode-go", "openai-compatible", "longcat", "free", "cheap"],
-      capabilities: CAPS_LONGCAT_2_5_FREE,
-      pricing: PRICING_LONGCAT_2_5_FREE,
+      capabilities: CAPS_LONGCAT_2_5,
+      pricing: PRICING_LONGCAT_2_5,
       surfaceId: "openai-chat-completions",
     }),
     makeSpec("mimo-v2.6-flash", {
@@ -262,11 +233,11 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       surfaceId: "openai-chat-completions",
     }),
 
-    makeSpec("beam-free", {
-      displayName: "Beam Free",
+    makeSpec("beam-contributor", {
+      displayName: "Beam Contributor",
       tags: ["opencode-go", "openai-compatible", "beam", "free", "cheap"],
-      capabilities: CAPS_BEAM_FREE,
-      pricing: PRICING_BEAM_FREE,
+      capabilities: CAPS_BEAM_CONTRIBUTOR,
+      pricing: PRICING_BEAM_CONTRIBUTOR,
       surfaceId: "openai-chat-completions",
     }),
     makeSpec("gemini-4-argon", {
@@ -297,11 +268,18 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       pricing: PRICING_MINIMAX_M3_1_FLASH,
       surfaceId: "openai-chat-completions",
     }),
-    makeSpec("step-5-preview", {
-      displayName: "Step 5 Preview",
-      tags: ["opencode-go", "openai-compatible", "step"],
-      capabilities: CAPS_STEP_5_PREVIEW,
-      pricing: PRICING_STEP_5_PREVIEW,
+    makeSpec("minimax-m4", {
+      displayName: "MiniMax M4",
+      tags: ["opencode-go", "openai-compatible", "minimax"],
+      capabilities: CAPS_MINIMAX_M4,
+      pricing: PRICING_MINIMAX_M4,
+      surfaceId: "openai-chat-completions",
+    }),
+    makeSpec("step-5", {
+      displayName: "Step 5",
+      tags: ["opencode-go", "openai-compatible", "step", "flagship"],
+      capabilities: CAPS_STEP_5,
+      pricing: PRICING_STEP_5,
       surfaceId: "openai-chat-completions",
     }),
 
@@ -339,6 +317,20 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       tags: ["opencode-go", "openai-responses", "muse"],
       capabilities: CAPS_MUSE_SPARK_1_3_CONTRIBUTOR,
       pricing: PRICING_MUSE_SPARK_1_3_CONTRIBUTOR,
+      surfaceId: "openai-responses",
+    }),
+    makeSpec("subq-savant-1.4-free", {
+      displayName: "SubQ Savant 1.4 Free",
+      tags: ["opencode-go", "openai-responses", "subq", "free", "cheap", "flagship"],
+      capabilities: CAPS_SUBQ_SAVANT_1_4_FREE,
+      pricing: PRICING_SUBQ_SAVANT_1_4_FREE,
+      surfaceId: "openai-responses",
+    }),
+    makeSpec("muse-ember-1.1-free", {
+      displayName: "Muse Ember 1.1 Free",
+      tags: ["opencode-go", "openai-responses", "muse", "free", "cheap"],
+      capabilities: CAPS_MUSE_EMBER_1_1_FREE,
+      pricing: PRICING_MUSE_EMBER_1_1_FREE,
       surfaceId: "openai-responses",
     }),
 

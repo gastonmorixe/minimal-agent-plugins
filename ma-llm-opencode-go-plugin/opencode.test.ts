@@ -133,41 +133,41 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
 
   it("registers all known model IDs", () => {
     setup()
-    // Live /v1/models snapshot 2026-11-18 (authoritative ID list, 32 ids).
+    // Live /v1/models snapshot 2026-12-15 (authoritative ID list, 31 chat ids).
     const ids = [
-      "beam-free",
+      "beam-contributor",
       "claude-haiku-5-5",
       "deepseek-v4-pro",
       "deepseek-v4.1-flash",
       "gemini-4-argon",
-      "glm-5.2",
       "glm-5.3",
       "glm-5.3-flash",
+      "glm-5.4",
       "gpt-5.6-luna",
       "gpt-6-luna",
       "grok-4.7",
-      "hy3",
       "hy4",
-      "hy4-flash-free",
-      "hy4-preview",
+      "hy4-flash",
       "iceman-contributor-free",
-      "kimi-k2.7-code",
       "kimi-k3",
       "kimi-k3.1-pro",
-      "longcat-2.0",
-      "longcat-2.5-free",
+      "longcat-2.5",
       "mimo-v2.6-flash",
       "mimo-v2.6-pro",
       "minimax-m3",
       "minimax-m3.1-flash",
+      "minimax-m4",
+      "muse-ember-1.1-free",
       "muse-spark-1.2-contributor",
       "muse-spark-1.3-contributor",
       "qwen3.7-plus",
       "qwen3.8-flash",
       "qwen3.8-max",
       "qwen4-max",
-      "step-5-preview",
+      "step-5",
+      "subq-savant-1.4-free",
     ]
+    expect(ids).toHaveLength(31)
     for (const id of ids) {
       const m = resolveModel(id)
       expect(m.providerId).toBe("opencode-go")
@@ -179,7 +179,7 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     // Caps refreshed from models.dev where they previously drifted.
     expect(resolveModel("glm-5.3-flash").capabilities.contextWindow).toBe(1_000_000)
     expect(resolveModel("glm-5.3-flash").capabilities.maxOutputTokens).toBe(131_072)
-    expect(resolveModel("kimi-k2.7-code").capabilities.maxOutputTokens).toBe(262_144)
+    expect(resolveModel("kimi-k3").capabilities.maxOutputTokens).toBe(1_048_576)
     expect(resolveModel("minimax-m3").capabilities.maxOutputTokens).toBe(131_072)
     expect(resolveModel("grok-4.7").capabilities.maxOutputTokens).toBe(500_000)
     // DeepSeek Off-Peak tiers refreshed 2026-09-10 (docs/go + models.dev agree).
@@ -296,8 +296,8 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     ])
     expect([...resolveModel("deepseek-v4-pro").capabilities.effort.levels]).toEqual(["high", "max"])
 
-    // Hy3: models.dev effort none|low|high (none = thinking off).
-    expect([...resolveModel("hy3").capabilities.effort.levels]).toEqual(["none", "low", "high"])
+    // Hy4 flash: live effort none|high (none = thinking off).
+    expect([...resolveModel("hy4-flash").capabilities.effort.levels]).toEqual(["none", "high"])
 
     // models.dev reasoning toggle → effort includes none (Messages thinking-off).
     for (const id of ["minimax-m3", "qwen3.8-max", "qwen3.7-plus"]) {
@@ -325,9 +325,9 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     ])
 
     // 2026-11-01 live catalog additions: surface + pricing smoke.
-    expect(resolveModel("beam-free").surfaceId).toBe("openai-chat-completions")
-    expect(resolveModel("beam-free").pricing?.inputUSD).toBe(0)
-    expect([...resolveModel("beam-free").capabilities.effort.levels]).toEqual([
+    expect(resolveModel("beam-contributor").surfaceId).toBe("openai-chat-completions")
+    expect(resolveModel("beam-contributor").pricing?.inputUSD).toBe(0)
+    expect([...resolveModel("beam-contributor").capabilities.effort.levels]).toEqual([
       "low",
       "medium",
       "high",
@@ -336,8 +336,8 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     ])
     expect(resolveModel("gemini-4-argon").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("gemini-4-argon").capabilities.maxOutputTokens).toBe(65_536)
-    expect(resolveModel("gemini-4-argon").pricing?.inputUSD).toBe(2)
-    expect(resolveModel("gemini-4-argon").pricing?.outputUSD).toBe(10)
+    expect(resolveModel("gemini-4-argon").pricing?.inputUSD).toBe(4)
+    expect(resolveModel("gemini-4-argon").pricing?.outputUSD).toBe(20)
     expect(resolveModel("gemini-4-argon").capabilities.acceptsTemperature).toBe(false)
     expect(resolveModel("iceman-contributor-free").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("iceman-contributor-free").pricing?.inputUSD).toBe(0)
@@ -350,11 +350,11 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
       "max",
     ])
     expect(resolveModel("minimax-m3.1-flash").surfaceId).toBe("openai-chat-completions")
-    expect(resolveModel("minimax-m3.1-flash").capabilities.maxOutputTokens).toBe(512_000)
+    expect(resolveModel("minimax-m3.1-flash").capabilities.maxOutputTokens).toBe(524_288)
     expect(resolveModel("minimax-m3.1-flash").pricing?.inputUSD).toBe(0.15)
-    expect(resolveModel("step-5-preview").surfaceId).toBe("openai-chat-completions")
-    expect(resolveModel("step-5-preview").pricing?.inputUSD).toBe(1)
-    expect(resolveModel("step-5-preview").capabilities.maxOutputTokens).toBe(65_536)
+    expect(resolveModel("step-5").surfaceId).toBe("openai-chat-completions")
+    expect(resolveModel("step-5").pricing?.inputUSD).toBe(1)
+    expect(resolveModel("step-5").capabilities.maxOutputTokens).toBe(65_536)
     expect(resolveModel("grok-4.7").surfaceId).toBe("openai-responses")
     expect(resolveModel("grok-4.7").capabilities.maxOutputTokens).toBe(500_000)
     expect(resolveModel("grok-4.7").pricing?.cacheReadUSD).toBe(0.5)
@@ -397,14 +397,14 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     expect(resolveModel("mimo-v2.6-flash").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("mimo-v2.6-flash").capabilities.contextWindow).toBe(1_048_576)
     expect(resolveModel("mimo-v2.6-pro").pricing?.inputUSD).toBe(0.435)
-    expect(resolveModel("longcat-2.0").surfaceId).toBe("openai-chat-completions")
+    expect(resolveModel("longcat-2.5").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("muse-spark-1.3-contributor").surfaceId).toBe("openai-responses")
     expect(resolveModel("muse-spark-1.3-contributor").pricing?.inputUSD).toBe(0.1)
     expect(resolveModel("glm-5.3-flash").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("glm-5.3-flash").pricing?.inputUSD).toBe(0.15)
     expect(resolveModel("qwen3.8-flash").surfaceId).toBe("anthropic-messages")
-    expect(resolveModel("hy4-preview").surfaceId).toBe("openai-chat-completions")
-    expect(resolveModel("glm-5.2").surfaceId).toBe("openai-chat-completions")
+    expect(resolveModel("hy4-flash").surfaceId).toBe("openai-chat-completions")
+    expect(resolveModel("glm-5.4").surfaceId).toBe("openai-chat-completions")
     expect(resolveModel("mimo-v2.6-pro").surfaceId).toBe("openai-chat-completions")
   })
 
@@ -752,11 +752,11 @@ describe("llm-opencode (triple-surface provider: Chat + Messages + Responses)", 
     expect(toolIdx).toBeGreaterThan(roles.indexOf("assistant"))
   })
 
-  it("maps Chat effort none to reasoning_effort none (Hy3)", () => {
+  it("maps Chat effort none to reasoning_effort none (Hy4 flash)", () => {
     setup()
-    const model = resolveModel("hy3")
+    const model = resolveModel("hy4-flash")
     const req: CanonicalRequest = {
-      modelId: "hy3",
+      modelId: "hy4-flash",
       messages: [userText("hi")],
       effort: "none",
     }

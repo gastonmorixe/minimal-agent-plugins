@@ -56,7 +56,7 @@ describe("llm-opencode-zen", () => {
 
   it("registers every live Zen model with the documented surface", () => {
     const reg = setup()
-    expect(LIVE_MODEL_IDS).toHaveLength(118)
+    expect(LIVE_MODEL_IDS).toHaveLength(119)
     for (const id of LIVE_MODEL_IDS) {
       const model = reg.resolveModel(id)
       expect(model.providerId).toBe("opencode-zen")
@@ -113,6 +113,52 @@ describe("llm-opencode-zen", () => {
       expect(m.tags).toContain("free")
       expect(m.pricing?.inputUSD).toBe(0)
     }
+  })
+
+  it("registers the DeepSeek V4.1 Flash 1214 fast tiers with live caps and pricing", () => {
+    const reg = setup()
+    for (const id of ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast"]) {
+      const m = reg.resolveModel(id)
+      expect(m.surfaceId).toBe("openai-chat-completions")
+      expect(m.capabilities.contextWindow).toBe(1_000_000)
+      expect(m.capabilities.maxOutputTokens).toBe(384_000)
+      expect(m.capabilities.modalities.image).toBe(true)
+      expect([...m.capabilities.effort.levels]).toEqual(["low", "high", "max"])
+      expect(m.tags).not.toContain("unknown-paid")
+    }
+    const plain = reg.resolveModel("deepseek-v4.1-flash")
+    expect(plain.pricing?.inputUSD).toBe(0.12)
+    expect(plain.pricing?.outputUSD).toBe(0.48)
+    expect(plain.pricing?.cacheReadUSD).toBe(0.0024)
+    const fast = reg.resolveModel("deepseek-v4.1-flash-fast")
+    expect(fast.pricing?.inputUSD).toBe(0.6)
+    expect(fast.pricing?.outputUSD).toBe(2.4)
+    expect(fast.pricing?.cacheReadUSD).toBe(0.012)
+    const ultra = reg.resolveModel("deepseek-v4.1-flash-ultra-fast")
+    expect(ultra.pricing?.inputUSD).toBe(1.2)
+    expect(ultra.pricing?.outputUSD).toBe(4.8)
+    expect(ultra.pricing?.cacheReadUSD).toBe(0.024)
+    expect(ultra.capabilities.maxOutputTokens).toBe(384_000)
+    expect(ultra.tags).not.toContain("unknown-paid")
+  })
+
+  it("tags a paid id with no price entry as unknown-paid (fail closed)", () => {
+    const reg = setup()
+    const tagged = LIVE_MODEL_IDS.filter((id) => {
+      const m = reg.resolveModel(id)
+      if (!m.tags?.includes("unknown-paid")) return false
+      expect(m.pricing?.inputUSD).toBe(0)
+      expect(m.tags).not.toContain("free")
+      return true
+    })
+    // An unpriced id must never look free. The live list has ids the docs do
+    // not price (media, embeddings, decision models), so the set is not empty.
+    expect(tagged.length).toBeGreaterThan(0)
+    // The DeepSeek fast tiers are priced, so they are not in that set.
+    expect(reg.resolveModel("deepseek-v4.1-flash-fast").tags?.includes("unknown-paid")).toBe(false)
+    expect(reg.resolveModel("deepseek-v4.1-flash-ultra-fast").tags?.includes("unknown-paid")).toBe(
+      false,
+    )
   })
 
   it("declares only implemented surfaces and the inference URLs", () => {

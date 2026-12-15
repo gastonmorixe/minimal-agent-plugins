@@ -237,62 +237,15 @@ export const CAPS_GLM_5_3: Capabilities = {
 }
 
 /**
- * GLM-5.2 — 1M ctx, 131K output, text-only.
- * Caps: models.dev opencode-go (2026-08-20). Surface: docs endpoints table.
- */
-export const CAPS_GLM_5_2: Capabilities = {
-  ...chatBase(1_000_000, 131_072, M_TEXT),
-  ...thinkExtended(["high", "max"], "high"),
-}
-
-/**
- * Kimi K2.7 Code — 262K ctx, 262K output, text+image+video.
- * Caps: models.dev opencode-go (2026-07-30). Surface: docs endpoints table.
- * Thinking always on (mandatory preserve_thinking).
- */
-export const CAPS_KIMI_K2_7_CODE: Capabilities = {
-  ...chatBase(262_144, 262_144, M_TIV),
-  ...thinkExtended(["medium"], "medium"),
-}
-
-/**
  * Kimi K3 — 1_048_576 ctx, 131K output, text+image+video.
  * Caps: models.dev opencode-go (2026-07-30). Surface: docs endpoints table.
  * Thinking always on; Moonshot exposes reasoning_effort "max" only.
  */
 export const CAPS_KIMI_K3: Capabilities = {
-  ...chatBase(1_048_576, 131_072, M_TIV),
+  ...chatBase(1_048_576, 1_048_576, M_TIV),
   ...thinkExtended(["max"], "max"),
-}
-
-/**
- * Hy3 — 256K ctx, 64K output, text-only.
- * Caps: models.dev opencode-go (2026-07-30). Surface: docs endpoints table.
- * Efforts: none | low | high ("none" = thinking off / reasoning_effort none).
- */
-export const CAPS_HY3: Capabilities = {
-  ...chatBase(256_000, 64_000, M_TEXT),
-  ...thinkExtended(["none", "low", "high"], "high"),
-}
-
-/**
- * Hy4 Preview — 1_024_000 ctx, 64K output, text-only.
- * Caps: models.dev opencode-go (2026-08-28). Surface: docs endpoints table.
- * Efforts: none | high (models.dev reasoning_options).
- */
-export const CAPS_HY4_PREVIEW: Capabilities = {
-  ...chatBase(1_024_000, 64_000, M_TEXT),
-  ...thinkExtended(["none", "high"], "high"),
-}
-
-/**
- * LongCat-2.0 — 1M ctx, 131K output, text-only.
- * Caps: models.dev opencode-go (2026-06-30). Surface: docs endpoints table.
- * Reasoning toggle only (models.dev) — map to none | medium on Chat.
- */
-export const CAPS_LONGCAT_2_0: Capabilities = {
-  ...chatBase(1_000_000, 131_072, M_TEXT),
-  ...thinkExtended(["none", "medium"], "medium"),
+  acceptsTemperature: false,
+  acceptsTopP: false,
 }
 
 /**
@@ -306,26 +259,68 @@ export const CAPS_HY4: Capabilities = {
 }
 
 /**
- * Hy4 Flash Free — 1_048_576 ctx, 65_536 output, text+image.
- * Caps: models.dev opencode-go (2026-11-16). Surface: Chat (provider api
- * `.../openai/v1`). Efforts: none | high (models.dev reasoning_options).
- * Same shape as Hy4; free tier.
+ * Hy4 Flash — 1_048_576 ctx, 65_536 output, text+image.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: none | high. Replaces hy4-flash-free in the live list.
  */
-export const CAPS_HY4_FLASH_FREE: Capabilities = {
+export const CAPS_HY4_FLASH: Capabilities = {
   ...chatBase(1_048_576, 65_536, M_TI),
   ...thinkExtended(["none", "high"], "high"),
 }
 
 /**
- * LongCat 2.5 Free: 1M ctx, 262_144 output, text+image.
- * Caps: models.dev opencode-go (2026-11-02). Surface: Chat (provider api
- * `.../openai/v1`). Reasoning toggle only, mapped to none | medium like
- * LongCat-2.0. models.dev sets temperature false.
+ * LongCat-2.5 — 1M ctx, 262_144 output, text+image.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Reasoning toggle only, mapped to none | medium like the
+ * retired LongCat-2.0. Live sets temperature false.
  */
-export const CAPS_LONGCAT_2_5_FREE: Capabilities = {
+export const CAPS_LONGCAT_2_5: Capabilities = {
   ...chatBase(1_000_000, 262_144, M_TI),
   ...thinkExtended(["none", "medium"], "medium"),
   acceptsTemperature: false,
+}
+
+/**
+ * Step 5 — 1M ctx, 65_536 output, text+image+video.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | medium | high | xhigh | max.
+ */
+export const CAPS_STEP_5: Capabilities = {
+  ...chatBase(1_000_000, 65_536, M_TIV),
+  ...thinkExtended(["low", "medium", "high", "xhigh", "max"], "medium"),
+}
+
+/**
+ * GLM-5.4 — 1M ctx, 131_072 output, text+image+pdf.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | high | max.
+ */
+export const CAPS_GLM_5_4: Capabilities = {
+  ...chatBase(1_000_000, 131_072, M_TIP),
+  ...thinkExtended(["low", "high", "max"], "high"),
+}
+
+/**
+ * MiniMax M4 — 1M ctx, 262_144 output, text+image+video.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | medium | high | xhigh | max, default max.
+ * Live sets temperature and top_p false.
+ */
+export const CAPS_MINIMAX_M4: Capabilities = {
+  ...chatBase(1_000_000, 262_144, M_TIV),
+  ...thinkExtended(["low", "medium", "high", "xhigh", "max"], "max"),
+  acceptsTemperature: false,
+  acceptsTopP: false,
+}
+
+/**
+ * Beam Contributor — 1_048_576 ctx, 131_072 output, text-only.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | medium | high | xhigh | max. Free tier.
+ */
+export const CAPS_BEAM_CONTRIBUTOR: Capabilities = {
+  ...chatBase(1_048_576, 131_072, M_TEXT),
+  ...thinkExtended(["low", "medium", "high", "xhigh", "max"], "medium"),
 }
 
 /**
@@ -446,6 +441,61 @@ export const CAPS_MUSE_SPARK_1_3_CONTRIBUTOR: Capabilities = {
 }
 
 /**
+ * SubQ Savant 1.4 Free — 4_194_304 ctx, 4_194_304 output, text+image+pdf.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Responses. Efforts: low | high | max, default high. No temperature.
+ */
+export const CAPS_SUBQ_SAVANT_1_4_FREE: Capabilities = {
+  ...defaultCapabilities(),
+  contextWindow: 4_194_304,
+  maxOutputTokens: 4_194_304,
+  maxOutputTokensBatch: null,
+  ...thinkResponses(["low", "high", "max"], "high"),
+  acceptsTemperature: false,
+  acceptsTopP: true,
+  acceptsTopK: false,
+  acceptsSeed: false,
+  acceptsStopSequences: false,
+  speedFast: false,
+  caching: { ...CACHING_AUTO },
+  tools: { ...TOOLS_STRICT },
+  midConversationSystem: true,
+  structuredOutputs: true,
+  assistantPrefill: false,
+  modalities: { ...M_TIP },
+  serverSideHistory: false,
+  serverTools: [],
+}
+
+/**
+ * Muse Ember 1.1 Free — 1_048_576 ctx, 270_000 output, text+image+pdf
+ * (live also lists video/mp4; the Responses encoder drops video).
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Responses. Efforts: minimal | low | medium | high | xhigh | max.
+ */
+export const CAPS_MUSE_EMBER_1_1_FREE: Capabilities = {
+  ...defaultCapabilities(),
+  contextWindow: 1_048_576,
+  maxOutputTokens: 270_000,
+  maxOutputTokensBatch: null,
+  ...thinkResponses(["minimal", "low", "medium", "high", "xhigh", "max"], "medium"),
+  acceptsTemperature: true,
+  acceptsTopP: true,
+  acceptsTopK: false,
+  acceptsSeed: false,
+  acceptsStopSequences: false,
+  speedFast: false,
+  caching: { ...CACHING_AUTO },
+  tools: { ...TOOLS_STRICT },
+  midConversationSystem: true,
+  structuredOutputs: true,
+  assistantPrefill: false,
+  modalities: { ...M_TIP },
+  serverSideHistory: false,
+  serverTools: [],
+}
+
+/**
  * GPT-5.6 Luna — 1.05M ctx, 128K output, text+image+pdf.
  * Caps: models.dev opencode-go (2026-08-05). Surface: docs endpoints
  * (`/v1/responses`, `@ai-sdk/openai`). Reasoning model: no temperature/top_p.
@@ -532,16 +582,6 @@ export const CAPS_GROK_4_7: Capabilities = {
 }
 
 /**
- * Beam Free — 1_048_576 ctx, 131_072 output, text-only.
- * Caps: models.dev opencode-go (2026-10-16). Surface: Chat (provider api
- * `.../openai/v1`). Efforts: low | medium | high | xhigh | max (models.dev).
- */
-export const CAPS_BEAM_FREE: Capabilities = {
-  ...chatBase(1_048_576, 131_072, M_TEXT),
-  ...thinkExtended(["low", "medium", "high", "xhigh", "max"], "medium"),
-}
-
-/**
  * Gemini 4 Argon — 1_048_576 ctx, 65_536 output, omnimodal input.
  * Caps: models.dev opencode-go (2026-10-13). Surface: Chat (same routing as
  * the Zen sibling, whose gemini family also rides the Chat translator).
@@ -565,34 +605,25 @@ export const CAPS_ICEMAN_CONTRIBUTOR_FREE: Capabilities = {
 }
 
 /**
- * Kimi K3.1 Pro — 1_048_576 ctx, 131_072 output, text+image+video.
- * Caps: models.dev opencode-go (2026-10-23). Surface: Chat (provider api
- * `.../openai/v1`). Efforts: low | high | max (models.dev reasoning_options).
+ * Kimi K3.1 Pro — 1_048_576 ctx, 1_048_576 output, text+image+video.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | high | max. No temperature, no top_p.
  */
 export const CAPS_KIMI_K3_1_PRO: Capabilities = {
-  ...chatBase(1_048_576, 131_072, M_TIV),
+  ...chatBase(1_048_576, 1_048_576, M_TIV),
   ...thinkExtended(["low", "high", "max"], "high"),
   acceptsTemperature: false,
+  acceptsTopP: false,
 }
 
 /**
- * MiniMax M3.1 Flash — 1M ctx, 512K output, text+image+video.
- * Caps: models.dev opencode-go (2026-10-19). Surface: Chat (provider api
- * `.../openai/v1`). Efforts: low | medium | high | xhigh | max (models.dev).
+ * MiniMax M3.1 Flash — 1M ctx, 524_288 output, text+image+video.
+ * Caps: live https://opencode.ai/inference/go/openai/v1/models (2026-12-15).
+ * Surface: Chat. Efforts: low | medium | high | xhigh | max.
  */
 export const CAPS_MINIMAX_M3_1_FLASH: Capabilities = {
-  ...chatBase(1_000_000, 512_000, M_TIV),
+  ...chatBase(1_000_000, 524_288, M_TIV),
   ...thinkExtended(["low", "medium", "high", "xhigh", "max"], "medium"),
-}
-
-/**
- * Step 5 Preview — 1M ctx, 65_536 output, text+image+video.
- * Caps: models.dev opencode-go (2026-09-20). Surface: Chat (provider api
- * `.../openai/v1`). Efforts: low | medium | high (models.dev).
- */
-export const CAPS_STEP_5_PREVIEW: Capabilities = {
-  ...chatBase(1_000_000, 65_536, M_TIV),
-  ...thinkExtended(["low", "medium", "high"], "medium"),
 }
 
 /**

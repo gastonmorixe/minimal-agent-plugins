@@ -1,4 +1,9 @@
-/** OpenCode Zen's complete live model registry. Live check 2026-12-12: 118 ids. */
+/**
+ * OpenCode Zen's live model registry. Live check 2026-12-15: 129 ids on
+ * `/inference/openai/v1/models`; this list has 119 (the 6 speech and 4
+ * transcription ids have no chat surface and are left out; the live
+ * decision, image, video, realtime and embedding ids stay, as before).
+ */
 
 import type { Capabilities } from "@minimal-agent/core/plugin-api/llm/capabilities"
 
@@ -7,6 +12,7 @@ import { estimatorForModelId } from "../ma-token-estimate-kit/src/index.ts"
 import {
   CAPS_CHAT,
   CAPS_CLAUDE,
+  CAPS_DEEPSEEK_FLASH,
   CAPS_FREE,
   CAPS_GEMINI,
   CAPS_GPT,
@@ -28,11 +34,23 @@ import { PRICING_OPENCODE_ZEN_GENERIC, PRICING_OX_ALPHA_FREE, ZEN_PRICING } from
  */
 const ZEN_FALLBACK_FAMILY = "generic" as const
 
+/** Tag on a Zen model whose price is unknown and that is not marked free. */
+export const ZEN_UNKNOWN_PAID_TAG = "unknown-paid"
+
 interface ZenModelSpec extends ProviderModelSpec {
   surfaceId: SurfaceId
 }
 
-type Family = "claude" | "gemini" | "gpt" | "grok" | "muse" | "chat" | "messages" | "free"
+type Family =
+  | "claude"
+  | "gemini"
+  | "gpt"
+  | "grok"
+  | "muse"
+  | "deepseek"
+  | "chat"
+  | "messages"
+  | "free"
 const familyFor = (id: string): Family => {
   if (id.startsWith("claude-")) return "claude"
   if (id.startsWith("gemini-")) return "gemini"
@@ -40,6 +58,7 @@ const familyFor = (id: string): Family => {
   if (id.startsWith("grok-")) return "grok"
   if (id.startsWith("muse-")) return "muse"
   if (id.endsWith("-free") || id === "big-pickle") return "free"
+  if (id.startsWith("deepseek-v4.1-flash")) return "deepseek"
   if (id.startsWith("qwen")) return "messages"
   return "chat"
 }
@@ -55,6 +74,7 @@ const capsFor = (family: Family): Capabilities =>
     gpt: CAPS_GPT,
     grok: CAPS_GROK,
     muse: CAPS_MUSE,
+    deepseek: CAPS_DEEPSEEK_FLASH,
     chat: CAPS_CHAT,
     messages: CAPS_MESSAGES,
     free: CAPS_FREE,
@@ -148,6 +168,7 @@ const LIVE_MODEL_IDS = [
   "grok-imagine-video-1.5-lite",
   "grok-voice-transcribe-2.0",
   "grok-voice-tts-1.0",
+  "deepseek-v4.1-flash-fast",
   "deepseek-v4.1-flash-ultra-fast",
   "amazon-ergo-1.0",
   "muse-ember-1.1-free",
@@ -187,17 +208,30 @@ function makeSpec(id: string): ZenModelSpec {
   const displayName = id
     .replace(/(^|-)([a-z])/g, (_, sep, c) => `${sep}${c.toUpperCase()}`)
     .replace(/-/g, " ")
+  const known = ZEN_PRICING[id]
+  // Free is an id marker, not a family: familyFor tests the vendor prefix
+  // first, so `muse-ember-1.1-free` has family "muse" but is still free.
+  const isFree = family === "free" || id.endsWith("-free") || id === "big-pickle"
+  // Fail closed: an id with no ZEN_PRICING entry and no free marker has an
+  // unknown price. Tag it paid so the anonymous gate refuses it rather than
+  // showing it as a free model (see ZEN_UNKNOWN_PAID_TAG).
+  const unknownPaid = !known && !isFree
   return {
     id,
     providerId: "opencode-zen",
     surfaceId,
     displayName,
-    tags: ["opencode-zen", surfaceId, family, ...(family === "free" ? ["free", "cheap"] : [])],
+    tags: [
+      "opencode-zen",
+      surfaceId,
+      family,
+      ...(isFree ? ["free", "cheap"] : []),
+      ...(unknownPaid ? [ZEN_UNKNOWN_PAID_TAG] : []),
+    ],
     // Per-model input formats: the live list, else the static flags.
     capabilities: withOpencodeInputMimeTypes(capsFor(family), id, surfaceId),
     estimateTokens: estimatorForModelId(id, ZEN_FALLBACK_FAMILY),
-    pricing:
-      ZEN_PRICING[id] ?? (family === "free" ? PRICING_OX_ALPHA_FREE : PRICING_OPENCODE_ZEN_GENERIC),
+    pricing: known ?? (isFree ? PRICING_OX_ALPHA_FREE : PRICING_OPENCODE_ZEN_GENERIC),
     vendorIds: { firstParty: id },
   }
 }
@@ -227,6 +261,4 @@ export function registerOpencodeZenModelInto(registrar: ModelRegistrar, modelId:
   })
   return modelId
 }
-/** Tag on ad-hoc Zen models whose price is unknown and not marked free. */
-export const ZEN_UNKNOWN_PAID_TAG = "unknown-paid"
 export { LIVE_MODEL_IDS }

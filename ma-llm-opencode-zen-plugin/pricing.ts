@@ -80,6 +80,11 @@ export const ZEN_PRICING: Record<string, MTokRate> = {
   // 2026-11-27, no end date given). The live catalog
   // https://opencode.ai/zen/v1/models gives the same 0.12/0.48/0.0024.
   "deepseek-v4.1-flash": rate(0.12, 0.48, 0.0024),
+  // 1214 fast tiers (https://opencode.ai/docs/console/models/, 2026-12-15).
+  // Both are temporary ("available for a limited time") and $0.60/$2.40 and
+  // $1.20/$4.80 per 1M input/output, cache read $0.012 and $0.024.
+  "deepseek-v4.1-flash-fast": rate(0.6, 2.4, 0.012),
+  "deepseek-v4.1-flash-ultra-fast": rate(1.2, 4.8, 0.024),
   "deepseek-v4.1-flash-free": rate(0, 0),
   "deepseek-v4-pro": rate(0.66, 1.98, 0.022),
   "deepseek-v4-flash": rate(0.22, 0.66, 0.007),

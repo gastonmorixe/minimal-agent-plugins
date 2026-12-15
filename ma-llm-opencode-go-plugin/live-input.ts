@@ -1,8 +1,8 @@
 /**
  * Snapshot of `modalities.input` per model from the live catalog
- * (https://opencode.ai/zen/go/v1/models, 2026-11-18, 32 models). Each list names the input
- * types that the gateway takes for the model. Update it from the live
- * catalog when the gateway adds a model.
+ * (https://opencode.ai/inference/go/openai/v1/models, 2026-12-15, 31 chat
+ * models). Each list names the input types that the gateway takes for the
+ * model. Update it from the live catalog when the gateway adds a model.
  *
  * @module llm/providers/opencode-go/live-input
  */
@@ -77,7 +77,7 @@ const L7: readonly string[] = [
   "video/wmv",
   "video/3gpp",
 ]
-const L8: readonly string[] = ["text", "image"]
+const L8: readonly string[] = ["text", "image/png", "image/jpeg", "image/webp", "image/gif"]
 const L9: readonly string[] = [
   "text",
   "image/jpeg",
@@ -142,39 +142,48 @@ const L13: readonly string[] = [
   "video/quicktime",
   "video/x-matroska",
 ]
+const L14: readonly string[] = ["text", "image/png", "image/jpeg", "image/webp", "application/pdf"]
+const L15: readonly string[] = [
+  "text",
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "video/mp4",
+  "application/pdf",
+]
 
 /** Live `modalities.input` per model id. */
 export const LIVE_INPUT_MODALITIES: Readonly<Record<string, readonly string[]>> = {
-  "beam-free": L0,
+  "beam-contributor": L0,
   "deepseek-v4-pro": L0,
-  "glm-5.2": L0,
   "glm-5.3": L0,
-  hy3: L0,
-  "hy4-preview": L0,
   "iceman-contributor-free": L0,
-  "longcat-2.0": L0,
   "claude-haiku-5-5": L1,
   "gpt-5.6-luna": L1,
   "gpt-6-luna": L1,
   "deepseek-v4.1-flash": L2,
   "gemini-4-argon": L3,
   "glm-5.3-flash": L4,
+  "glm-5.4": L5,
   "grok-4.7": L5,
   hy4: L6,
-  "hy4-flash-free": L6,
-  "kimi-k2.7-code": L7,
+  "hy4-flash": L6,
   "kimi-k3": L7,
   "kimi-k3.1-pro": L7,
-  "longcat-2.5-free": L8,
+  "longcat-2.5": L8,
   "mimo-v2.6-flash": L9,
   "mimo-v2.6-pro": L9,
   "minimax-m3": L10,
   "minimax-m3.1-flash": L10,
+  "minimax-m4": L10,
+  "muse-ember-1.1-free": L15,
   "muse-spark-1.2-contributor": L11,
   "muse-spark-1.3-contributor": L11,
   "qwen3.7-plus": L12,
   "qwen3.8-flash": L12,
   "qwen3.8-max": L12,
   "qwen4-max": L12,
-  "step-5-preview": L13,
+  "step-5": L13,
+  "subq-savant-1.4-free": L14,
 }
