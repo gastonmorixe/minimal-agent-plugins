@@ -1,15 +1,23 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import {
+  drainUnreadBatch,
+  drainUnreadMessages,
   type MailMessage,
+  mailKey,
+  markShown,
   parseMailbox,
   parseSince,
+  peekUnreadMessages,
   postMessage,
   readMailbox,
+  resetMailboxCursor,
+  SHOWN_MAX,
+  unreadMailKeys,
   visibleTo,
 } from "./mailbox.ts"
 
@@ -77,6 +85,9 @@ describe("since parse and compare (S3 M6)", () => {
   it("rejects a time with no zone (Date.parse reads it as local time)", () => {
     expect(parseSince("2026-12-15T11:58")).toBeUndefined()
   })
+  it("R6: accepts a lowercase z", () => {
+    expect(parseSince("2026-12-15T11:58:45z")).toBe(Date.parse("2026-12-15T11:58:45Z"))
+  })
   it("E14: keeps a message with a ts that does not parse", () => {
     const bad = [msg({ to: "*", body: "corrupt", ts: "not a time" })]
     expect(visibleTo(bad, "A2", Date.parse("2026-12-15T11:58:45Z")).map((m) => m.body)).toEqual([
@@ -103,5 +114,107 @@ describe("post + read round-trip", () => {
       "claiming parser.ts",
       "done with tests",
     ])
+  })
+})
+
+describe("delivery state (25-delivery-state.md, W3 memory only)", () => {
+  let dir: string
+  let path: string
+  beforeEach(() => {
+    resetMailboxCursor()
+    dir = mkdtempSync(join(tmpdir(), "subagents-dstate-"))
+    path = join(dir, "lead.mailbox.jsonl")
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  function post(id: string, over: Partial<MailMessage> = {}): MailMessage {
+    const m = msg({ id, from: "lead", to: "A1", body: `body ${id}`, ...over })
+    postMessage(path, m)
+    return m
+  }
+  const ids = (ms: readonly MailMessage[]) => ms.map((m) => m.id)
+
+  it("mailKey: the id, or ts\\0from\\0to for an old line", () => {
+    expect(mailKey(msg({ id: "m-1" }))).toBe("m-1")
+    expect(mailKey(msg())).toBe("2026-05-30T12:00:00.000Z\0A2\0*")
+  })
+
+  it("T5: peek two times gives the same result and changes no state", () => {
+    post("m-1")
+    post("m-2")
+    expect(ids(peekUnreadMessages(path, "A1").messages)).toEqual(["m-1", "m-2"])
+    expect(ids(peekUnreadMessages(path, "A1").messages)).toEqual(["m-1", "m-2"])
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-1", "m-2"])
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+  })
+
+  it("T3: five unread, mark 2 and 4, the next drain gives 1, 3 and 5", () => {
+    const all = ["m-1", "m-2", "m-3", "m-4", "m-5"].map((i) => post(i))
+    markShown(path, "A1", [all[1], all[3]] as MailMessage[])
+    expect(ids(peekUnreadMessages(path, "A1").messages)).toEqual(["m-1", "m-3", "m-5"])
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-1", "m-3", "m-5"])
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+  })
+
+  it("T1.1: the drain skips a message that read marked", () => {
+    const x = post("m-x")
+    markShown(path, "A1", [x])
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+    post("m-y")
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-y"])
+  })
+
+  it("T1.2: a read of 30 of 35 leaves 5 for the drain", () => {
+    const all = Array.from({ length: 35 }, (_, i) => post(`m-${i}`))
+    markShown(path, "A1", all.slice(-30))
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(ids(all.slice(0, 5)))
+    expect(drainUnreadMessages(path, "A1")).toEqual([])
+  })
+
+  it("T4: the keep filter stops at the first note, and a later mark clears it", () => {
+    const urgent = (m: MailMessage) => m.kind === "blocker"
+    const n1 = post("m-n1", { from: "A1", to: "lead", kind: "note" })
+    post("m-b1", { from: "A1", to: "lead", kind: "blocker" })
+    expect(ids(drainUnreadMessages(path, "lead", urgent))).toEqual(["m-b1"])
+    expect(drainUnreadMessages(path, "lead", urgent)).toEqual([])
+    expect(ids(peekUnreadMessages(path, "lead").messages)).toEqual(["m-n1"])
+    markShown(path, "lead", [n1])
+    expect(peekUnreadMessages(path, "lead").messages).toEqual([])
+    expect(unreadMailKeys(path, "lead").size).toBe(0)
+  })
+
+  it("E10 + E2: a line with no id has a key, and a partial last line stays unread", () => {
+    postMessage(path, msg({ from: "lead", to: "A1", body: "old" }))
+    appendFileSync(path, '{"id":"m-p","from":"lead"')
+    expect(drainUnreadMessages(path, "A1").map((m) => m.body)).toEqual(["old"])
+    appendFileSync(path, ',"to":"A1","ts":"t","kind":"note","body":"late"}\n')
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-p"])
+  })
+
+  it("multi-byte text in a body keeps the line positions", () => {
+    const a = post("m-a", { body: "café ✓ 日本" })
+    post("m-b", { body: "naïve ✉" })
+    markShown(path, "A1", [a])
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-b"])
+  })
+
+  it("T9: overflow moves the offset, clears the keys and counts passedOver", () => {
+    const urgent = (m: MailMessage) => m.kind === "blocker"
+    post("m-note", { from: "A1", to: "lead", kind: "note" })
+    for (let i = 0; i < SHOWN_MAX + 1; i++)
+      post(`m-b${i}`, { from: "A1", to: "lead", kind: "blocker" })
+    const batch = drainUnreadBatch(path, "lead", urgent)
+    expect(batch.messages).toHaveLength(SHOWN_MAX + 1)
+    expect(batch.passedOver).toBe(1)
+    expect(peekUnreadMessages(path, "lead").messages).toEqual([])
+  })
+
+  it("a reset is a new process: the batch comes again (no state file in W3)", () => {
+    const x = post("m-x")
+    markShown(path, "A1", [x])
+    resetMailboxCursor()
+    expect(ids(drainUnreadMessages(path, "A1"))).toEqual(["m-x"])
   })
 })

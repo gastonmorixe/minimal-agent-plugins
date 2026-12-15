@@ -24,9 +24,17 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
+import {
+  drainUnreadMessages,
+  type MailMessage,
+  mailboxPathFor,
+  postMessage,
+  resetMailboxCursor,
+} from "../lib/mailbox.ts"
 import { ENV_EXPECT_ARTIFACTS, ENV_RESULT_PATH, parseResultDigest } from "../lib/spawn.ts"
+import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
 
-import reportResult, { available } from "./report_result.ts"
+import reportResult, { available, resetReportGate } from "./report_result.ts"
 
 let dir: string
 
@@ -293,5 +301,99 @@ describe("ReportResult deliverables + expectArtifacts contract", () => {
     if (res.kind === "tool_result") expect(res.content).toContain(`already written: ${first}`)
     expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([])
     expect(existsSync(resultPath)).toBe(false)
+  })
+})
+
+describe("ReportResult mail gate (S3 M2 option C)", () => {
+  const LEAD = "lead-sid"
+  let resultPath: string
+  let mailPath: string
+  let env: Record<string, string>
+  beforeEach(() => {
+    resetMailboxCursor()
+    resetReportGate()
+    resultPath = join(dir, "w.result.json")
+    mailPath = mailboxPathFor(dir, LEAD)
+    env = { [ENV_RESULT_PATH]: resultPath, [ENV_LEAD]: LEAD, [ENV_ID]: "A1" }
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    resetReportGate()
+  })
+  let n = 0
+  function put(over: Partial<MailMessage>): MailMessage {
+    n++
+    const m: MailMessage = {
+      id: `m-${n}`,
+      ts: "2026-12-15T11:00:00.000Z",
+      from: "A2",
+      to: "A1",
+      kind: "note",
+      body: `body ${n}`,
+      ...over,
+    }
+    postMessage(mailPath, m)
+    return m
+  }
+  function sentinel(): ReturnType<typeof parseResultDigest> {
+    return parseResultDigest(JSON.parse(readFileSync(resultPath, "utf-8")))
+  }
+
+  it("T2.1: gate refuses on an unread peer note to me, then a second call records", async () => {
+    put({ body: "use the v2 schema" })
+    const first = await call({ summary: "s" }, env)
+    expect(first.is_error).toBe(true)
+    expect(first.content).toContain("use the v2 schema")
+    expect(first.content).toContain(
+      "No result was recorded, because new mail came. The mail is above. Apply what changes your result. Then call SubAgentsReportResult again with all its fields.",
+    )
+    expect(existsSync(resultPath)).toBe(false)
+    const second = await call({ summary: "s" }, env)
+    expect(second.is_error).toBeFalsy()
+    expect(sentinel()?.unapplied).toBeUndefined()
+    // T2.3: the refusal showed it, so it is marked.
+    expect(drainUnreadMessages(mailPath, "A1")).toEqual([])
+  })
+
+  it("T2.1b: gate lists a peer broadcast and does not refuse", async () => {
+    const b = put({ to: "*", body: "I touched store.ts" })
+    const res = await call({ summary: "s" }, env)
+    expect(res.is_error).toBeFalsy()
+    expect(res.content).toContain(`[NOTE from A2 (${b.id})] I touched store.ts`)
+    expect(existsSync(resultPath)).toBe(true)
+    expect(drainUnreadMessages(mailPath, "A1")).toEqual([])
+  })
+
+  it("T2.2: incomplete records with unapplied ids and body clips, and marks nothing", async () => {
+    const x = put({ from: "lead", body: `Budget notice: please finish up ${"x".repeat(80)}` })
+    const res = await call({ summary: "s", incomplete: true }, env)
+    expect(res.is_error).toBeFalsy()
+    const d = sentinel()
+    expect(d?.unapplied).toEqual([x.id as string])
+    expect(d?.unappliedNote).toBe(
+      `${x.id} (lead, note: "Budget notice: please finish up xxxxxxxxxxxxxxxxxxxxxxxxx...")`,
+    )
+    expect(drainUnreadMessages(mailPath, "A1").map((m) => m.id)).toEqual([x.id])
+  })
+
+  it("T2.4: third call records after 2 lead refusals", async () => {
+    put({ from: "lead" })
+    expect((await call({ summary: "s" }, env)).is_error).toBe(true)
+    put({ from: "lead" })
+    expect((await call({ summary: "s" }, env)).is_error).toBe(true)
+    const late = put({ from: "lead", kind: "steer" })
+    const third = await call({ summary: "s" }, env)
+    expect(third.is_error).toBeFalsy()
+    expect(sentinel()?.unapplied).toEqual([late.id as string])
+    expect(drainUnreadMessages(mailPath, "A1").map((m) => m.id)).toEqual([late.id])
+  })
+
+  it("T2.5: second call records after 1 peer refusal", async () => {
+    put({})
+    expect((await call({ summary: "s" }, env)).is_error).toBe(true)
+    const late = put({})
+    const second = await call({ summary: "s" }, env)
+    expect(second.is_error).toBeFalsy()
+    expect(sentinel()?.unapplied).toEqual([late.id as string])
   })
 })

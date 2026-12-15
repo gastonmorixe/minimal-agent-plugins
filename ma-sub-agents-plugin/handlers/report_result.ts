@@ -20,10 +20,13 @@ import { dirname } from "node:path"
 
 import type { ToolAvailability, TUIContext, TUIResult } from "../lib/host-types.ts"
 import {
-  drainUnreadMessages,
   formatMailboxPush,
-  isSteeringMessage,
+  formatMailLines,
+  type MailMessage,
   mailboxPathFor,
+  mailKey,
+  markShown,
+  peekUnreadMessages,
 } from "../lib/mailbox.ts"
 import {
   buildDigest,
@@ -33,6 +36,7 @@ import {
   parseContract,
   parseReportRequest,
   serializeDigest,
+  type UnappliedMail,
 } from "../lib/report.ts"
 import { ENV_EXPECT_ARTIFACTS, ENV_RESULT_PATH } from "../lib/spawn.ts"
 import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
@@ -151,6 +155,84 @@ function fail(content: string): TUIResult {
  */
 export const available: ToolAvailability = (ctx) => Boolean(ctx.env[ENV_RESULT_PATH]?.trim())
 
+/** At most this many gate refusals per process (S3 M2 step 3). */
+const MAX_GATE_REFUSALS = 2
+/** At most this many gate refusals for peer mail only (no lead or urgent mail). */
+const MAX_PEER_REFUSALS = 1
+let gateRefusals = 0
+let peerRefusals = 0
+
+/** Reset the gate refusal counters (for tests). */
+export function resetReportGate(): void {
+  gateRefusals = 0
+  peerRefusals = 0
+}
+
+/** Lead mail or an urgent kind: the gate refuses on it (up to the bound). */
+function isSteerMail(m: MailMessage): boolean {
+  return m.from === "lead" || m.kind === "blocker" || m.kind === "interrupt" || m.kind === "steer"
+}
+
+const CLIP = 60
+
+/** `m-1 (lead, note: "Budget notice...")` for the `unapplied` line. */
+function unappliedClause(m: MailMessage): string {
+  const one = m.body.replace(/\s+/g, " ").trim()
+  const body = one.length <= CLIP ? one : `${one.slice(0, CLIP - 3)}...`
+  return `${mailKey(m)} (${m.from}, ${m.kind}: "${body}")`
+}
+
+function unappliedOf(msgs: readonly MailMessage[]): UnappliedMail | undefined {
+  if (msgs.length === 0) return undefined
+  return { ids: msgs.map(mailKey), note: msgs.map(unappliedClause).join(", ") }
+}
+
+/** The outcome of the pre-exit mail gate. */
+interface MailGate {
+  readonly mailPath: string
+  readonly workerId: string
+  /** Set when the gate refuses: the full text of the error result. */
+  readonly refusal?: string
+  /** Peer broadcasts that the success reply lists and then marks. */
+  readonly broadcasts: readonly MailMessage[]
+  /** Mail that the worker did not see. Goes to the sentinel. */
+  readonly unapplied?: UnappliedMail
+}
+
+/**
+ * The report gate (S3 M2 option C). It peeks all unread mail and marks only
+ * what a reply shows (rule R0 of 25-delivery-state.md 4.3): a refusal shows
+ * and marks all unread mail. The `incomplete` and bound paths show no unread
+ * mail, so they mark nothing and record the ids in `unapplied`.
+ */
+function runMailGate(mailPath: string, workerId: string, incomplete: boolean): MailGate {
+  const { messages: unread } = peekUnreadMessages(mailPath, workerId)
+  if (incomplete) return { mailPath, workerId, broadcasts: [], unapplied: unappliedOf(unread) }
+  const steer = unread.filter(isSteerMail)
+  const direct = unread.filter((m) => !isSteerMail(m) && m.to === workerId)
+  const broadcasts = unread.filter((m) => !isSteerMail(m) && m.to !== workerId)
+  const canRefuse =
+    steer.length > 0
+      ? gateRefusals < MAX_GATE_REFUSALS
+      : direct.length > 0 && gateRefusals < MAX_GATE_REFUSALS && peerRefusals < MAX_PEER_REFUSALS
+  if (canRefuse) {
+    gateRefusals++
+    if (steer.length === 0) peerRefusals++
+    markShown(mailPath, workerId, unread)
+    return {
+      mailPath,
+      workerId,
+      broadcasts: [],
+      refusal:
+        `${formatMailboxPush(workerId, unread)}\n\n` +
+        "No result was recorded, because new mail came. The mail is above. Apply what changes your result. " +
+        "Then call SubAgentsReportResult again with all its fields.",
+    }
+  }
+  // Bound path (or no lead and no direct mail): record, list only broadcasts.
+  return { mailPath, workerId, broadcasts, unapplied: unappliedOf([...steer, ...direct]) }
+}
+
 /**
  * Tool handler for `ReportResult`: records a sub-agent worker's final
  * summary/artifacts at the result path the supervisor injected via env, so
@@ -182,22 +264,22 @@ export default async function reportResult(ctx: TUIContext): Promise<TUIResult> 
     }
   }
 
-  // Pre-exit steering check: if the lead posted an unread steering/interrupt
-  // message while this worker was preparing its final turn, deliver it now and
-  // hold the sentinel so the worker can apply the update before finishing.
+  // Pre-exit mail gate (S3 M2 option C): mail that came while this worker
+  // prepared its final turn. It refuses (and shows all unread mail) on lead or
+  // urgent mail, or a peer message to this worker. A peer broadcast never
+  // refuses: the success reply lists it. `incomplete: true` and the bound path
+  // record the ids that the worker did not see in `unapplied`.
   const leadSid = ctx.env[ENV_LEAD]?.trim()
   const workerId = ctx.env[ENV_ID]?.trim()
-  if (leadSid && workerId && !parsed.value.incomplete) {
-    const mailPath = mailboxPathFor(dirname(resultPath), leadSid)
-    const unread = drainUnreadMessages(mailPath, workerId).filter(isSteeringMessage)
-    if (unread.length > 0) {
-      return fail(
-        `${formatMailboxPush(workerId, unread)}\n\n` +
-          "No result was recorded yet because a new steering message arrived. " +
-          "Apply the update, then call SubAgentsReportResult again.",
-      )
-    }
-  }
+  const gate =
+    leadSid && workerId
+      ? runMailGate(
+          mailboxPathFor(dirname(resultPath), leadSid),
+          workerId,
+          parsed.value.incomplete === true,
+        )
+      : undefined
+  if (gate?.refusal) return fail(gate.refusal)
 
   // The lead's `expectArtifacts` contract, stamped by the spawn. A read-only
   // worker has no Write tool, so it hands the contracted files to us in
@@ -234,7 +316,10 @@ export default async function reportResult(ctx: TUIContext): Promise<TUIResult> 
 
   const artifacts = [...(req.artifacts ?? [])]
   for (const p of written) if (!artifacts.includes(p)) artifacts.push(p)
-  const digest = buildDigest({ ...req, ...(artifacts.length > 0 ? { artifacts } : {}) })
+  const digest = buildDigest(
+    { ...req, ...(artifacts.length > 0 ? { artifacts } : {}) },
+    gate?.unapplied,
+  )
   const json = serializeDigest(digest)
 
   try {
@@ -253,10 +338,17 @@ export default async function reportResult(ctx: TUIContext): Promise<TUIResult> 
   const stateNote = req.incomplete
     ? " Flagged INCOMPLETE: the lead will treat the work as unverified."
     : ""
+  // R0: mark only the broadcasts that this reply shows, after the record.
+  const listed = gate?.broadcasts ?? []
+  if (gate && listed.length > 0) markShown(gate.mailPath, gate.workerId, listed)
+  const listNote =
+    listed.length > 0
+      ? `\n\nThese broadcasts came before the result was recorded. They are for information only:\n${formatMailLines(listed)}`
+      : ""
   return {
     kind: "tool_result",
     content:
       `Result recorded. Your deliverable has been handed back to the lead.${writtenNote}${artifactNote}${stateNote} ` +
-      "You can stop now. Nothing else is required.",
+      `You can stop now. Nothing else is required.${listNote}`,
   }
 }

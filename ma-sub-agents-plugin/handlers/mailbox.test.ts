@@ -19,7 +19,9 @@ import {
   drainUnreadMessages,
   incomingFor,
   mailboxPathFor,
+  postMessage,
   readMailbox,
+  resetMailboxCursor,
   visibleTo,
 } from "../lib/mailbox.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
@@ -217,7 +219,7 @@ describe("Mailbox post: recipient check (S3 M9)", () => {
     const res = await mailbox(ctx({ action: "post", to: "Peter", body: "hi" }))
     expect(res.is_error).toBe(true)
     expect(res.content).toBe(
-      'Mailbox post: no recipient "Peter". Valid: * (each sub-agent that runs now), A1 (running), A3 (queued). 1 more are done or stopped. Use "lead" for the lead, not its name. Nothing was posted.',
+      'Mailbox post: no recipient "Peter". Valid: * (each sub-agent that runs now), A1 (running), A3 (queued). 1 more is done or stopped. Use "lead" for the lead, not its name. Nothing was posted.',
     )
     expect(count(path)).toBe(0)
   })
@@ -268,14 +270,22 @@ describe("Mailbox post: recipient check (S3 M9)", () => {
     expect(count(path)).toBe(1)
   })
 
-  it("T9.7: a post with no to is an error and writes nothing", async () => {
+  it("T9.7 (review R1): a post with no to is a broadcast to *", async () => {
     const path = seedFleet([["A1", RUN]])
     const res = await mailbox(asWorker("A1", { action: "post", body: "report" }))
-    expect(res.is_error).toBe(true)
-    expect(res.content).toBe(
-      "Mailbox post: to is necessary. Use lead, * or a sub-agent id. Nothing was posted.",
-    )
-    expect(count(path)).toBe(0)
+    expect(res.is_error).toBeFalsy()
+    expect(res.content).toContain("Posted to all sub-agents as A1.")
+    expect(readMailbox(path).map((m) => m.to)).toEqual(["*"])
+  })
+
+  it("R4: one ended peer uses is, two use are", async () => {
+    seedFleet([
+      ["A1", RUN],
+      ["A2", DONE],
+      ["A3", DONE],
+    ])
+    const res = await mailbox(ctx({ action: "post", to: "Peter", body: "hi" }))
+    expect(res.content).toContain(" 2 more are done or stopped.")
   })
 
   it("E20: a list or all gives a hint", async () => {
@@ -320,5 +330,71 @@ describe("Mailbox read: since (S3 M6)", () => {
     const res = await mailbox(ctx({ action: "read", since }))
     expect(res.is_error).toBeFalsy()
     expect(res.content).toContain("[note] now")
+  })
+})
+
+describe("Mailbox read: flags and marks (S3 M5, M1)", () => {
+  function worker(input: Record<string, unknown>): TUIContext {
+    const c = ctx(input)
+    return { ...c, env: { ...c.env, [ENV_ID]: "A1" } }
+  }
+  function mailPath(): string {
+    return mailboxPathFor(resolveSessionsDir({ MINIMAL_AGENT_HOME: dir }), "lead-sid")
+  }
+  function put(id: string, from: string, to: string, ts: string): void {
+    postMessage(mailPath(), { id, ts, from, to, kind: "note", body: `b-${id}` })
+  }
+  beforeEach(() => resetMailboxCursor())
+  afterEach(() => resetMailboxCursor())
+
+  it("T5.1: own line has (sent), a pushed line no flag, an unseen line (new)", async () => {
+    put("m-own", "A1", "lead", "2026-12-15T11:00:01.000Z")
+    put("m-push", "lead", "A1", "2026-12-15T11:00:02.000Z")
+    expect(drainUnreadMessages(mailPath(), "A1").map((m) => m.id)).toEqual(["m-push"])
+    put("m-new", "lead", "A1", "2026-12-15T11:00:03.000Z")
+    const res = await mailbox(worker({ action: "read" }))
+    expect(res.content).toBe(
+      [
+        "Messages for A1 (3, 1 new, 1 sent by you).",
+        "11:00:01  m-own  A1 → lead [note] b-m-own  (sent)",
+        "11:00:02  m-push  lead → A1 [note] b-m-push",
+        "11:00:03  m-new  lead → A1 [note] b-m-new  (new)",
+      ].join("\n"),
+    )
+    expect(res.displayHeader).toContain("read (3, 1 new)")
+  })
+
+  it("T1.1: read marks the mail it shows, so the push drain does not send it again", async () => {
+    put("m-x", "lead", "A1", "2026-12-15T11:00:01.000Z")
+    await mailbox(worker({ action: "read" }))
+    expect(drainUnreadMessages(mailPath(), "A1")).toEqual([])
+    const again = await mailbox(worker({ action: "read" }))
+    expect(again.content).toContain("(1, 0 new, 0 sent by you)")
+  })
+
+  it("E3: since hides old unread mail, and the push still sends it", async () => {
+    put("m-old", "lead", "A1", "2026-12-15T11:00:01.000Z")
+    put("m-late", "lead", "A1", "2026-12-15T11:00:05.000Z")
+    const res = await mailbox(worker({ action: "read", since: "2026-12-15T11:00:03Z" }))
+    expect(res.content).toContain("m-late")
+    expect(res.content).not.toContain("m-old")
+    expect(drainUnreadMessages(mailPath(), "A1").map((m) => m.id)).toEqual(["m-old"])
+  })
+
+  it("header counts the newest 30 of a longer list", async () => {
+    for (let i = 0; i < 32; i++) {
+      put(`m-${i}`, "lead", "A1", `2026-12-15T11:00:${String(i).padStart(2, "0")}.000Z`)
+    }
+    const res = await mailbox(worker({ action: "read" }))
+    expect(res.content.split("\n")[0]).toBe(
+      "Messages for A1 (newest 30 of 32, 30 new, 0 sent by you).",
+    )
+    expect(drainUnreadMessages(mailPath(), "A1").map((m) => m.id)).toEqual(["m-0", "m-1"])
+  })
+
+  it("T5.2: empty texts", async () => {
+    expect((await mailbox(worker({ action: "read" }))).content).toBe("No messages for A1.")
+    const since = await mailbox(worker({ action: "read", since: "2026-12-15T11:58:45.000Z" }))
+    expect(since.content).toBe("No messages for A1 after 2026-12-15T11:58:45.000Z.")
   })
 })

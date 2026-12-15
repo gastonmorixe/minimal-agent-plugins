@@ -12,7 +12,7 @@
  */
 
 import { frameNow } from "./frame-now.ts"
-import { drainUnreadMessages, mailboxPathFor } from "./mailbox.ts"
+import { drainUnreadBatch, mailboxPathFor } from "./mailbox.ts"
 import { buildPresenceRows, writeLeadPresence } from "./presence.ts"
 import { type ProbeDeps, probeWorker, streamPathFor } from "./spawn.ts"
 import { type SubagentStore } from "./store.ts"
@@ -141,11 +141,20 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
   // idle lead wakes up instead of waiting for the worker's deadline.
   try {
     const mailPath = mailboxPathFor(deps.sessionsDir, deps.leadSid)
-    const urgent = drainUnreadMessages(mailPath, "lead").filter(
+    // The kind filter runs INSIDE the drain (25-delivery-state.md 4.5): a note
+    // stays unread, so a lead `read` flags it `(new)`.
+    const { messages: urgent, passedOver } = drainUnreadBatch(
+      mailPath,
+      "lead",
       (m) => m.kind === "blocker" || m.kind === "interrupt",
     )
     if (urgent.length > 0) {
-      const lines = urgent.map((m, i) => `${i + 1}. [${m.from} ${m.kind}] ${m.body}`).join("\n")
+      const more =
+        passedOver > 0
+          ? `\n${passedOver} older notes were not shown. Use SubAgentsMailbox read.`
+          : ""
+      const lines =
+        urgent.map((m, i) => `${i + 1}. [${m.from} ${m.kind}] ${m.body}`).join("\n") + more
       deps.emit("prompt.inject", {
         text: `Sub-agent mailbox alert:\n${lines}`,
         source: "subagents:mailbox",

@@ -160,8 +160,29 @@ export function diskSalvageText(
   )
 }
 
+/**
+ * The S3 M2 line for mail that the worker did not see before it reported.
+ * Empty when there is none (an old record has no field).
+ */
+function unappliedLine(u: { unapplied?: readonly string[]; unappliedNote?: string }): string {
+  if (!u.unapplied || u.unapplied.length === 0) return ""
+  const list = u.unappliedNote || u.unapplied.join(", ")
+  return `\n\nIt did not see these messages before it stopped: ${list}. Post again with kind continue if one still matters.`
+}
+
 /** A finished worker's distilled deliverable (AgentResult). */
 export function resultText(r: SubagentRecord): string {
+  return (
+    baseResultText(r) +
+    (r.status.kind === "done"
+      ? unappliedLine(r.status.result)
+      : r.status.kind === "incomplete"
+        ? unappliedLine(r.status)
+        : "")
+  )
+}
+
+function baseResultText(r: SubagentRecord): string {
   switch (r.status.kind) {
     case "done": {
       const res = r.status.result

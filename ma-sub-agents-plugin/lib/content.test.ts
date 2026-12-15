@@ -209,3 +209,23 @@ describe("diskSalvageText — AgentResult defense for failed+on-disk sentinel", 
     expect(text).toMatch(/marked failed/i)
   })
 })
+
+describe("resultText: unapplied mail (S3 M2 step 5)", () => {
+  it("adds one line with the clauses, and an old record has no line", () => {
+    const base = {
+      kind: "incomplete" as const,
+      endedAt: "2026-12-15T11:00:00.000Z",
+      reason: "worker reported it could not finish",
+      tokens: 0,
+      tools: 0,
+      salvage: "half done",
+    }
+    const text = resultText(
+      rec({ ...base, unapplied: ["m-1"], unappliedNote: 'm-1 (lead, note: "Budget notice")' }),
+    )
+    expect(text).toEndWith(
+      '\n\nIt did not see these messages before it stopped: m-1 (lead, note: "Budget notice"). Post again with kind continue if one still matters.',
+    )
+    expect(resultText(rec(base))).not.toContain("did not see")
+  })
+})

@@ -17,12 +17,15 @@ import {
   DEFAULT_MAIL_KIND,
   MAIL_KINDS,
   type MailMessage,
+  mailKey,
   makeMailId,
+  markShown,
   parseSince,
   postMessage,
   RESUMED_KIND,
   readMailbox,
   resolveRecipient,
+  unreadMailKeys,
   visibleTo,
 } from "../lib/mailbox.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
@@ -35,10 +38,19 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined
 }
 
-function fmt(m: MailMessage): string {
+/** The S3 M5 flag of one `read` line. */
+type ReadFlag = "sent" | "new" | ""
+
+function fmt(m: MailMessage, flag: ReadFlag): string {
   const ts = m.ts.length >= 19 ? m.ts.slice(11, 19) : ""
   const arrow = m.to === "*" ? "→ all" : `→ ${m.to}`
-  return `${ts}  ${m.from} ${arrow} [${m.kind}] ${m.body}`
+  const tail = flag ? `  (${flag})` : ""
+  return `${ts}  ${m.id ?? "-"}  ${m.from} ${arrow} [${m.kind}] ${m.body}${tail}`
+}
+
+function readHeader(me: string, shown: number, total: number, fresh: number, sent: number): string {
+  const count = total > shown ? `newest ${shown} of ${total}` : `${shown}`
+  return `Messages for ${me} (${count}, ${fresh} new, ${sent} sent by you).`
 }
 
 /**
@@ -64,15 +76,8 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
     const body = str(input.body)
     if (!body)
       return { kind: "tool_result", content: "Mailbox post: `body` is required.", is_error: true }
-    const rawTo = str(input.to)
-    if (!rawTo) {
-      return {
-        kind: "tool_result",
-        content:
-          "Mailbox post: to is necessary. Use lead, * or a sub-agent id. Nothing was posted.",
-        is_error: true,
-      }
-    }
+    // A post with no `to` is a broadcast. The tool text says so until W7.
+    const rawTo = str(input.to) ?? "*"
     const kind = str(input.kind) ?? DEFAULT_MAIL_KIND
     if (kind.toLowerCase() === RESUMED_KIND) {
       return {
@@ -83,10 +88,15 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
     }
     // S3 M9: check the recipient before any write. With no fleet file yet, the
     // store is empty and only `lead` and `*` are valid.
-    const recipients = (storeFromCtx(ctx)?.all() ?? []).map((r) => ({
-      id: r.id,
-      status: r.status.kind,
-    }))
+    let recipients: { id: string; status: string }[] = []
+    try {
+      recipients = (storeFromCtx(ctx)?.all() ?? []).map((r) => ({
+        id: r.id,
+        status: r.status.kind,
+      }))
+    } catch {
+      // A fleet file that does not read is the same as no fleet file (M9 step 5).
+    }
     const checked = resolveRecipient(rawTo, me, recipients)
     if (!checked.ok) return { kind: "tool_result", content: checked.error, is_error: true }
     const to = checked.to
@@ -160,16 +170,33 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
       is_error: true,
     }
   }
-  const mine = visibleTo(readMailbox(path), me, sinceMs).slice(-30)
-  const content =
-    mine.length === 0
-      ? `No messages${since ? " since the cursor" : ""} for ${me}.`
-      : `Messages for ${me}:\n${mine.map(fmt).join("\n")}`
+  const visible = visibleTo(readMailbox(path), me, sinceMs)
+  const mine = visible.slice(-30)
+  if (mine.length === 0) {
+    return {
+      kind: "tool_result",
+      content: since ? `No messages for ${me} after ${since}.` : `No messages for ${me}.`,
+      displayHeader: `${headerIcon} ${color(true, ANSI.BOLD, me)} ${color(true, ANSI.DIM, GLYPHS.bullet)} ${color(true, ANSI.LGRAY, "read (0, 0 new)")}`,
+    }
+  }
+  // S3 M5: flags come from the delivery state BEFORE this read marks (M1).
+  const unread = unreadMailKeys(path, me)
+  const flagOf = (m: MailMessage): ReadFlag =>
+    m.from === me ? "sent" : unread.has(mailKey(m)) ? "new" : ""
+  const flags = mine.map(flagOf)
+  const fresh = flags.filter((f) => f === "new").length
+  const sent = flags.filter((f) => f === "sent").length
+  const lines = mine.map((m, i) => fmt(m, flags[i] ?? ""))
+  // S3 M1: `read` shows its incoming lines to a model, so it marks them.
+  markShown(
+    path,
+    me,
+    mine.filter((m) => m.from !== me),
+  )
   return {
     kind: "tool_result",
-    content,
-    displayHeader: `${headerIcon} ${color(true, ANSI.BOLD, me)} ${color(true, ANSI.DIM, GLYPHS.bullet)} ${color(true, ANSI.LGRAY, `read (${mine.length})`)}`,
-    display:
-      mine.length > 0 ? mine.map((m) => color(true, ANSI.DGRAY, fmt(m))).join("\n") : undefined,
+    content: `${readHeader(me, mine.length, visible.length, fresh, sent)}\n${lines.join("\n")}`,
+    displayHeader: `${headerIcon} ${color(true, ANSI.BOLD, me)} ${color(true, ANSI.DIM, GLYPHS.bullet)} ${color(true, ANSI.LGRAY, `read (${mine.length}, ${fresh} new)`)}`,
+    display: lines.map((l) => color(true, ANSI.DGRAY, l)).join("\n"),
   }
 }

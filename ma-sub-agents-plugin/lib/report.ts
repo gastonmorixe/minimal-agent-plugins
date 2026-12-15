@@ -140,7 +140,7 @@ export function parseReportRequest(input: Record<string, unknown>): Result<Repor
  * same. Counts default to 0 (the supervisor's live progress is authoritative
  * for the widget).
  */
-export function buildDigest(req: ReportRequest): ResultDigest {
+export function buildDigest(req: ReportRequest, unapplied?: UnappliedMail): ResultDigest {
   const short = req.incomplete ? `INCOMPLETE: ${req.summary}` : req.summary
   return {
     short,
@@ -148,7 +148,17 @@ export function buildDigest(req: ReportRequest): ResultDigest {
     tools: req.tools ?? 0,
     ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
     ...(req.incomplete ? { incomplete: true } : {}),
+    ...(unapplied && unapplied.ids.length > 0
+      ? { unapplied: unapplied.ids, unappliedNote: unapplied.note }
+      : {}),
   }
+}
+
+/** Mail that the worker did not see before it reported (S3 M2). */
+export interface UnappliedMail {
+  readonly ids: readonly string[]
+  /** One clause per id: `m-1 (lead, note: "...")`, comma joined. */
+  readonly note: string
 }
 
 /**

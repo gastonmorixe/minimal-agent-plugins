@@ -409,12 +409,18 @@ export function parseResultDigest(raw: unknown): ResultDigest | undefined {
   // prefix (the documented manual-sentinel fallback). Honor both so the
   // supervisor never launders a self-flagged incompletion into `done`.
   const incomplete = o.incomplete === true || /^\s*INCOMPLETE:/.test(o.short)
+  // S3 M2: mail the worker did not see. An old sentinel has no field: `[]`.
+  const unapplied = Array.isArray(o.unapplied)
+    ? o.unapplied.filter((a): a is string => typeof a === "string")
+    : []
+  const unappliedNote = typeof o.unappliedNote === "string" ? o.unappliedNote : ""
   return {
     short: o.short,
     tokens,
     tools,
     ...(artifacts && artifacts.length > 0 ? { artifacts } : {}),
     ...(incomplete ? { incomplete: true } : {}),
+    ...(unapplied.length > 0 ? { unapplied, ...(unappliedNote ? { unappliedNote } : {}) } : {}),
   }
 }
 

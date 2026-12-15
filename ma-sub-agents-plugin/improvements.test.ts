@@ -35,7 +35,7 @@ import { available as agentStatusAvail } from "./handlers/agent_status.ts"
 import budgetTransforms from "./handlers/budget_transforms.ts"
 import { available as listAgentsAvail } from "./handlers/list_agents.ts"
 import mailboxHandler from "./handlers/mailbox.ts"
-import reportResult from "./handlers/report_result.ts"
+import reportResult, { resetReportGate } from "./handlers/report_result.ts"
 import { available as spawnAvail } from "./handlers/spawn_agent.ts"
 import { available as stopAvail } from "./handlers/stop_agent.ts"
 import makeSubagentsAttachment from "./handlers/turn_attachment.ts"
@@ -529,6 +529,7 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "subagents-imp-p3-"))
     resetMailboxCursor()
+    resetReportGate()
   })
   afterEach(() => {
     stopHeadlessSupervisor(LEAD)

@@ -170,6 +170,14 @@ export interface ResultDigest {
    * work is unverified and any linked todo is canceled, not ticked green.
    */
   readonly incomplete?: boolean
+  /**
+   * Ids of the mail that the worker did not see before it reported (S3 M2):
+   * the `incomplete: true` path and the bound path of the report gate. Absent
+   * means `[]` (an old sentinel has no field).
+   */
+  readonly unapplied?: readonly string[]
+  /** One clause per {@link unapplied} id: `m-1 (lead, note: "...")`, comma joined. */
+  readonly unappliedNote?: string
   /** Model responses the worker made (from its event stream). */
   readonly turns?: number
   /** Tool calls that returned an error. */
@@ -254,6 +262,10 @@ export type SubagentStatus =
       readonly salvage?: string
       /** Artifact paths the worker's sentinel CLAIMED, if any (for the lead to verify/locate). */
       readonly artifacts?: readonly string[]
+      /** Copied from the sentinel: see {@link ResultDigest.unapplied}. */
+      readonly unapplied?: readonly string[]
+      /** Copied from the sentinel: see {@link ResultDigest.unappliedNote}. */
+      readonly unappliedNote?: string
     }
   | ({
       readonly kind: "failed"
