@@ -20,5 +20,6 @@ export default async function heartbeat(ctx: LiveAreaHandlerContext): Promise<st
   const deps = supervisorDepsFromCtx(ctx)
   if (!deps) return null
   noteHeartbeatTick(deps.leadSid)
-  return runSupervisor(deps)
+  // The TUI has a prompt.inject listener: deliver the full text by inject.
+  return runSupervisor({ ...deps, deliverByInject: true })
 }

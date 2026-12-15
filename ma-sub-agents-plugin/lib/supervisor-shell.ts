@@ -12,6 +12,16 @@
  */
 
 import { frameNow } from "./frame-now.ts"
+import {
+  digestWakeText,
+  formatLeadAlert,
+  isUrgentLeadMail,
+  LEAD_READER,
+  mailWakeText,
+  peekUrgentLeadMail,
+  takeNewUrgent,
+} from "./lead-delivery.ts"
+import { pushDigest } from "./lead-outbox.ts"
 import { drainUnreadBatch, mailboxPathFor } from "./mailbox.ts"
 import { buildPresenceRows, writeLeadPresence } from "./presence.ts"
 import { type ProbeDeps, probeWorker, streamPathFor } from "./spawn.ts"
@@ -88,6 +98,16 @@ export interface SupervisorDeps {
   readonly leadPid?: number
   readonly leadModel?: string
   readonly leadCwd?: string
+  /**
+   * True for the interactive TUI heartbeat (a host with a `prompt.inject`
+   * listener). The tick then drains the urgent lead mail and injects the full
+   * alert text and the full digest text, as before S6 D1. The queued inject is
+   * appended to the session, so it is visible in the scrollback and survives a
+   * resume. False (the headless supervisor: `-p`, web): the tick only peeks and
+   * wakes, and the lead drain puts the items in the model input. Remove this
+   * flag when core persists the loop-seam drain blocks (S2).
+   */
+  readonly deliverByInject?: boolean
 }
 
 /**
@@ -137,27 +157,32 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
   if (out.changed) deps.store.replaceAll(out.records)
   for (const e of out.effects) runEffect(e, deps)
 
-  // Surface urgent worker-to-lead mailbox messages (blocker / interrupt) so an
-  // idle lead wakes up instead of waiting for the worker's deadline.
+  // Wake the lead for new urgent worker-to-lead mail (blocker / interrupt).
+  // The tick only PEEKS (S6 D1): the lead turn-attachment drain marks the mail
+  // and puts the body in the model input, so no host without a listener loses
+  // it. One wake per message (`takeNewUrgent`).
   try {
     const mailPath = mailboxPathFor(deps.sessionsDir, deps.leadSid)
-    // The kind filter runs INSIDE the drain (25-delivery-state.md 4.5): a note
-    // stays unread, so a lead `read` flags it `(new)`.
-    const { messages: urgent, passedOver } = drainUnreadBatch(
-      mailPath,
-      "lead",
-      (m) => m.kind === "blocker" || m.kind === "interrupt",
-    )
-    if (urgent.length > 0) {
-      const more =
-        passedOver > 0
-          ? `\n${passedOver === 1 ? "1 older message was" : `${passedOver} older messages were`} not shown. Use SubAgentsMailbox read.`
-          : ""
-      const lines =
-        urgent.map((m, i) => `${i + 1}. [${m.from} ${m.kind}] ${m.body}`).join("\n") + more
+    if (deps.deliverByInject) {
+      // TUI path: drain (mark) and inject the full text. The kind filter runs
+      // INSIDE the drain, so a note stays unread.
+      const { messages, passedOver } = drainUnreadBatch(mailPath, LEAD_READER, isUrgentLeadMail)
+      if (messages.length > 0) {
+        deps.emit("prompt.inject", {
+          text: formatLeadAlert(messages, passedOver),
+          source: "subagents:mailbox",
+          sessionId: deps.leadSid,
+        })
+      }
+    }
+    const fresh = deps.deliverByInject
+      ? []
+      : takeNewUrgent(deps.leadSid, peekUrgentLeadMail(mailPath))
+    if (fresh.length > 0) {
       deps.emit("prompt.inject", {
-        text: `Sub-agent mailbox alert:\n${lines}`,
+        text: mailWakeText(fresh),
         source: "subagents:mailbox",
+        sessionId: deps.leadSid,
       })
     }
   } catch {
@@ -206,9 +231,19 @@ function runEffect(e: Effect, deps: SupervisorDeps): void {
       deps.emit(e.channel, e.payload)
       break
     case "inject":
-      // Report-back to the lead rides the existing prompt.inject port: it
-      // lands BETWEEN turns and survives resume.
-      deps.emit("prompt.inject", { text: e.text, source: e.source })
+      if (deps.deliverByInject) {
+        // TUI path: the full digest is the queued prompt (persisted, visible).
+        deps.emit("prompt.inject", { text: e.text, source: e.source, sessionId: deps.leadSid })
+        break
+      }
+      // The digest goes to the lead outbox. The lead drain puts it in the
+      // model input at the next seam (S6 D1 step 5). The emit is only a wake.
+      pushDigest(deps.leadSid, e.text)
+      deps.emit("prompt.inject", {
+        text: digestWakeText(e.source),
+        source: e.source,
+        sessionId: deps.leadSid,
+      })
       break
     case "stop":
       try {

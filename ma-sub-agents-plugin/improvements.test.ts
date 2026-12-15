@@ -49,6 +49,8 @@ import {
   stopHeadlessSupervisor,
 } from "./lib/headless-supervisor.ts"
 import type { HookHandlerContext, LiveAreaHandlerContext, TUIContext } from "./lib/host-types.ts"
+import { createLeadDrain, resetLeadWakes } from "./lib/lead-delivery.ts"
+import { resetLeadOutbox } from "./lib/lead-outbox.ts"
 import { getLibrary, resolveDefinition } from "./lib/library.ts"
 import {
   createWorkerMailboxDrain,
@@ -144,6 +146,8 @@ describe("Phase 1: stability, supervisor, and bug fixes", () => {
   afterEach(() => {
     clearProbeDepsCache()
     resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -534,6 +538,8 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
   afterEach(() => {
     stopHeadlessSupervisor(LEAD)
     resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -758,7 +764,13 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
         (e.payload as { source?: string }).source === "subagents:mailbox",
     )
     expect(alert).toBeDefined()
-    expect((alert?.payload as { text?: string } | undefined)?.text).toContain("missing API key")
+    // A wake only (S6 D1): it names the item and the lead session.
+    const payload = alert?.payload as { text?: string; sessionId?: string } | undefined
+    expect(payload?.text).toContain("blocker from A1")
+    expect(payload?.sessionId).toBe(LEAD)
+    // The lead drain gives the body at the next seam.
+    const blocks = createLeadDrain(mailPath, LEAD).consumeAll()
+    expect(blocks.map((b) => b.text).join("\n")).toContain("missing API key")
   })
 
   it("headless supervisor starts cleanly for a lead, yields to heartbeat, and stops cleanly", () => {

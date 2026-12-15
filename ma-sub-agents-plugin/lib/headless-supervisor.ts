@@ -30,6 +30,15 @@ export function noteHeartbeatTick(leadSid: string, nowMs = Date.now()): void {
 }
 
 /**
+ * True while the TUI heartbeat ticks for `leadSid`. Then the heartbeat gives
+ * the lead its urgent mail and digests as saved prompts, and the lead turn
+ * drain must not take them first.
+ */
+export function tuiHeartbeatActive(leadSid: string, nowMs = Date.now()): boolean {
+  return nowMs - (lastHeartbeatAt.get(leadSid) ?? 0) < HEARTBEAT_SILENCE_MS
+}
+
+/**
  * Start the host-neutral supervisor fallback timer for a lead session.
  * No-op inside workers (`ENV_RESULT_PATH` or `ENV_LEAD` set), when disabled,
  * or when already running for `leadSid`.

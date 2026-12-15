@@ -15,6 +15,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import mailboxHandler from "./handlers/mailbox.ts"
 import reportResult, { resetReportGate } from "./handlers/report_result.ts"
 import type { TUIContext } from "./lib/host-types.ts"
+import { createLeadDrain, resetLeadWakes } from "./lib/lead-delivery.ts"
+import { resetLeadOutbox } from "./lib/lead-outbox.ts"
 import {
   createWorkerMailboxDrain,
   mailboxPathFor,
@@ -54,10 +56,14 @@ describe("mailbox delivery state across consumers (W3)", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "subagents-delivery-"))
     resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
     resetReportGate()
   })
   afterEach(() => {
     resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
     resetReportGate()
     rmSync(dir, { recursive: true, force: true })
   })
@@ -101,7 +107,12 @@ describe("mailbox delivery state across consumers (W3)", () => {
       (e) => (e.payload as { source?: string }).source === "subagents:mailbox",
     )
     expect(alerts).toHaveLength(1)
-    const text = (alerts[0]?.payload as { text?: string } | undefined)?.text ?? ""
+    // The tick only wakes (S6 D1). The lead drain gives the body and marks it.
+    const wake = (alerts[0]?.payload as { text?: string } | undefined)?.text ?? ""
+    expect(wake).toContain("blocker from A1")
+    expect(wake).not.toContain("missing API key")
+    const blocks = createLeadDrain(mailPath, LEAD).consumeAll()
+    const text = blocks.map((b) => b.text).join("\n")
     expect(text).toContain("missing API key")
     expect(text).not.toContain("halfway there")
     const read = await mailboxHandler({

@@ -4,7 +4,15 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
-import { mailboxPathFor, postMessage, resetMailboxCursor, SHOWN_MAX } from "./mailbox.ts"
+import { createLeadDrain, resetLeadWakes } from "./lead-delivery.ts"
+import { pendingDigests, resetLeadOutbox, takeDigests } from "./lead-outbox.ts"
+import {
+  drainUnreadMessages,
+  mailboxPathFor,
+  postMessage,
+  resetMailboxCursor,
+  SHOWN_MAX,
+} from "./mailbox.ts"
 import { readMesh } from "./presence.ts"
 import { type ProbeDeps } from "./spawn.ts"
 import { SubagentStore } from "./store.ts"
@@ -64,8 +72,12 @@ describe("runSupervisor", () => {
   let dir: string
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "subagents-sup-"))
+    resetLeadOutbox()
   })
-  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+  afterEach(() => {
+    resetLeadOutbox()
+    rmSync(dir, { recursive: true, force: true })
+  })
 
   it("keeps a running worker running while alive and paints the widget", () => {
     const store = new SubagentStore(LEAD, { dir })
@@ -148,8 +160,13 @@ describe("runSupervisor", () => {
     expect(channels).toContain("subagent.didExit")
     const inject = deps.emitted.find((e) => e.channel === "prompt.inject")
     expect(inject).toBeDefined()
-    const injectText = inject ? (inject.payload as { text: string }).text : ""
-    expect(injectText).toContain("AgentResult A1")
+    // The emit is a wake (S6 D1). The digest waits in the lead outbox.
+    const wake = inject?.payload as { text: string; sessionId?: string }
+    expect(wake.text).toBe("Sub-agent update: A1 finished. The digest is in this turn.")
+    expect(wake.sessionId).toBe(LEAD)
+    const digests = takeDigests(LEAD)
+    expect(digests).toHaveLength(1)
+    expect(digests[0]).toContain("AgentResult A1")
     // fleet now has no active workers → widget collapses
     expect(widget).toBeNull()
   })
@@ -243,14 +260,16 @@ describe("runSupervisor", () => {
   })
 })
 
-describe("runSupervisor lead mailbox alert (F4 wording)", () => {
+describe("lead drain mailbox alert (F4 wording)", () => {
   let dir: string
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "subagents-alert-"))
     resetMailboxCursor()
+    resetLeadWakes()
   })
   afterEach(() => {
     resetMailboxCursor()
+    resetLeadWakes()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -275,8 +294,9 @@ describe("runSupervisor lead mailbox alert (F4 wording)", () => {
       { sessionsDir: dir },
     )
     runSupervisor(deps)
-    const inject = deps.emitted.find((e) => e.channel === "prompt.inject")
-    return (inject?.payload as { text?: string } | undefined)?.text ?? ""
+    // The tick only wakes. The overflow text is in the lead drain block.
+    expect(deps.emitted.some((e) => e.channel === "prompt.inject")).toBe(true)
+    return createLeadDrain(path, LEAD).consumeAll()[0]?.text ?? ""
   }
 
   it("says '1 older message was' for one passed-over message", () => {
@@ -287,5 +307,140 @@ describe("runSupervisor lead mailbox alert (F4 wording)", () => {
     const text = alertWith(2)
     expect(text).toContain("\n2 older messages were not shown. Use SubAgentsMailbox read.")
     expect(text).not.toContain("notes")
+  })
+})
+
+describe("runSupervisor lead wake (S6 D1)", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "subagents-wake-"))
+    resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("tick with an unread blocker emits one wake with sessionId and keeps the mail unread", () => {
+    const path = mailboxPathFor(dir, LEAD)
+    postMessage(path, {
+      id: "m-1a2b3c4d",
+      ts: "2026-05-30T12:00:00.000Z",
+      from: "A3",
+      to: "lead",
+      kind: "blocker",
+      body: "NEED-KEY-7",
+    })
+    const store = new SubagentStore(LEAD, { dir })
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => true, readResult: () => undefined },
+      { sessionsDir: dir },
+    )
+    runSupervisor(deps)
+    runSupervisor(deps)
+    const wakes = deps.emitted.filter((e) => e.channel === "prompt.inject")
+    expect(wakes).toHaveLength(1)
+    const payload = wakes[0]?.payload as { text: string; sessionId: string; source: string }
+    expect(payload.sessionId).toBe(LEAD)
+    expect(payload.source).toBe("subagents:mailbox")
+    expect(payload.text).toBe(
+      "Sub-agent update: blocker from A3 (m-1a2b3c4d). The text is in this turn.",
+    )
+    expect(payload.text).not.toContain("NEED-KEY-7")
+    // T1: the tick did not mark the mail.
+    expect(drainUnreadMessages(path, "lead").map((m) => m.body)).toEqual(["NEED-KEY-7"])
+  })
+
+  it("inject effect pushes the digest to the lead outbox and emits a wake", () => {
+    const store = new SubagentStore(LEAD, { dir })
+    store.upsert(running("A1", 4242))
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => false, readResult: () => RESULT, exitCode: () => 0 },
+      { sessionsDir: dir },
+    )
+    runSupervisor(deps)
+    runSupervisor(deps)
+    const wakes = deps.emitted.filter((e) => e.channel === "prompt.inject")
+    expect(wakes).toHaveLength(1)
+    expect((wakes[0]?.payload as { sessionId?: string } | undefined)?.sessionId).toBe(LEAD)
+    const blocks = createLeadDrain(mailboxPathFor(dir, LEAD), LEAD).consumeAll()
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]?.text).toContain("AgentResult A1")
+    expect(blocks[0]?.sideband).toEqual({ kind: "mailbox" })
+    expect(takeDigests(LEAD)).toEqual([])
+  })
+})
+
+describe("runSupervisor TUI path (deliverByInject, B2)", () => {
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "subagents-tui-"))
+    resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
+  })
+  afterEach(() => {
+    resetMailboxCursor()
+    resetLeadWakes()
+    resetLeadOutbox()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  function setup(deliverByInject: boolean) {
+    const path = mailboxPathFor(dir, LEAD)
+    postMessage(path, {
+      id: "m-note0001",
+      ts: "2026-05-30T12:00:00.000Z",
+      from: "A3",
+      to: "lead",
+      kind: "note",
+      body: "halfway",
+    })
+    postMessage(path, {
+      id: "m-1a2b3c4d",
+      ts: "2026-05-30T12:00:00.000Z",
+      from: "A3",
+      to: "lead",
+      kind: "blocker",
+      body: "NEED-KEY-7",
+    })
+    const store = new SubagentStore(LEAD, { dir })
+    store.upsert(running("A1", 4242))
+    const deps = makeDeps(
+      store,
+      { pidAlive: () => false, readResult: () => RESULT, exitCode: () => 0 },
+      { sessionsDir: dir, deliverByInject },
+    )
+    runSupervisor(deps)
+    runSupervisor(deps)
+    const texts = deps.emitted
+      .filter((e) => e.channel === "prompt.inject")
+      .map((e) => (e.payload as { text: string }).text)
+    return { path, texts }
+  }
+
+  it("true: injects the full alert and the full digest, marks the blocker, writes no outbox", () => {
+    const { path, texts } = setup(true)
+    expect(texts).toHaveLength(2)
+    expect(texts.some((t) => t.includes("AgentResult A1"))).toBe(true)
+    expect(texts).toContain("Sub-agent mailbox alert:\n1. [A3 blocker (m-1a2b3c4d)] NEED-KEY-7")
+    expect(pendingDigests(LEAD)).toBe(0)
+    // The tick marked the blocker. The note stays unread.
+    expect(drainUnreadMessages(path, "lead").map((m) => m.body)).toEqual(["halfway"])
+  })
+
+  it("false: only wakes, the outbox holds the digest and the blocker stays unread", () => {
+    const { path, texts } = setup(false)
+    expect(texts).toHaveLength(2)
+    expect(texts.some((t) => t.includes("NEED-KEY-7") || t.includes("AgentResult"))).toBe(false)
+    expect(pendingDigests(LEAD)).toBe(1)
+    expect(takeDigests(LEAD)[0]).toContain("AgentResult A1")
+    expect(drainUnreadMessages(path, "lead").map((m) => m.body)).toEqual(["halfway", "NEED-KEY-7"])
   })
 })

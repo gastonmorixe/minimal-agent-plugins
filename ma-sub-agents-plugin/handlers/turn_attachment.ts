@@ -17,7 +17,9 @@
 import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 import { SubagentsAttachment } from "../lib/attachment.ts"
-import { createWorkerMailboxDrain, mailboxPathFor } from "../lib/mailbox.ts"
+import { tuiHeartbeatActive } from "../lib/headless-supervisor.ts"
+import { createLeadDrain, type LeadTextBlock } from "../lib/lead-delivery.ts"
+import { createWorkerMailboxDrain, type MailboxTextBlock, mailboxPathFor } from "../lib/mailbox.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
 import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
 
@@ -36,12 +38,14 @@ interface TurnAttachmentContext {
  * Inside a worker (`ENV_LEAD` + `ENV_ID` set), returns a `TurnContentDrain`
  * (`consumeAll`) so core automatically injects unread steering/handoff mailbox
  * messages between tool rounds at zero idle token cost.
+ *
+ * For a lead, returns one object that is the fleet producer and the lead drain
+ * (S6 D1): at each seam the drain gives the urgent worker mail and the
+ * completion digests to the model, on every host.
  */
 export default function makeSubagentsAttachment(
   ctx: TurnAttachmentContext,
-):
-  | SubagentsAttachment
-  | { toAttachment: () => null; consumeAll: () => { type: "text"; text: string }[] } {
+): { toAttachment: () => null; consumeAll: () => MailboxTextBlock[] } | LeadTurnContent {
   const leadSid = process.env[ENV_LEAD]?.trim()
   const workerId = process.env[ENV_ID]?.trim()
   if (leadSid && workerId) {
@@ -52,5 +56,22 @@ export default function makeSubagentsAttachment(
       consumeAll: drain.consumeAll,
     }
   }
-  return new SubagentsAttachment(ctx.sessionId, {}, Date.now, ctx.sideband)
+  const fleet = new SubagentsAttachment(ctx.sessionId, {}, Date.now, ctx.sideband)
+  const sid = ctx.sessionId?.trim()
+  if (!sid) return { toAttachment: () => fleet.toAttachment(), consumeAll: () => [] }
+  // A lead: one object that is the fleet producer and the lead drain (S6 D1
+  // step 3). Core wires it into both lists. No `commit()` until wave W7.
+  // In the TUI the heartbeat delivers by inject (saved, in scrollback), so the
+  // drain gives nothing there. A loop-seam block is not saved (finding F4).
+  const drain = createLeadDrain(mailboxPathFor(resolveSessionsDir(process.env), sid), sid)
+  return {
+    toAttachment: () => fleet.toAttachment(),
+    consumeAll: () => (tuiHeartbeatActive(sid) ? [] : drain.consumeAll()),
+  }
+}
+
+/** The lead shape: the fleet producer and the lead drain in one object. */
+export interface LeadTurnContent {
+  readonly toAttachment: () => ReturnType<SubagentsAttachment["toAttachment"]>
+  readonly consumeAll: () => LeadTextBlock[]
 }

@@ -5,7 +5,7 @@
   "requires": ["prompts.template"],
   "capabilities": ["models:read"],
   "description": "Delegation: spawn background minimal-agent sub-agents, steer them, review their work and fold the results back. A sub-agent is a real headless agent process with its own session id. A 1s heartbeat supervises it: it collects the exits, paints a live fleet widget, and gives the result of each finished sub-agent between turns. State stays at ~/.minimal-agent/sessions/<leadSid>.subagents.jsonl. To disable it, set MINIMAL_AGENT_DISABLE_SUBAGENTS=1.",
-  "permissions": ["hooks:agent.willStop", "hooks:agent.didStart"],
+  "permissions": ["hooks:agent.willStop", "hooks:agent.didStart", "hooks:turn.willStop"],
   "toolResultTransforms": { "id": "budget", "entry": "./handlers/budget_transforms.ts" },
   "sideband": [
     {
@@ -380,6 +380,17 @@
         },
         "priority": 10,
         "timeoutMs": 2000
+      },
+      {
+        "id": "on_turn_will_stop",
+        "channel": "turn.willStop",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn_will_stop.ts",
+          "export": "default"
+        },
+        "priority": 45,
+        "timeoutMs": 1500000
       },
       {
         "id": "on_agent_did_start",
