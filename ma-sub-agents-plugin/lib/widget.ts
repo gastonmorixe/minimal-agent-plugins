@@ -30,6 +30,7 @@
 
 import { displayWidth, truncateDisplayWidth } from "@minimal-agent/core/plugin-api/utils/term-width"
 
+import { progressWait } from "./stream.ts"
 import { ANSI, color, fmtElapsed, fmtFleetSpend, fmtTokens, GLYPHS } from "./style.ts"
 import { fleetStats, type Progress, type SubagentRecord } from "./types.ts"
 
@@ -173,6 +174,20 @@ function liveActivity(p: Progress, nowMs: number): string {
   }
 }
 
+/**
+ * The hint of an open wait: `quota wait 1h59` (time left to the reset), or
+ * `retry in 0m45`. With no end time: `quota wait` or `retrying`.
+ */
+export function waitText(
+  w: { phase: "retrying" | "waiting_for_quota"; resetAt?: number; until?: number },
+  nowMs: number,
+): string {
+  const end = w.phase === "waiting_for_quota" ? (w.resetAt ?? w.until) : w.until
+  const left = end !== undefined ? fmtElapsed(end - nowMs) : ""
+  if (w.phase === "waiting_for_quota") return left ? `quota wait ${left}` : "quota wait"
+  return left ? `retry in ${left}` : "retrying"
+}
+
 /** `9 tools` or `9 tools ✘1`, the failed-call count in red. */
 function toolCount(p: { tools: number; toolErrors?: number }, ansi: boolean): string {
   const tools = color(ansi, ANSI.DGRAY, `${p.tools} tools`)
@@ -226,11 +241,15 @@ function agentRow(r: SubagentRecord, tree: string, layout: Layout, opts: WidgetO
   const idleMs = p.lastEventAt !== undefined ? nowMs - p.lastEventAt : 0
   // A tool call can run long legitimately, so only flag a silent stream
   // when no tool is in flight. In the grace after SIGTERM, say "stopping".
+  // A worker in a retry or quota wait is alive (SPEC-FLEET-8): show the wait.
+  const wait = progressWait(p)
   const idle = s.grace
     ? ` ${color(ansi, ANSI.GOLD, "stopping")}`
-    : p.phase !== "tool" && idleMs >= IDLE_HINT_SEC * 1000
-      ? ` ${color(ansi, ANSI.GOLD, `idle ${fmtElapsed(idleMs)}`)}`
-      : ""
+    : wait
+      ? ` ${color(ansi, ANSI.GOLD, waitText(wait, nowMs))}`
+      : p.phase !== "tool" && idleMs >= IDLE_HINT_SEC * 1000
+        ? ` ${color(ansi, ANSI.GOLD, `idle ${fmtElapsed(idleMs)}`)}`
+        : ""
   const right = ` ${toolCount(p, ansi)} ${color(ansi, ANSI.DGRAY, `${GLYPHS.bullet} ${fmtTokens(p.tokens)}`)}`
   const room = layout.budget - displayWidth(head) - displayWidth(idle) - displayWidth(right)
   const act = cut(oneLine(liveActivity(p, nowMs)), room)

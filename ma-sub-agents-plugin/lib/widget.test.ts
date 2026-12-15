@@ -23,6 +23,7 @@ import {
   HEADER_PHASE,
   modelTag,
   renderWidget,
+  waitText,
 } from "./widget.ts"
 
 // The display tests below check styled bytes: install the test kit (S41).
@@ -337,6 +338,29 @@ describe("renderWidget — stream telemetry", () => {
       OPTS,
     )
     expect(out).toContain("idle 1m30")
+  })
+
+  it("shows a quota wait, not idle, for a worker in a long wait (SPEC-FLEET-8)", () => {
+    const progress = {
+      tools: 1,
+      tokens: 1,
+      phase: "waiting" as const,
+      lastActivity: "Read: x",
+      lastEventAt: NOW - 90_000,
+      wait: { phase: "waiting_for_quota" as const, resetAt: NOW + 7_140_000 },
+    }
+    const out = renderWidget([rec("A1", "worker", run(progress))], OPTS)
+    expect(out).toContain("quota wait 1h59")
+    expect(out).not.toContain("idle")
+  })
+
+  it("waitText names the wait and the time left", () => {
+    expect(waitText({ phase: "retrying", until: NOW + 45_000 }, NOW)).toBe("retry in 0m45")
+    expect(waitText({ phase: "retrying" }, NOW)).toBe("retrying")
+    expect(waitText({ phase: "waiting_for_quota" }, NOW)).toBe("quota wait")
+    expect(waitText({ phase: "waiting_for_quota", until: NOW + 3_600_000 }, NOW)).toBe(
+      "quota wait 1h00",
+    )
   })
 
   it("shows thinking and writing phases", () => {

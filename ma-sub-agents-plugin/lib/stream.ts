@@ -67,6 +67,34 @@ export interface StreamResult {
   readonly cacheWriteTokens: number
 }
 
+/**
+ * A wait that the worker reported with a `status` line (SPEC-FLEET-8): a
+ * retry backoff or a provider quota wait. Core repeats the line every 30 s
+ * (`heartbeat: true`) while the wait is open, so the worker stays alive.
+ */
+export interface StreamWait {
+  readonly phase: "retrying" | "waiting_for_quota"
+  /** Quota reset time, epoch ms (`waiting_for_quota`). */
+  readonly resetAt?: number
+  /** Epoch ms when the wait ends: the line `ts` plus `nextDelayMs`. */
+  readonly until?: number
+  /** Short cause code (the retry tag of the error). */
+  readonly cause?: string
+}
+
+/**
+ * {@link Progress} plus the open wait. The wait rides on the stored progress
+ * object (the supervisor keeps the probe progress as is), so the widget can
+ * show it. Read it with {@link progressWait}.
+ */
+export type WaitProgress = Progress & { readonly wait?: StreamWait }
+
+/** The open wait of a progress value, or `undefined` (see {@link WaitProgress}). */
+export function progressWait(p: Progress): StreamWait | undefined {
+  const w = (p as WaitProgress).wait
+  return w && (w.phase === "retrying" || w.phase === "waiting_for_quota") ? w : undefined
+}
+
 /** A failure the stream reported. */
 export interface StreamError {
   /** The text of the error. Never "" (a CoreError event gets its kind text). */
@@ -88,6 +116,8 @@ export interface StreamState {
   startedAt?: number
   /** Epoch ms of the newest event. Drives the "idle Ns" hint. */
   lastEventAt?: number
+  /** The open wait (from a `status` line), until the next line of work. */
+  wait?: StreamWait
   /** The newest `turn_started.turn`. */
   turns: number
   tools: number
@@ -252,6 +282,11 @@ interface MaybeLine {
   /** A CoreError event: message "" and `{kind, fields}`. */
   error?: unknown
   outcome?: string
+  // status
+  phase?: string
+  resetAt?: number
+  nextDelayMs?: number
+  cause?: string
 }
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0)
@@ -282,6 +317,24 @@ function pushActivity(s: StreamState, a: StreamActivity): void {
   if (s.activity.length > ACTIVITY_CAP) s.activity.splice(0, s.activity.length - ACTIVITY_CAP)
 }
 
+/**
+ * A `status` line: a wait phase opens (or refreshes) {@link StreamState.wait}.
+ * Each other phase (`running_tool`, `waiting_for_host`) ends it.
+ */
+function applyStatusLine(s: StreamState, e: MaybeLine, ts: number | undefined): void {
+  if (e.phase !== "retrying" && e.phase !== "waiting_for_quota") {
+    delete s.wait
+    return
+  }
+  const delay = typeof e.nextDelayMs === "number" && e.nextDelayMs >= 0 ? e.nextDelayMs : undefined
+  s.wait = {
+    phase: e.phase,
+    ...(typeof e.resetAt === "number" && e.resetAt > 0 ? { resetAt: e.resetAt } : {}),
+    ...(ts !== undefined && delay !== undefined ? { until: ts + delay } : {}),
+    ...(typeof e.cause === "string" && e.cause ? { cause: e.cause } : {}),
+  }
+}
+
 /** Fold one parsed stream line into `s`. Unknown types are ignored. */
 export function applyStreamLine(s: StreamState, e: MaybeLine): void {
   // A second `session_started` is a new run in the same file (a continue that
@@ -295,7 +348,12 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
     if (s.startedAt === undefined) s.startedAt = ts
   }
   const at = ts ?? 0
+  // Any line of work ends an open wait. A notice can come during a wait.
+  if (e.type !== "status" && e.type !== "notice") delete s.wait
   switch (e.type) {
+    case "status":
+      applyStatusLine(s, e, ts)
+      break
     case "session_started":
       if (typeof e.model === "string" && e.model) s.model = e.model
       if (typeof e.provider === "string" && e.provider) s.provider = e.provider
@@ -499,7 +557,7 @@ export function streamEnded(s: StreamState): boolean {
  * The {@link Progress} the fleet stores, from the stream. `undefined` when the
  * stream holds nothing yet (so the transcript fallback can still answer).
  */
-export function streamProgress(s: StreamState): Progress | undefined {
+export function streamProgress(s: StreamState): WaitProgress | undefined {
   if (s.lines === 0) return undefined
   const activity =
     s.phase === "tool" && s.inFlight
@@ -519,6 +577,7 @@ export function streamProgress(s: StreamState): Progress | undefined {
     phase: s.phase,
     ...(s.inFlight ? { toolSince: s.inFlight.since } : {}),
     ...(s.lastEventAt !== undefined ? { lastEventAt: s.lastEventAt } : {}),
+    ...(s.wait ? { wait: s.wait } : {}),
     ...(s.model ? { model: s.model } : {}),
     ...(s.effort ? { effort: s.effort } : {}),
   }
