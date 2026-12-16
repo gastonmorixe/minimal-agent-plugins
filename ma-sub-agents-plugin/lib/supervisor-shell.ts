@@ -22,7 +22,7 @@ import {
   takeNewUrgent,
 } from "./lead-delivery.ts"
 import { pushDigest } from "./lead-outbox.ts"
-import { drainUnreadBatch, mailboxPathFor } from "./mailbox.ts"
+import { commitMailboxCursor, drainUnreadBatch, mailboxPathFor } from "./mailbox.ts"
 import { buildPresenceRows, writeLeadPresence } from "./presence.ts"
 import { type ProbeDeps, probeWorker, streamPathFor } from "./spawn.ts"
 import { type SubagentStore } from "./store.ts"
@@ -173,6 +173,10 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
           source: "subagents:mailbox",
           sessionId: deps.leadSid,
         })
+        // The inject is saved as a user prompt (the lead turn drain gives
+        // nothing while this heartbeat ticks), so the cursor can move now:
+        // a resumed lead must not get the same blocker again (LR).
+        commitMailboxCursor(mailPath, LEAD_READER)
       }
     }
     const fresh = deps.deliverByInject
