@@ -1526,7 +1526,7 @@
                 "type": "array"
               },
               "isolation": {
-                "description": "The context of the sub-agent:\n- `fresh`: only the task and the system prompt of the sub-agent.\n- `fork`: the full history of this session, with the same prompt cache. Use it for a side task that must have your context.\n\nThe default is `fresh`. For `planner`, the default is `fork`.",
+                "description": "The context of the sub-agent:\n- `fresh`: only the task and the system prompt of the sub-agent.\n- `fork`: the full history of this session. Use it for a side task that must have your context.\n\nThe default is `fresh`. For `planner`, the default is `fork`.",
                 "enum": [
                   "fresh",
                   "fork"
@@ -1619,7 +1619,7 @@
           "name": "SubAgentsAgentOutput"
         },
         {
-          "description": "Send and read short messages between the lead and its sub-agents. A sub-agent that runs gets new messages after each tool step. Do not use it for general messages.\n\nThe tool gives a line for `post`, or your messages after `since` for `read`.",
+          "description": "Send and read short messages between the lead and its sub-agents. Do not use it for general messages.\n\nA sub-agent that runs gets a new message when its tool step ends. The lead gets a `blocker` immediately. It sees other types only when it uses `read`.\n\nThe tool gives one line for `post`, or your newest 30 messages for `read`.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -1636,15 +1636,15 @@
                 "type": "string"
               },
               "kind": {
-                "description": "For `post`: `note` (default), `claim`, `blocker`, `handoff` or `continue`. `blocker` starts a lead turn. `continue` starts a stopped sub-agent again, with `body` as its task.",
+                "description": "For `post`: `note` (default), `claim`, `handoff`, `blocker` or `continue`. `blocker` starts a lead turn. `continue` (lead only) starts a stopped sub-agent again, with `body` as its task.",
                 "type": "string"
               },
               "since": {
-                "description": "For `read`: an ISO timestamp. The tool gives only newer messages.",
+                "description": "For `read`: a full ISO time, for example `2026-12-15T11:58:45Z`. The tool gives only newer messages.",
                 "type": "string"
               },
               "to": {
-                "description": "For `post`: a sub-agent id (`A3`), or `*` (default) for all.",
+                "description": "Necessary for `post`: `lead`, a sub-agent id (`A3`), or `*` for each sub-agent that runs at this time.",
                 "type": "string"
               }
             },

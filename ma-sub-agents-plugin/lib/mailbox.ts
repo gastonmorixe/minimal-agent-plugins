@@ -3,10 +3,11 @@
  * shared by a lead and its workers at `<sessionsDir>/<leadSid>.mailbox.jsonl`.
  *
  * This is the typed successor to the old bash-swarm's broadcast/inbox files.
- * It is PULL-based: a worker reads it only when its task tells it to coordinate
- * (via the `Mailbox` tool), which is exactly why it works across processes
- * where a push channel wouldn't. Strictly opt-in and bounded so a fleet doesn't
- * "distract each other with excessive updates" (Anthropic's failure mode).
+ * A worker and the lead get their unread mail by push (a turn-attachment
+ * block, or a lead wake) and can also pull it with the `Mailbox` tool. The
+ * push stays bounded: one block per seam, and only urgent kinds wake the
+ * lead. Opt-in and bounded so a fleet does not "distract each other with
+ * excessive updates" (Anthropic's failure mode).
  *
  * Pure parse/filter + a thin append/read shell.
  *
@@ -33,7 +34,10 @@ import { basename, dirname, join } from "node:path"
 /**
  * The message kinds that the SubAgentsMailbox `kind` param names. The field
  * stays free-form (the handler keeps any string); these are the documented
- * values, and `DEFAULT_MAIL_KIND` is the one the handler sets.
+ * values, and `DEFAULT_MAIL_KIND` is the one the handler sets. The tool text
+ * names exactly these (S3 M4, review J6): `steer`, `resume` and `interrupt`
+ * are accepted by the code, for an old caller, and the tool text does not
+ * show them. `resumed` is reserved for the audit record of a `continue`.
  */
 export const MAIL_KINDS = ["note", "claim", "blocker", "handoff", "continue"] as const
 
@@ -384,7 +388,12 @@ function passOf(path: string, me: string, limit = MAX_DRAIN_BYTES): Pass | undef
     return undefined
   }
   const state = stateFor(path, me)
-  if (size < state.offset) state.offset = 0
+  if (size < state.offset) {
+    // The mailbox was replaced by a smaller file (E9): both go to 0, or new
+    // broadcasts below the old floor would be skipped with no show.
+    state.offset = 0
+    state.broadcastFloor = 0
+  }
   const offset = state.offset
   if (size === offset) return { state, lines: [], endOffset: offset, clipped: false }
   const length = Math.min(size - offset, limit)
@@ -583,15 +592,25 @@ function keysFrom(path: string, from: number): Set<string> {
     return out
   }
   if (size <= from) return out
-  const buf = readRange(path, from, Math.min(size - from, MAX_DRAIN_BYTES))
-  if (!buf) return out
-  let pos = 0
-  for (;;) {
-    const nl = buf.indexOf(0x0a, pos)
-    if (nl < 0) break
-    const [m] = parseMailbox(buf.subarray(pos, nl).toString("utf-8"))
-    if (m) out.add(mailKey(m))
-    pos = nl + 1
+  // The whole range is scanned, chunk by chunk: a `shown` key past one read
+  // window would be dropped on commit and that mail pushed again (review
+  // R3). A chunk ends at a newline, so no line is cut in two.
+  const chunkBytes = 65536
+  let pos = from
+  while (pos < size) {
+    const chunk = readRange(path, pos, Math.min(chunkBytes, size - pos))
+    if (!chunk || chunk.length === 0) break
+    const lastNl = chunk.lastIndexOf(0x0a)
+    if (lastNl < 0) break
+    let at = 0
+    for (;;) {
+      const nl = chunk.indexOf(0x0a, at)
+      if (nl < 0 || nl > lastNl) break
+      const [m] = parseMailbox(chunk.subarray(at, nl).toString("utf-8"))
+      if (m) out.add(mailKey(m))
+      at = nl + 1
+    }
+    pos += lastNl + 1
   }
   return out
 }

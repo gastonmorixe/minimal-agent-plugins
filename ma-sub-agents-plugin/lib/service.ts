@@ -737,7 +737,7 @@ export async function resumeAgent(
   const rec = deps.store.get(id)
   if (!rec) return err(`unknown sub-agent ${id}`)
   if (isActive(rec.status)) {
-    return err(`sub-agent ${id} is already running. Send a steer mailbox message instead.`)
+    return err(`sub-agent ${id} is already running. Post a message to it instead.`)
   }
   const text = followUp.trim()
   if (text.length === 0) return err("follow-up message is empty")

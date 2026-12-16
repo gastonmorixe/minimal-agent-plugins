@@ -20,16 +20,16 @@ Disable the whole plugin with `MINIMAL_AGENT_DISABLE_SUBAGENTS=1`.
 The host adds the plugin prefix, so the model sees the tools as
 `SubAgentsSpawnAgent`, `SubAgentsListAgents`, and so on.
 
-| Tool           | Who calls it | What it does                                                                                      |
-| -------------- | ------------ | ------------------------------------------------------------------------------------------------- |
-| `SpawnAgent`   | lead         | Starts a worker. Returns its handle (`A1`, `A2`, …), label and isolation tier.                    |
-| `ListAgents`   | lead         | The whole fleet, one line per worker.                                                             |
-| `AgentStatus`  | lead         | One worker in detail: model, status, what it is doing now, session id, task.                      |
-| `AgentOutput`  | lead         | A bounded tail of a worker's recent activity: tool calls, failed calls, notices, live text.       |
-| `AgentResult`  | lead         | The distilled deliverable of a finished worker. The only worker content that enters lead context. |
-| `StopAgent`    | lead         | Cancels a worker and kills its process.                                                           |
-| `Mailbox`      | both         | Opt-in notes between the lead and its workers (claim a file, flag a blocker, hand off a finding). |
-| `ReportResult` | worker       | The worker's last act: hands back `summary`, `artifacts`, `incomplete`, and `deliverables`.       |
+| Tool           | Who calls it | What it does                                                                                                                                          |
+| -------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SpawnAgent`   | lead         | Starts a worker. Returns its handle (`A1`, `A2`, …), label and isolation tier.                                                                        |
+| `ListAgents`   | lead         | The whole fleet, one line per worker.                                                                                                                 |
+| `AgentStatus`  | lead         | One worker in detail: model, status, what it is doing now, session id, task.                                                                          |
+| `AgentOutput`  | lead         | A bounded tail of a worker's recent activity: tool calls, failed calls, notices, live text.                                                           |
+| `AgentResult`  | lead         | The distilled deliverable of a finished worker. The only worker content that enters lead context.                                                     |
+| `StopAgent`    | lead         | Cancels a worker and kills its process.                                                                                                               |
+| `Mailbox`      | both         | Opt-in notes between the lead and its workers (claim a file, flag a blocker, hand off a finding). The lead gets only blocker and interrupt by a push. |
+| `ReportResult` | worker       | The worker's last act: hands back `summary`, `artifacts`, `incomplete`, and `deliverables`.                                                           |
 
 `ReportResult` is available only inside a worker (it needs the result path the
 lead puts in the worker's env).

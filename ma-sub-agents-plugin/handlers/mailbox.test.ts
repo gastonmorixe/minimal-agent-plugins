@@ -5,7 +5,7 @@
  * @module sub-agents/handlers/mailbox.test
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -55,18 +55,46 @@ function ctx(input: Record<string, unknown>): TUIContext {
 }
 
 describe("Mailbox post", () => {
+  /** A fleet with one running worker, so a lead `*` post has a recipient. */
+  function seedRunningA1(): void {
+    const sessionsDir = resolveSessionsDir({ MINIMAL_AGENT_HOME: dir })
+    new SubagentStore("lead-sid", { dir: sessionsDir }).upsert({
+      id: subagentId("A1"),
+      sid: sessionId("9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a6978"),
+      label: "w",
+      type: "inline",
+      model: "m",
+      task: "t",
+      isolation: "fresh",
+      workspace: "inherit-cwd",
+      spawnedAt: "2026-12-15T10:00:00.000Z",
+      status: {
+        kind: "running",
+        pid: 999999,
+        startedAt: "2026-12-15T10:00:00.000Z",
+        progress: { tools: 0, tokens: 0 },
+      },
+      depth: 1,
+      leadSid: sessionId("lead-sid"),
+    })
+  }
+
   it("renders the sent body in the display and the kind in the header", async () => {
+    seedRunningA1()
     const res = await mailbox(
       ctx({ action: "post", to: "*", kind: "handoff", body: "stop editing foo.ts" }),
     )
     expect(res.is_error).toBeFalsy()
-    expect(res.content).toContain("Posted to all sub-agents as lead.")
+    expect(res.content).toBe(
+      "Posted to the 1 sub-agent that runs now: A1. It gets it when its current tool step ends.",
+    )
     expect(res.display).toContain("stop editing foo.ts")
     expect(res.displayHeader).toContain("[handoff]")
   })
 
   it("keeps a multi-line body visible", async () => {
-    const res = await mailbox(ctx({ action: "post", to: "*", body: "line one\nline two" }))
+    const c = ctx({ action: "post", to: "lead", body: "line one\nline two" })
+    const res = await mailbox({ ...c, env: { ...c.env, [ENV_ID]: "A1" } })
     expect(res.display).toContain("line one")
     expect(res.display).toContain("line two")
   })
@@ -124,7 +152,9 @@ describe("Mailbox continue: the resumed audit record (S1 F11)", () => {
       leadCtx({ action: "post", to: "A1", kind: "continue", body: "next step" }),
     )
     expect(res.is_error).toBeFalsy()
-    expect(res.content).toContain("Resumed A1")
+    expect(res.content).toBe(
+      `Started A1 again (inline, sid ${CHILD_SID}). Your message is its next task. Its result comes between turns when it stops.`,
+    )
     const records = readMailbox(mailPath)
     expect(records.length).toBe(1)
     expect(records[0]).toMatchObject({ from: "lead", to: "A1", kind: "resumed", body: "next step" })
@@ -267,15 +297,24 @@ describe("Mailbox post: recipient check (S3 M9)", () => {
     expect(count(path)).toBe(0)
     const l = await mailbox(ctx({ action: "post", to: "A2", body: "for later" }))
     expect(l.is_error).toBeFalsy()
+    // S3 M3 + M9 step 7: the lead may post to an ended worker, and the reply warns.
+    expect(l.content).toBe(
+      "Posted to A2, but A2 is done. A2 gets it only if you start it again with kind continue.",
+    )
     expect(count(path)).toBe(1)
   })
 
-  it("T9.7 (review R1): a post with no to is a broadcast to *", async () => {
-    const path = seedFleet([["A1", RUN]])
+  it("T9.7: a post with no to is an error and writes nothing", async () => {
+    const path = seedFleet([["A2", RUN]])
     const res = await mailbox(asWorker("A1", { action: "post", body: "report" }))
-    expect(res.is_error).toBeFalsy()
-    expect(res.content).toContain("Posted to all sub-agents as A1.")
-    expect(readMailbox(path).map((m) => m.to)).toEqual(["*"])
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe(
+      "Mailbox post: to is necessary. Use lead, * or a sub-agent id. Nothing was posted.",
+    )
+    expect(count(path)).toBe(0)
+    const lead = await mailbox(ctx({ action: "post", body: "report" }))
+    expect(lead.is_error).toBe(true)
+    expect(count(path)).toBe(0)
   })
 
   it("R4: one ended peer uses is, two use are", async () => {
@@ -325,7 +364,8 @@ describe("Mailbox read: since (S3 M6)", () => {
   })
 
   it("T6.2: a since with Z and no ms keeps a message later in the same second", async () => {
-    await mailbox(ctx({ action: "post", to: "*", body: "now" }))
+    const c = ctx({ action: "post", to: "lead", body: "now" })
+    await mailbox({ ...c, env: { ...c.env, [ENV_ID]: "A1" } })
     const since = `${new Date(Date.now() - 1000).toISOString().slice(0, 19)}Z`
     const res = await mailbox(ctx({ action: "read", since }))
     expect(res.is_error).toBeFalsy()
@@ -396,5 +436,203 @@ describe("Mailbox read: flags and marks (S3 M5, M1)", () => {
     expect((await mailbox(worker({ action: "read" }))).content).toBe("No messages for A1.")
     const since = await mailbox(worker({ action: "read", since: "2026-12-15T11:58:45.000Z" }))
     expect(since.content).toBe("No messages for A1 after 2026-12-15T11:58:45.000Z.")
+  })
+})
+
+describe("Mailbox post: reply strings (S3 M3)", () => {
+  const LEAD_SID = "lead-sid"
+  const RUN: SubagentRecord["status"] = {
+    kind: "running",
+    pid: 999999,
+    startedAt: "2026-12-15T10:00:00.000Z",
+    progress: { tools: 0, tokens: 0 },
+  }
+  const QUEUED: SubagentRecord["status"] = { kind: "queued" }
+  const DONE: SubagentRecord["status"] = {
+    kind: "done",
+    endedAt: "2026-12-15T10:01:00.000Z",
+    result: { short: "r", tokens: 1, tools: 1 },
+  }
+  const STOPPED: SubagentRecord["status"] = {
+    kind: "stopped",
+    endedAt: "2026-12-15T10:01:00.000Z",
+    reason: "lead",
+  }
+  function fleet(records: Array<[string, SubagentRecord["status"]]>): string {
+    const sessionsDir = resolveSessionsDir({ MINIMAL_AGENT_HOME: dir })
+    const store = new SubagentStore(LEAD_SID, { dir: sessionsDir })
+    for (const [id, status] of records) {
+      store.upsert({
+        id: subagentId(id),
+        sid: sessionId(`9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a69${id.slice(1).padStart(2, "0")}`),
+        label: "w",
+        type: "inline",
+        model: "m",
+        task: "t",
+        isolation: "fresh",
+        workspace: "inherit-cwd",
+        spawnedAt: "2026-12-15T10:00:00.000Z",
+        status,
+        depth: 1,
+        leadSid: sessionId(LEAD_SID),
+      })
+    }
+    return mailboxPathFor(sessionsDir, LEAD_SID)
+  }
+  function asWorker(id: string, input: Record<string, unknown>): TUIContext {
+    const c = ctx(input)
+    return { ...c, env: { ...c.env, [ENV_ID]: id } }
+  }
+  function okReply(res: { content: string; is_error?: boolean }): string {
+    expect(res.is_error).toBeFalsy()
+    expect(res.content).not.toContain("Delivered")
+    expect(res.content).not.toContain("Queued")
+    return res.content
+  }
+
+  it("T3.1: to a running worker", async () => {
+    fleet([["A3", RUN]])
+    const res = await mailbox(ctx({ action: "post", to: "A3", body: "x" }))
+    expect(okReply(res)).toBe("Posted to A3. A3 gets it when its current tool step ends.")
+  })
+
+  it("T3.1: to a worker that has not started", async () => {
+    fleet([["A3", QUEUED]])
+    const res = await mailbox(ctx({ action: "post", to: "A3", body: "x" }))
+    expect(okReply(res)).toBe("Posted to A3. A3 gets it when it starts.")
+  })
+
+  it("T3.1: lead to a terminal worker, kind not continue (M9 step 7)", async () => {
+    fleet([
+      ["A3", DONE],
+      ["A4", STOPPED],
+    ])
+    const done = await mailbox(ctx({ action: "post", to: "A3", body: "x" }))
+    expect(okReply(done)).toBe(
+      "Posted to A3, but A3 is done. A3 gets it only if you start it again with kind continue.",
+    )
+    const stopped = await mailbox(ctx({ action: "post", to: "A4", kind: "note", body: "x" }))
+    expect(okReply(stopped)).toBe(
+      "Posted to A4, but A4 is stopped. A4 gets it only if you start it again with kind continue.",
+    )
+  })
+
+  it("T3.1: lead to * lists only the sub-agents that run now", async () => {
+    fleet([
+      ["A4", RUN],
+      ["A7", RUN],
+      ["A8", DONE],
+    ])
+    const res = await mailbox(ctx({ action: "post", to: "*", body: "x" }))
+    expect(okReply(res)).toBe(
+      "Posted to the 2 sub-agents that run now: A4, A7. Each gets it when its current tool step ends.",
+    )
+  })
+
+  it("T3.1: lead to * with none running is an error and writes nothing", async () => {
+    const path = fleet([["A8", DONE]])
+    const res = await mailbox(ctx({ action: "post", to: "*", body: "x" }))
+    expect(res.is_error).toBe(true)
+    expect(res.content).toBe("Mailbox post: no sub-agent runs now, so nothing was posted.")
+    expect(readMailbox(path)).toEqual([])
+  })
+
+  it("T3.1: worker to * counts the other running workers and says read for the lead", async () => {
+    fleet([
+      ["A1", RUN],
+      ["A4", RUN],
+      ["A7", RUN],
+      ["A9", DONE],
+    ])
+    const res = await mailbox(asWorker("A1", { action: "post", to: "*", body: "x" }))
+    expect(okReply(res)).toBe(
+      "Posted to the 2 other sub-agents that run now: A4, A7. The lead sees it only when it calls read.",
+    )
+  })
+
+  it("T3.1: a lead anchored * post lists at most 10 ids, then and N more", async () => {
+    const many: Array<[string, SubagentRecord["status"]]> = []
+    for (let i = 1; i <= 12; i++) many.push([`A${i}`, RUN])
+    fleet(many)
+    const res = await mailbox(ctx({ action: "post", to: "*", body: "x" }))
+    expect(okReply(res)).toBe(
+      "Posted to the 12 sub-agents that run now: A1, A2, A3, A4, A5, A6, A7, A8, A9, A10 and 2 more. Each gets it when its current tool step ends.",
+    )
+  })
+
+  it("T3.1: worker to lead with kind blocker", async () => {
+    fleet([["A1", RUN]])
+    const res = await mailbox(
+      asWorker("A1", { action: "post", to: "lead", kind: "blocker", body: "x" }),
+    )
+    expect(okReply(res)).toBe("Posted to the lead. A blocker starts a lead turn.")
+  })
+
+  it("T3.1: worker to lead with another kind", async () => {
+    fleet([["A1", RUN]])
+    const res = await mailbox(asWorker("A1", { action: "post", to: "lead", body: "x" }))
+    expect(okReply(res)).toBe(
+      "Posted to the lead. The lead sees a note only when it calls read. Put your findings in SubAgentsReportResult. Use kind blocker only when you cannot continue without the lead.",
+    )
+  })
+
+  it("T3.1: lead continue to an active worker did not start it again", async () => {
+    fleet([["A3", RUN]])
+    const res = await mailbox(ctx({ action: "post", to: "A3", kind: "continue", body: "x" }))
+    expect(okReply(res)).toBe(
+      "A3 still runs, so continue did not start it again. Posted to A3. A3 gets it when its current tool step ends.",
+    )
+  })
+})
+
+describe("Mailbox tool text (S3 M4, T4.1 to T4.4)", () => {
+  const manifest = JSON.parse(
+    readFileSync(join(import.meta.dir, "..", "manifest.json"), "utf-8"),
+  ) as {
+    headless: {
+      tools: Array<{
+        id: string
+        trigger: {
+          tool: {
+            name: string
+            description: string
+            input_schema: { properties: Record<string, { description: string }> }
+          }
+        }
+      }>
+    }
+  }
+  const tool = manifest.headless.tools.find((t) => t.id === "mailbox")?.trigger.tool
+  const props = tool?.input_schema.properties ?? {}
+  const DESCRIPTION =
+    "Send and read short messages between the lead and its sub-agents. Do not use it for general messages.\n\nA sub-agent that runs gets a new message when its tool step ends. The lead gets a `blocker` immediately. It sees other types only when it uses `read`.\n\nThe tool gives one line for `post`, or your newest 30 messages for `read`."
+
+  it("T4.1: the four strings are the spec strings", () => {
+    expect(tool?.description).toBe(DESCRIPTION)
+    expect(props.to?.description).toBe(
+      "Necessary for `post`: `lead`, a sub-agent id (`A3`), or `*` for each sub-agent that runs at this time.",
+    )
+    expect(props.kind?.description).toBe(
+      "For `post`: `note` (default), `claim`, `handoff`, `blocker` or `continue`. `blocker` starts a lead turn. `continue` (lead only) starts a stopped sub-agent again, with `body` as its task.",
+    )
+    expect(props.since?.description).toBe(
+      "For `read`: a full ISO time, for example `2026-12-15T11:58:45Z`. The tool gives only newer messages.",
+    )
+  })
+
+  it("T4.3: the kind text does not name interrupt or steer", () => {
+    const kind = props.kind?.description ?? ""
+    expect(kind).not.toContain("interrupt")
+    expect(kind).not.toContain("steer")
+    expect(props.to?.description).not.toContain("(default)")
+  })
+
+  it("T4.4: no plugin source calls the mailbox PULL-based", () => {
+    const files = [
+      join(import.meta.dir, "..", "lib", "mailbox.ts"),
+      join(import.meta.dir, "mailbox.ts"),
+      join(import.meta.dir, "..", "README.md"),
+    ]
+    for (const f of files) expect(readFileSync(f, "utf-8")).not.toContain("PULL-based")
   })
 })

@@ -241,7 +241,7 @@ export function buildSpawnPlan(input: SpawnInput): Result<SpawnPlan> {
   // `fork`: resume the LEAD's session so its history forks into the child's
   // pinned sid (the agent's resume path forks srcSid → getSessionId(), and
   // `--session-id` pins getSessionId() to the child). This inherits the lead's
-  // context AND shares its prompt cache, with no extra core machinery. `fresh`
+  // context, with no extra core machinery. `fresh`
   // opens a brand-new session with only the task. Both pin `--session-id` so
   // the supervisor knows the sid up front. A continue (`resumeChildSid`)
   // resumes the child's own sid IN PLACE with `--resume-same-sid`: the store

@@ -80,8 +80,12 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  *
  * 2026-12-08 sub-agent tools incident: the SpawnAgent `agent` and `system`
  * texts name the tools of each type: 7569 to 7592 words.
+ *
+ * 2026-12-15 S3 commit 5 (mailbox semantics): SubAgentsMailbox 109 to 134
+ * words (M4 texts), and the isolation text drops ", with the same prompt
+ * cache" (S5 step 0, -5): 7592 to 7617 words.
  */
-export const TOOL_BLOCK_WORDS = 7592
+export const TOOL_BLOCK_WORDS = 7617
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -148,7 +152,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   SubAgentsAgentResult: 91,
   SubAgentsAgentStatus: 60,
   SubAgentsListAgents: 55,
-  SubAgentsMailbox: 109,
+  SubAgentsMailbox: 134,
   // SubAgentsReportResult: worker-only (ships to every worker), not in a golden.
   SubAgentsReportResult: 174,
   SubAgentsSpawnAgent: 563,
@@ -442,6 +446,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "sub-agent tools incident (a `worker` had no WebSearch and used curl): the `agent` text names the tools of each type and says no type gives all the lead tools (+16). The `system` text says it does not replace the tools of the type (+7)",
   },
+  {
+    tool: "SubAgentsMailbox",
+    from: 109,
+    to: 134,
+    date: "2026-12-15",
+    reason:
+      "S3 M4 + M10: the lead push rule, the `to` fact that `*` reaches each sub-agent that runs now, and the `since` form are facts the model must have (review J2, J3)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -516,6 +528,13 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-12-08",
     reason:
       "sub-agent tools incident: 7569 to 7592, SubAgentsSpawnAgent 540 to 563 (the `agent` text names the tools of each type, the `system` text keeps the tools of the type). See the RAISES row",
+  },
+  {
+    from: 6842,
+    to: 7617,
+    date: "2026-12-15",
+    reason:
+      'S3 commit 5: SubAgentsMailbox 109 to 134 (M4 texts), and the isolation text drops ", with the same prompt cache" (S5 step 0, -5). See the RAISES row',
   },
 ]
 

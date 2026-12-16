@@ -807,7 +807,7 @@ describe("Phase 3: push mailbox steering, resume, wave coalescing, and headless 
       agent: { sessionId: LEAD },
     } as unknown as TUIContext
     const res = await mailboxHandler(ctx)
-    expect(res.content).toContain("Delivered automatically on its next tool round")
+    expect(res.content).toBe("Posted to A1. A1 gets it when its current tool step ends.")
     const raw = readFileSync(mailboxPathFor(sessionsDir, LEAD), "utf-8")
     expect(raw).toContain('"id":"m-')
   })
