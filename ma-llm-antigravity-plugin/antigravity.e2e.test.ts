@@ -7,8 +7,8 @@
  * 1. The stored credential refreshes: the `agy` consumer client returns 200
  *    and an hour of life.
  * 2. The token file that `agy` wrote imports with no new consent.
- * 3. `loadCodeAssist` resolves the project and the catalog lists the Gemini,
- *    Claude and GPT-OSS families.
+ * 3. `loadCodeAssist` resolves the project and the catalog lists the Gemini
+ *    and Claude families.
  * 4. A streamed turn runs for one model of each family, and a Gemini tool loop
  *    closes: the model calls the tool, the result goes back, the answer comes.
  *
@@ -137,7 +137,6 @@ function turn(
 const TEXT_CASES: ReadonlyArray<{ modelId: string; effort?: string }> = [
   { modelId: "gemini-4-neon", effort: "low" },
   { modelId: "claude-sonnet-5-5", effort: "low" },
-  { modelId: "gpt-oss-120b-medium" },
 ]
 
 describeLive("antigravity live", () => {
@@ -162,7 +161,6 @@ describeLive("antigravity live", () => {
     expect(ids.some((id) => id.startsWith("gemini-4-neon"))).toBe(true)
     expect(ids.some((id) => id.startsWith("claude-opus-5-5"))).toBe(true)
     expect(ids.some((id) => id.startsWith("claude-sonnet-5-5"))).toBe(true)
-    expect(ids.some((id) => id.startsWith("gpt-oss-120b"))).toBe(true)
     console.log(`static catalog: ${ids.length} models`)
   })
 

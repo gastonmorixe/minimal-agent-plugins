@@ -275,7 +275,7 @@ describe("JSON schema on the wire", () => {
 })
 
 describe("structured outputs flag and validation", () => {
-  const GEMINI_4 = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"]
+  const GEMINI_4 = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
 
   it("marks the Gemini 4 family rows, and validate accepts json_schema on them", () => {
     for (const id of GEMINI_4) {
@@ -297,7 +297,7 @@ describe("structured outputs flag and validation", () => {
     const unproven = [
       "claude-sonnet-5-5",
       "claude-opus-5-5",
-      "gpt-oss-120b-medium",
+      "gemini-nano-banana-3",
       "gemini-pro-orchestrator",
       "gemini-4-hydrogen-tiered-high",
       "gemini-4-hydrogen-sonar",

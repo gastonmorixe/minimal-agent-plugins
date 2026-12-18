@@ -34,6 +34,7 @@ export {
   CAPS_GEMINI_FLASH_LITE,
   CAPS_GPT_OSS,
   CAPS_IMAGE_GEN,
+  CAPS_IMAGE_GEN_128K,
   CAPS_TAB,
 } from "./capabilities.ts"
 export { antigravityInputMimeTypes, antigravityMediaLimits } from "./input-formats.ts"

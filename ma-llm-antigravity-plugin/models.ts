@@ -18,7 +18,7 @@
  *    level suffix (`gpt-oss-120b-medium`), else no effort picker.
  *
  * Two sources, one builder: `ANTIGRAVITY_MODELS` comes from the static
- * snapshot of 2026-11-25, and `antigravitySpecsFromCatalog` builds the same
+ * snapshot of 2026-12-12, and `antigravitySpecsFromCatalog` builds the same
  * rows from a live `fetchAvailableModels` response, so a family that appears
  * after this release still works.
  *
@@ -37,6 +37,7 @@ import {
   CAPS_GEMINI_FLASH_LITE,
   CAPS_GPT_OSS,
   CAPS_IMAGE_GEN,
+  CAPS_IMAGE_GEN_128K,
   withEffort,
   withStructuredOutputs,
 } from "./capabilities.ts"
@@ -110,7 +111,7 @@ export interface AntigravityModelGroup {
   defaultEffort: string
 }
 
-// Snapshot of 2026-11-25 (evidence/fetchAvailableModels.json, flows[0]).
+// Snapshot of 2026-12-12 (live fetchAvailableModels).
 // tab_* rows are omitted: they speak an XML tool dialect that this adapter
 // does not encode.
 const SNAPSHOT: CatalogSnapshotRow[] = [
@@ -127,13 +128,7 @@ const SNAPSHOT: CatalogSnapshotRow[] = [
   row("gemini-3.1-flash-image", "Gemini 3.1 Flash Image", 65536, 65536),
   row("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", 1048576, 65535),
   row("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 1048576, 65535),
-  row("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)", 1048576, 65536),
-  row("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)", 1048576, 65536),
-  row("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)", 1048576, 65536),
   row("gemini-3.8-flash-tiered", "Gemini 3.8 Flash (Tiered)", 1048576, 65536),
-  row("gemini-4-argon-high", "Gemini 4 Argon (High)", 1048576, 65536),
-  row("gemini-4-argon-low", "Gemini 4 Argon (Low)", 1048576, 65536),
-  row("gemini-4-argon-medium", "Gemini 4 Argon (Medium)", 1048576, 65536),
   row("gemini-4-carbon-high", "Gemini 4 Carbon (High)", 1048576, 262144),
   row("gemini-4-carbon-low", "Gemini 4 Carbon (Low)", 1048576, 262144),
   row("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", 1048576, 262144),
@@ -149,33 +144,23 @@ const SNAPSHOT: CatalogSnapshotRow[] = [
   row("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", 1048576, 262144),
   row("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)", 1048576, 262144),
   row("gemini-flash-worker-agy", "Gemini 4 Hydrogen (Orchestrator)", 1048576, 262144),
+  row("gemini-nano-banana-3", "Nano Banana 3", 131072, 65536),
   row("gemini-pro-orchestrator", "Orchestrator (Carbon)", 1048576, 262144),
   row("gemini-pro-orchestrator-argon", "Orchestrator (Argon)", 1048576, 65536),
   row("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", 1048576, 262144),
-  {
-    id: "gpt-oss-120b-medium",
-    name: "GPT-OSS 120B (Medium)",
-    max: 131072,
-    out: 32768,
-    prov: "MODEL_PROVIDER_OPENAI",
-    img: false,
-  },
 ]
 
 const LMH = ["low", "medium", "high"]
 const LMHX = ["low", "medium", "high", "xhigh"]
 
-// `groupedModels` of the same snapshot, in catalog order. Only neon and
-// hydrogen list xhigh. `gemini-3.8-flash` is placed last: agy 1.5.18 marks it
-// "Leaving Soon" (2026-11-30) in favor of Hydrogen.
+// `groupedModels` of the same snapshot (2026-12-12), in catalog order. Only
+// neon and hydrogen list xhigh.
 const SNAPSHOT_GROUPS: ReadonlyArray<{ base: string; name: string; levels: string[] }> = [
   { base: "gemini-4-neon", name: "Gemini 4 Neon", levels: LMHX },
   { base: "claude-opus-5-5", name: "Claude Opus 5.5", levels: LMH },
   { base: "gemini-4-carbon", name: "Gemini 4 Carbon", levels: LMH },
   { base: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", levels: LMHX },
   { base: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", levels: LMH },
-  { base: "gemini-4-argon", name: "Gemini 4 Argon", levels: LMH },
-  { base: "gemini-3.8-flash", name: "Gemini 3.8 Flash", levels: LMH },
 ]
 
 /** A vision row of the snapshot. `prov` is the suffix of `MODEL_PROVIDER_*`. */
@@ -190,7 +175,7 @@ export type ModelFamily = "gemini" | "claude" | "gpt-oss" | "image" | "unknown"
 export function antigravityFamily(modelId: string): ModelFamily {
   if (modelId.includes("claude")) return "claude"
   if (modelId.includes("gpt-oss")) return "gpt-oss"
-  if (modelId.includes("image")) return "image"
+  if (modelId.includes("image") || modelId.includes("nano-banana")) return "image"
   if (modelId.startsWith("gemini")) return "gemini"
   return "unknown"
 }
@@ -207,11 +192,19 @@ export function thinkingSuffixOf(modelId: string): string | undefined {
  * Flash Lite is tested first: `gemini-3.1-flash-lite` has "3." and a 65535
  * output limit, and it is not a Gemini 3 Flash.
  */
-export function antigravityCapabilitiesFor(row: { id: string; out: number }): Capabilities {
+export function antigravityCapabilitiesFor(row: {
+  id: string
+  out: number
+  max?: number
+}): Capabilities {
   const family = antigravityFamily(row.id)
   if (family === "claude") return CAPS_CLAUDE_VERTEX
   if (family === "gpt-oss") return CAPS_GPT_OSS
-  if (family === "image") return CAPS_IMAGE_GEN
+  if (family === "image") {
+    return row.id === "gemini-nano-banana-3" || (row.max ?? 0) >= 131_072
+      ? CAPS_IMAGE_GEN_128K
+      : CAPS_IMAGE_GEN
+  }
   if (row.id.includes("flash-lite")) return CAPS_GEMINI_FLASH_LITE
   if (row.out >= 262_144) return CAPS_GEMINI_4
   if (row.out >= 65_536 && row.id.includes("flash")) return CAPS_GEMINI_3_FLASH
@@ -229,6 +222,7 @@ function singleEffortLevels(id: string): string[] {
 interface NormalRow {
   id: string
   name: string
+  max?: number
   out: number
   img: boolean
   recommended?: boolean
@@ -343,6 +337,7 @@ function normalFromCatalog(id: string, r: CatalogModelRow): NormalRow {
   return {
     id,
     name: r.displayName ?? id,
+    max: r.maxTokens,
     out: r.maxOutputTokens ?? 65_536,
     img: r.supportsImages ?? true,
     recommended: r.recommended,

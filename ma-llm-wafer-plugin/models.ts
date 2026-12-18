@@ -11,13 +11,14 @@
  * activation time via `registerWaferModels()`.
  *
  * Catalog snapshot: live `GET https://pass.wafer.ai/v1/models` as of
- * 2026-11-18 (13 entries, all with a `wafer` metadata block, all
+ * 2026-12-12 (13 entries, all with a `wafer` metadata block, all
  * registered). Only entries with a `wafer` metadata block are registered.
  * Wafer serves dated checkpoints (`-0423`, `-1017`) as distinct SKUs with
  * their own rates, so they register as separate models. Ids that left the
- * live list (`GLM-5.1`, `Kimi-K2.6`, `MiniMax-M3`, `glm5.2-fast`,
- * `kimi-k3-fast`) are removed: this plugin has no former-id mechanism, and an
- * unknown id still works on the wire through {@link registerWaferModel}.
+ * live list (`GLM-5.1`, `Kimi-K2.6`, `MiniMax-M3`, `MiniMax-M3.1-Flash`,
+ * `glm5.2-fast`, `kimi-k3-fast`) are removed: this plugin has no former-id
+ * mechanism, and an unknown id still works on the wire through
+ * {@link registerWaferModel}.
  *
  * @module llm/providers/wafer/models
  */
@@ -37,7 +38,6 @@ import {
   CAPS_GLM_5_3_FLASH,
   CAPS_KIMI_K3,
   CAPS_KIMI_K3_1_PRO,
-  CAPS_MINIMAX_M3_1_FLASH,
   CAPS_QWEN3_8_27B,
 } from "./capabilities.ts"
 import {
@@ -53,7 +53,6 @@ import {
   PRICING_KIMI_K3,
   PRICING_KIMI_K3_1_PRO,
   PRICING_KIMI_K3_1_PRO_US,
-  PRICING_MINIMAX_M3_1_FLASH,
   PRICING_QWEN3_8_27B,
   PRICING_WAFER_GENERIC,
 } from "./pricing.ts"
@@ -83,8 +82,9 @@ export interface WaferPricing {
 }
 
 /**
- * Built-in model catalog. Each entry is a model advertised by the live
- * `GET /v1/models` endpoint (with a `wafer` block) as of 2026-11-18.
+ * Built-in model catalog (13 entries). Each entry is a model advertised by the
+ * live `GET /v1/models` endpoint (with a `wafer` block) as of 2026-12-12.
+ * `MiniMax-M3.1-Flash` was retired and removed from the live list.
  * The first entry is the default. Role tags: scout = `cheap` + `scout`
  * (GLM-5.3-Flash), balanced = `balanced` (GLM-5.2), deep = `flagship` +
  * `deep` (GLM-5.3).
@@ -121,23 +121,16 @@ const BUILTIN_MODELS = [
   {
     id: "Kimi-K3.1-Pro",
     displayName: "Kimi-K3.1-Pro (Wafer)",
-    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context"],
+    tags: ["wafer", "openai-compatible", "reasoning", "vision"],
     capabilities: CAPS_KIMI_K3_1_PRO,
     pricing: PRICING_KIMI_K3_1_PRO,
   },
   {
     id: "Kimi-K3.1-Pro-US",
     displayName: "Kimi-K3.1-Pro (US) (Wafer)",
-    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context"],
+    tags: ["wafer", "openai-compatible", "reasoning", "vision"],
     capabilities: CAPS_KIMI_K3_1_PRO,
     pricing: PRICING_KIMI_K3_1_PRO_US,
-  },
-  {
-    id: "MiniMax-M3.1-Flash",
-    displayName: "MiniMax-M3.1-Flash (Wafer)",
-    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context", "cheap"],
-    capabilities: CAPS_MINIMAX_M3_1_FLASH,
-    pricing: PRICING_MINIMAX_M3_1_FLASH,
   },
   {
     id: "DeepSeek-V4-Pro",

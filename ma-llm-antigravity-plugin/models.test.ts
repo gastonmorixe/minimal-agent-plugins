@@ -36,9 +36,8 @@ import { buildAntigravityBody } from "./request-body.ts"
 import { validateAntigravityRequest } from "./validate.ts"
 
 /**
- * `fetchAvailableModels` of 2026-11-25, reduced to the catalog fields
- * (`research/2026-11-25-antigravity-plugin/evidence/fetchAvailableModels.json`
- * `.flows[0].response`). No account data.
+ * `fetchAvailableModels` of 2026-12-12, reduced to the catalog fields.
+ * No account data.
  */
 const SNAPSHOT_FILE = new URL("./__fixtures__/fetch-available-models.json", import.meta.url)
 
@@ -78,8 +77,6 @@ describe("grouped catalog", () => {
       ["gemini-4-carbon", "low,medium,high", "medium"],
       ["gemini-4-hydrogen", "low,medium,high,xhigh", "medium"],
       ["claude-sonnet-5-5", "low,medium,high", "medium"],
-      ["gemini-4-argon", "low,medium,high", "medium"],
-      ["gemini-3.8-flash", "low,medium,high", "medium"],
     ])
   })
 
@@ -89,7 +86,7 @@ describe("grouped catalog", () => {
       for (const level of g.levels) expect(ids).not.toContain(`${g.base}-${level}`)
     }
     expect(ids).toContain("gemini-4-neon")
-    expect(ids).toContain("gpt-oss-120b-medium")
+    expect(ids).toContain("gemini-nano-banana-3")
     expect(ids).toContain("gemini-4-hydrogen-tiered-high")
     expect(ids).toContain("gemini-pro-orchestrator")
   })
@@ -113,11 +110,30 @@ describe("grouped catalog", () => {
   it("gives a single row no picker, or its one suffix", () => {
     expect(spec("gemini-pro-orchestrator").capabilities.effort.levels).toEqual([])
     expect(spec("gemini-3.5-flash-lite").capabilities.effort.levels).toEqual([])
-    expect(spec("gpt-oss-120b-medium").capabilities.effort.levels).toEqual(["medium"])
+    const banana = spec("gemini-nano-banana-3")
+    expect(banana.capabilities.contextWindow).toBe(131_072)
+    expect(banana.capabilities.maxOutputTokens).toBe(65_536)
+    expect(banana.capabilities.thinking.visible).toBe(false)
+    expect(banana.capabilities.effort.levels).toEqual([])
     expect(spec("gemini-4-hydrogen-tiered-xhigh").capabilities.effort).toEqual({
       levels: ["xhigh"],
       default: "xhigh",
     })
+  })
+
+  it("omits retired models from the static catalog", () => {
+    const retired = [
+      "gemini-4-argon",
+      "gemini-4-argon-low",
+      "gemini-4-argon-medium",
+      "gemini-4-argon-high",
+      "gemini-3.8-flash",
+      "gemini-3.8-flash-low",
+      "gemini-3.8-flash-medium",
+      "gemini-3.8-flash-high",
+      "gpt-oss-120b-medium",
+    ]
+    for (const id of retired) expect(findAntigravityModel(id)).toBeUndefined()
   })
 
   it("boots with the family of the account default", () => {

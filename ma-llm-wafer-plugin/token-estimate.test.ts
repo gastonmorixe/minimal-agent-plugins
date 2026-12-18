@@ -24,14 +24,17 @@ describe("wafer token estimators", () => {
     expect(specs.get("GLM-5.3")?.estimateTokens).toBe(estimatorForFamily("glm"))
     expect(specs.get("Kimi-K3.1-Pro")?.estimateTokens).toBe(estimatorForFamily("kimi"))
     expect(specs.get("DeepSeek-V4-Pro")?.estimateTokens).toBe(estimatorForFamily("deepseek"))
-    expect(specs.get("MiniMax-M3.1-Flash")?.estimateTokens).toBe(estimatorForFamily("minimax"))
+    expect(specs.get("Qwen3.8-27B")?.estimateTokens).toBe(estimatorForFamily("qwen"))
+    expect(specs.get("Ergo")?.estimateTokens).toBe(estimatorForFamily("generic"))
   })
 
   it("gives an ad-hoc model the family of its id, else generic", () => {
     const specs = new Map<string, ProviderModelSpec>()
     registerWaferModel({ id: "Qwen4-Max" }, registrar(specs) as never)
+    registerWaferModel({ id: "MiniMax-M3.1-Flash" }, registrar(specs) as never)
     registerWaferModel({ id: "Mystery-1" }, registrar(specs) as never)
     expect(specs.get("Qwen4-Max")?.estimateTokens).toBe(estimatorForFamily("qwen"))
+    expect(specs.get("MiniMax-M3.1-Flash")?.estimateTokens).toBe(estimatorForFamily("minimax"))
     expect(specs.get("Mystery-1")?.estimateTokens).toBe(estimatorForFamily("generic"))
   })
 })

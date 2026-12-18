@@ -3,7 +3,7 @@
  *
  * Source: `fetchAvailableModels` of the live account
  * (`evidence/fetchAvailableModels.json` in the worktree research folder) and
- * `fetchConfig` for the non-Gemini families. Refreshed 2026-11-25.
+ * `fetchConfig` for the non-Gemini families. Refreshed 2026-12-12.
  *
  * Every model uses one shared wire surface (`custom`): the Cloud Code Assist
  * envelope with `contents` / `parts`. The family only changes the thinking
@@ -205,6 +205,14 @@ export const CAPS_GPT_OSS: Capabilities = family({
 /** Gemini 3.1 Flash Image: image output, 65536 in and out. */
 export const CAPS_IMAGE_GEN: Capabilities = family({
   contextWindow: 65_536,
+  maxOutputTokens: 65_536,
+  thinking: false,
+  imageOutput: true,
+})
+
+/** Gemini Nano Banana 3: image output, 131072 in and 65536 out. */
+export const CAPS_IMAGE_GEN_128K: Capabilities = family({
+  contextWindow: 131_072,
   maxOutputTokens: 65_536,
   thinking: false,
   imageOutput: true,

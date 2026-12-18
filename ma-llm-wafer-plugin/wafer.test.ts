@@ -140,7 +140,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(adapter.displayName).toBe("Wafer")
   })
 
-  it("registers all 14 built-in models (live 2026-12-12)", () => {
+  it("registers all 13 built-in models (live 2026-12-12)", () => {
     setup()
     const ids = [
       "GLM-5.2",
@@ -149,7 +149,6 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       "Kimi-K3",
       "Kimi-K3.1-Pro",
       "Kimi-K3.1-Pro-US",
-      "MiniMax-M3.1-Flash",
       "DeepSeek-V4-Pro",
       "DeepSeek-V4.1-Flash",
       "DeepSeek-V4.1-Flash-1017",
@@ -163,6 +162,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       expect(m.providerId).toBe("wafer")
       expect(m.surfaceId).toBe("openai-chat-completions")
     }
+    expect(() => resolveModel("MiniMax-M3.1-Flash")).toThrow()
   })
 
   it("registers ad-hoc models on demand", () => {
@@ -208,21 +208,20 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(glm52.pricing.inputUSD).toBe(0.19) // 19 cents/mil
     expect(glm52.pricing.outputUSD).toBe(4.4)
 
-    // All 14 models pricing (live API 2026-12-12). Cache read uses the
-    // microcents field when present (e.g. MiniMax-M3.1-Flash 1.5 cents).
+    // All 13 models pricing (live API 2026-12-12). Uses microcents fields
+    // when present (e.g. GLM-5.3 input 17.9 / cache_read 17.8 cents).
     const pricingTable: Record<string, { input: number; output: number; cacheRead: number }> = {
       "GLM-5.2": { input: 0.19, output: 4.4, cacheRead: 0.18 },
-      "GLM-5.3": { input: 0.18, output: 1.4, cacheRead: 0.18 },
+      "GLM-5.3": { input: 0.179, output: 1.4, cacheRead: 0.178 },
       "GLM-5.3-Flash": { input: 0.05, output: 0.2, cacheRead: 0.03 },
-      "Kimi-K3": { input: 0.19, output: 15.0, cacheRead: 0.18 },
+      "Kimi-K3": { input: 0.192, output: 15.0, cacheRead: 0.182 },
       "Kimi-K3.1-Pro": { input: 1.8, output: 9.0, cacheRead: 0.18 },
       "Kimi-K3.1-Pro-US": { input: 1.8, output: 8.1, cacheRead: 0.18 },
-      "MiniMax-M3.1-Flash": { input: 0.15, output: 0.6, cacheRead: 0.02 },
-      "DeepSeek-V4-Pro": { input: 0.28, output: 3.96, cacheRead: 0.04 },
-      "DeepSeek-V4.1-Flash": { input: 0.19, output: 0.65, cacheRead: 0.01 },
-      "DeepSeek-V4.1-Flash-1017": { input: 0.07, output: 0.5, cacheRead: 0.01 },
-      "DeepSeek-V4-Flash-0423": { input: 0.12, output: 0.17, cacheRead: 0.02 },
-      "DeepSeek-V4-Flash-0731-Fast": { input: 0.13, output: 0.23, cacheRead: 0.03 },
+      "DeepSeek-V4-Pro": { input: 0.28, output: 3.96, cacheRead: 0.044 },
+      "DeepSeek-V4.1-Flash": { input: 0.19, output: 0.65, cacheRead: 0.012 },
+      "DeepSeek-V4.1-Flash-1017": { input: 0.066, output: 0.5, cacheRead: 0.0065 },
+      "DeepSeek-V4-Flash-0423": { input: 0.12, output: 0.17, cacheRead: 0.024 },
+      "DeepSeek-V4-Flash-0731-Fast": { input: 0.13, output: 0.23, cacheRead: 0.028 },
       "Qwen3.8-27B": { input: 0.06, output: 1.96, cacheRead: 0.05 },
       Ergo: { input: 1.0, output: 3.0, cacheRead: 0.03 },
     }
@@ -466,12 +465,12 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
   })
 
   // ---------------------------------------------------------------------------
-  // Capability validation (live API 2026-11-18)
+  // Capability validation (live API 2026-12-12)
   // ---------------------------------------------------------------------------
 
   it("each model has correct capabilities", () => {
     setup()
-    // GLM-5.2 — 1M context, reasoning on, vision off, balanced
+    // GLM-5.2: 1M context, reasoning on, vision off, balanced
     const glm52 = resolveModel("GLM-5.2")
     expect(glm52.capabilities.contextWindow).toBe(1_048_576)
     expect(glm52.capabilities.thinking.adaptive).toBe(true)
@@ -480,46 +479,48 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(glm52.capabilities.speedFast).toBe(false)
     expect(glm52.tags).toContain("balanced")
 
-    // GLM-5.3 — 1M context, flagship/deep, text-only
+    // GLM-5.3: 1M context, flagship/deep, text-only
     const glm53 = resolveModel("GLM-5.3")
     expect(glm53.capabilities.contextWindow).toBe(1_048_576)
     expect(glm53.capabilities.modalities.image).toBe(false)
     expect(glm53.tags).toContain("flagship")
     expect(glm53.tags).toContain("deep")
 
-    // GLM-5.3-Flash — cheap scout, vision
+    // GLM-5.3-Flash: cheap scout, vision
     const glmFlash = resolveModel("GLM-5.3-Flash")
     expect(glmFlash.capabilities.modalities.image).toBe(true)
     expect(glmFlash.tags).toContain("cheap")
     expect(glmFlash.tags).toContain("scout")
 
-    // Kimi-K3 — now 1M context (was 912K), vision
+    // Kimi-K3: 1M context, vision
     expect(resolveModel("Kimi-K3").capabilities.modalities.image).toBe(true)
     expect(resolveModel("Kimi-K3").capabilities.contextWindow).toBe(1_048_576)
 
-    // Kimi-K3.1-Pro — vision, 1M
+    // Kimi-K3.1-Pro (+ US): vision, 770K context
     expect(resolveModel("Kimi-K3.1-Pro").capabilities.modalities.image).toBe(true)
-    expect(resolveModel("Kimi-K3.1-Pro-US").capabilities.contextWindow).toBe(1_048_576)
+    expect(resolveModel("Kimi-K3.1-Pro").capabilities.contextWindow).toBe(770_000)
+    expect(resolveModel("Kimi-K3.1-Pro-US").capabilities.contextWindow).toBe(770_000)
 
-    // DeepSeek V4 Pro — text-only; V4.1 Flash — vision
+    // DeepSeek V4 Pro: text-only. V4.1 Flash: vision.
     expect(resolveModel("DeepSeek-V4-Pro").capabilities.modalities.image).toBe(false)
     expect(resolveModel("DeepSeek-V4.1-Flash").capabilities.modalities.image).toBe(true)
 
-    // High-TPS DeepSeek V4 Flash SKUs — speedFast
+    // High-TPS DeepSeek V4 Flash SKUs: speedFast
     expect(resolveModel("DeepSeek-V4-Flash-0731-Fast").capabilities.speedFast).toBe(true)
     expect(resolveModel("DeepSeek-V4-Flash-0423").capabilities.speedFast).toBe(true)
 
-    // Qwen3.8-27B — 256K context, vision
+    // Qwen3.8-27B: 256K context, vision
     const qwen = resolveModel("Qwen3.8-27B")
     expect(qwen.capabilities.contextWindow).toBe(262_144)
     expect(qwen.capabilities.modalities.image).toBe(true)
 
-    // MiniMax-M3.1-Flash — vision + reasoning (no interleaved flag in live wafer.capabilities)
-    const mm = resolveModel("MiniMax-M3.1-Flash")
-    expect(mm.capabilities.thinking.adaptive).toBe(true)
-    expect(mm.capabilities.thinking.interleaved).toBe(false)
-    expect(mm.capabilities.contextWindow).toBe(1_048_576)
-    expect(mm.capabilities.modalities.image).toBe(true)
+    // Ergo: 1M context, text-only, reasoning
+    const ergo = resolveModel("Ergo")
+    expect(ergo.capabilities.contextWindow).toBe(1_048_576)
+    expect(ergo.capabilities.modalities.image).toBe(false)
+    expect(ergo.capabilities.speedFast).toBe(false)
+    expect(ergo.capabilities.thinking.adaptive).toBe(true)
+    expect(ergo.capabilities.thinking.interleaved).toBe(false)
   })
 
   // ---------------------------------------------------------------------------
@@ -593,7 +594,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       },
     }
     registerWaferModels(spyModels)
-    expect(captured.length).toBe(14)
+    expect(captured.length).toBe(13)
     expect(captured[0]!.id).toBe("GLM-5.2")
     expect(captured[0]!.providerId).toBe("wafer")
     expect(captured[0]!.surfaceId).toBe("openai-chat-completions")
@@ -630,11 +631,12 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       "GLM-5.3": ["reasoning", "1m-context", "flagship", "deep"],
       "GLM-5.3-Flash": ["reasoning", "vision", "1m-context", "cheap", "scout"],
       "Kimi-K3": ["reasoning", "vision", "1m-context"],
-      "Kimi-K3.1-Pro": ["reasoning", "vision", "1m-context"],
-      "MiniMax-M3.1-Flash": ["reasoning", "vision", "1m-context", "cheap"],
+      "Kimi-K3.1-Pro": ["reasoning", "vision"],
+      "Kimi-K3.1-Pro-US": ["reasoning", "vision"],
       "DeepSeek-V4-Pro": ["reasoning", "1m-context"],
       "DeepSeek-V4-Flash-0731-Fast": ["reasoning", "1m-context", "cheap", "fast"],
       "Qwen3.8-27B": ["reasoning", "vision", "cheap"],
+      Ergo: ["reasoning", "1m-context"],
     }
     for (const [id, expectedTags] of Object.entries(tagChecks)) {
       const m = resolveModel(id)
@@ -642,6 +644,8 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
         expect(m.tags, `${id} should have tag ${tag}`).toContain(tag)
       }
     }
+    expect(resolveModel("Kimi-K3.1-Pro").tags).not.toContain("1m-context")
+    expect(resolveModel("Kimi-K3.1-Pro-US").tags).not.toContain("1m-context")
   })
 
   // ---------------------------------------------------------------------------

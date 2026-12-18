@@ -51,12 +51,10 @@ Family rows, in catalog order:
 | Base id             | Efforts                  | Default effort | Context | Output |
 | ------------------- | ------------------------ | -------------- | ------: | -----: |
 | `gemini-4-neon`     | low, medium, high, xhigh | high           | 1048576 | 262144 |
-| `gemini-3.8-flash`  | low, medium, high        | medium         | 1048576 |  65536 |
 | `claude-opus-5-5`   | low, medium, high        | medium         | 1000000 | 128000 |
 | `gemini-4-carbon`   | low, medium, high        | medium         | 1048576 | 262144 |
 | `gemini-4-hydrogen` | low, medium, high, xhigh | medium         | 1048576 | 262144 |
 | `claude-sonnet-5-5` | low, medium, high        | medium         | 1000000 | 128000 |
-| `gemini-4-argon`    | low, medium, high        | medium         | 1048576 |  65536 |
 
 The default effort of `gemini-4-neon` is `high` because the backend default
 agent model is `gemini-4-neon-high`. The other families default to `medium`.
@@ -65,13 +63,12 @@ Rows with one fixed effort, and no choice:
 
 | Id                               | Effort | Context | Output |
 | -------------------------------- | ------ | ------: | -----: |
-| `gpt-oss-120b-medium`            | medium |  131072 |  32768 |
 | `gemini-4-hydrogen-tiered-high`  | high   | 1048576 | 262144 |
 | `gemini-4-hydrogen-tiered-xhigh` | xhigh  | 1048576 | 262144 |
 
 Every other id is a single row with no effort picker: the flash-lite ids,
 `gemini-2.5-flash`, `gemini-2.5-flash-thinking`, `gemini-3-flash`,
-`gemini-3.1-flash-image`, `gemini-3.8-flash-tiered`,
+`gemini-3.1-flash-image`, `gemini-nano-banana-3`, `gemini-3.8-flash-tiered`,
 `gemini-4-hydrogen-sonar`, `gemini-flash-worker-agy` and the
 `gemini-pro-orchestrator*` ids.
 
@@ -84,7 +81,7 @@ The groups come from `groupedModels` of `v1internal:fetchAvailableModels`.
 An id with a level suffix and no group has that one level as a fixed effort.
 An old suffixed id such as `gemini-4-neon-high` still resolves, to
 the base model plus that effort, so a saved session keeps working. The static
-catalog is a snapshot from 2026-11-25. The live list is fetched at startup
+catalog is a snapshot from 2026-12-12. The live list is fetched at startup
 with a 60 s cache, so a new model works without a release.
 
 ## Wire details that differ from the public Gemini API

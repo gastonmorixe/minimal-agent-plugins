@@ -3,7 +3,9 @@
  *
  * Each model's capabilities are derived from the live `GET /v1/models`
  * response (the `wafer.capabilities` field) and mapped to the canonical
- * {@link Capabilities} shape. Snapshot date: 2026-11-18 (ids/ctx/vision unchanged; live max_output_tokens + effort ladders noted but not yet mapped to canonical caps — see task notes).
+ * {@link Capabilities} shape. Snapshot date: 2026-12-12 (live
+ * `max_output_tokens` and effort ladders noted but not yet mapped to canonical
+ * caps).
  *
  * Mapping (live → Capabilities):
  * - `context_length` / `max_model_len` → `contextWindow`
@@ -138,21 +140,11 @@ export const CAPS_KIMI_K3: Capabilities = baseWaferCaps({
 })
 
 // ---------------------------------------------------------------------------
-// Kimi-K3.1-Pro (+ Kimi-K3.1-Pro-US) — context 1048576, vision+tools+reasoning, ZDR yes
+// Kimi-K3.1-Pro (+ Kimi-K3.1-Pro-US): context 770000, vision+tools+reasoning, ZDR yes
 // ---------------------------------------------------------------------------
 
 export const CAPS_KIMI_K3_1_PRO: Capabilities = baseWaferCaps({
-  contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
-})
-
-// ---------------------------------------------------------------------------
-// MiniMax-M3.1-Flash — context 1048576, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
-
-export const CAPS_MINIMAX_M3_1_FLASH: Capabilities = baseWaferCaps({
-  contextWindow: 1_048_576,
+  contextWindow: 770_000,
   speedFast: false,
   modalities: { image: true, audio: false, pdf: false, video: false },
 })

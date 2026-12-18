@@ -55,7 +55,7 @@ describe("Wafer per-model input formats", () => {
   })
 
   it("a text model takes no attachment", () => {
-    for (const id of [TEXT, "GLM-5.2", "DeepSeek-V4-Pro"]) {
+    for (const id of [TEXT, "GLM-5.2", "DeepSeek-V4-Pro", "Ergo"]) {
       expect(reg.resolveModel(id).capabilities.inputMimeTypes).toEqual([])
     }
   })
