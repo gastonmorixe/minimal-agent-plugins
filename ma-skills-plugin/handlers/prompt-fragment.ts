@@ -43,6 +43,7 @@ import { dirname, relative } from "node:path"
 import { loadSkillsConfig } from "../lib/config.ts"
 import { capSkillsForPrompt, discoverSkills } from "../lib/discovery.ts"
 import { warnBrokenSkills, warnSkillCatalogCap } from "../lib/report-broken.ts"
+import { toolizeSkills } from "../lib/toolize.ts"
 import type {
   DiscoveryResult,
   PromptFragmentContext,
@@ -188,13 +189,16 @@ function clip(s: string, n: number): string {
  * (`skill-load`) so core can show the last-warn slot. Overflow past
  * `maxSkills` emits `skill-catalog` and is omitted from this catalog only.
  */
-const handler: PromptFragmentHandler = (ctx: PromptFragmentContext): string => {
+const handler: PromptFragmentHandler = async (ctx: PromptFragmentContext): Promise<string> => {
   try {
     const config = loadSkillsConfig()
     if (!config.enabled) return ""
     const result = discoverSkills(config, ctx.cwd, homedir())
     warnBrokenSkills(ctx.log, result.broken)
-    const { catalog, omitted } = capSkillsForPrompt(result.skills, config.maxSkills)
+    // Skills that declare tools become model-facing tools and leave the
+    // Level-1 catalog.
+    const { prose } = await toolizeSkills(ctx, result.skills)
+    const { catalog, omitted } = capSkillsForPrompt(prose, config.maxSkills)
     warnSkillCatalogCap(ctx.log, omitted, config.maxSkills)
     return renderFragment(
       { ...result, skills: catalog },
