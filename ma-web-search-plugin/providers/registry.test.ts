@@ -84,12 +84,12 @@ describe("runChain", () => {
   test("advances on thrown error", async () => {
     const a = stub("a", { throws: new WebSearchProviderError("a", "boom") })
     const b = stub("b", { hits: [{ title: "B", url: "u", type: "web" }] })
-    const messages: string[] = []
+    const messages: unknown[] = []
     const resp = await runChain("q", opts, [a, b], new AbortController().signal, process.env, (m) =>
       messages.push(m),
     )
     expect(resp.provider).toBe("b")
-    expect(messages[0]).toMatch(/provider "a" failed: boom/)
+    expect(messages).toEqual([])
   })
 
   test("does NOT advance on empty results", async () => {
@@ -162,27 +162,24 @@ describe("runChain", () => {
     expect((caught as WebSearchAllFailedError).failures[0].transient).toBe(false)
   })
 
-  test("forwards provider retry notices to the chain logger", async () => {
-    // runChain calls each provider's search exactly once — retries happen
-    // INSIDE the provider. This stub simulates a provider that retried
-    // internally (emitting an onRetry notice) and then failed anyway; the
-    // notice must still reach the chain logger.
+  test("forwards transient retry progress only", async () => {
+    const event = { phase: "retrying", reason: "network", retry: 1, retryAt: 1000 } as const
     const provider: WebSearchProvider = {
       id: "a",
       displayName: "a",
       capabilities: new Set(["web", "news"]),
       isConfigured: () => true,
       search: async (_q, _o, _s, onRetry) => {
-        onRetry?.("brave: HTTP 429 — retrying in ~1.0s (attempt 2/3)")
+        onRetry?.(event)
         throw new WebSearchProviderError("a", "rate limited", undefined, true)
       },
     }
-    const messages: string[] = []
+    const messages: unknown[] = []
     await expect(
       runChain("q", opts, [provider], new AbortController().signal, process.env, (m) =>
         messages.push(m),
       ),
     ).rejects.toBeInstanceOf(WebSearchAllFailedError)
-    expect(messages.some((m) => /retrying in/.test(m))).toBe(true)
+    expect(messages).toEqual([event])
   })
 })

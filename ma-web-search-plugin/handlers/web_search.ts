@@ -185,14 +185,8 @@ function renderAllFailed(err: WebSearchAllFailedError): string {
     lines.push("Tell the user to set BRAVE_API_KEY, or to add an `apiKey` to")
     lines.push('plugins["web-search"].brave in ~/.minimal-agent/config.jsonc.')
   } else if (allTransient) {
-    // Every failure was a rate limit / upstream / network error. The tool
-    // already retried with backoff — tell the model it may just need to
-    // try again shortly instead of treating the result as conclusive.
     lines.push("")
-    lines.push("All failures look transient (rate limit / upstream / network). The search")
-    lines.push("already retried with backoff. The provider may have recovered, so retry")
-    lines.push("the search in a few seconds. Or use a different or more specific query.")
-    lines.push("Do not treat this as a final answer.")
+    lines.push("The failure is transient. Do not repeat the request immediately.")
   }
   return lines.join("\n")
 }
@@ -210,22 +204,18 @@ export default async function webSearchHandler(ctx: TUIContext): Promise<TUIResu
 
   const config = loadWebSearchConfig()
   const opts = mergeOptions(v.value, config)
-  // Provider chain diagnostics ride the per-plugin logger so a flaky
-  // provider populates the file log + TUI surface instead of dumping
-  // into the compositor's scrollback. The source suffix `chain` is
-  // auto-prefixed by the loader to `web-search.chain`.
-  const logger = (msg: string) => ctx.log.warn("chain", msg)
-  const chain = buildChain(config, undefined, logger)
+  const chain = buildChain(config, undefined, (msg) => ctx.log.debug("chain", msg))
 
   try {
     if (chain.length === 0) throw new WebSearchAllFailedError([])
-    const resolved = await runChain(v.value.query, opts, chain, ctx.abort, ctx.env, logger)
+    const resolved = await runChain(v.value.query, opts, chain, ctx.abort, ctx.env, ctx.progress)
 
     const display = formatText(resolved, { ansi: true })
     const content =
       v.value.format === "json" ? formatJsonString(resolved) : formatText(resolved, { ansi: false })
     return { kind: "tool_result", content, display }
   } catch (err) {
+    ctx.abort.throwIfAborted()
     if (err instanceof WebSearchAllFailedError) {
       return { kind: "tool_result", content: renderAllFailed(err), is_error: true }
     }

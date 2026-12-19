@@ -11,7 +11,8 @@ import { join } from "node:path"
 
 import { describe, expect, test } from "bun:test"
 
-import { braveFactory, buildQueryParams, classifyError, MAX_QUERY_LENGTH } from "./brave.ts"
+import { braveFactory, buildQueryParams, MAX_QUERY_LENGTH } from "./brave.ts"
+import { classifyResponse } from "./brave-recovery.ts"
 import { type SearchOptions, WebSearchProviderError } from "./types.ts"
 
 const FIX_DIR = join(import.meta.dirname ?? __dirname, "__fixtures__")
@@ -44,16 +45,8 @@ function jsonResponse(
   })
 }
 
-/** Build the `ResponseError` marker shape `classifyError` inspects. */
-function respError(
-  status: number,
-  headers: Record<string, string> = {},
-): Error & {
-  response: Response
-} {
-  const err = new Error(`HTTP ${status}`) as Error & { response: Response }
-  err.response = new Response("", { status, headers })
-  return err
+function response(status: number, headers: Record<string, string> = {}) {
+  return new Response("", { status, headers })
 }
 
 describe("buildQueryParams", () => {
@@ -235,7 +228,7 @@ describe("BraveProvider.search errors", () => {
     })
     const ac = new AbortController()
     ac.abort()
-    await expect(p.search("q", baseOpts, ac.signal)).rejects.toThrow(/fetch failed/)
+    await expect(p.search("q", baseOpts, ac.signal)).rejects.toBe(ac.signal.reason)
   })
 })
 
@@ -303,11 +296,10 @@ describe("BraveProvider.search — retry behavior", () => {
     })
     await p.search("q", baseOpts, new AbortController().signal)
     expect(attempts).toBe(2)
-    // 1 second from Retry-After, capped at maxDelayMs=100ms → 100.
-    expect(onRetryDelays).toEqual([100])
+    expect(onRetryDelays).toEqual([1000])
   })
 
-  test("HTTP-date Retry-After form falls back to jitter (not parsed)", async () => {
+  test("HTTP-date Retry-After outside the deadline stops immediately", async () => {
     let attempts = 0
     const onRetryDelays: number[] = []
     const p = braveFactory({
@@ -328,15 +320,13 @@ describe("BraveProvider.search — retry behavior", () => {
         return jsonResponse({ web: { results: [] } })
       }),
     })
-    await p.search("q", baseOpts, new AbortController().signal)
-    expect(attempts).toBe(2)
-    // Pure jitter: somewhere in [0, baseDelayMs=5).
-    expect(onRetryDelays[0]).toBeGreaterThanOrEqual(0)
-    expect(onRetryDelays[0]).toBeLessThan(5)
+    await expect(p.search("q", baseOpts, new AbortController().signal)).rejects.toThrow(/deadline/)
+    expect(attempts).toBe(1)
+    expect(onRetryDelays).toEqual([])
   })
 
-  test("retries 502/503/504 (transient upstream errors)", async () => {
-    for (const status of [502, 503, 504]) {
+  test("retries transient upstream errors", async () => {
+    for (const status of [500, 502, 503, 504]) {
       let attempts = 0
       const p = braveFactory({
         apiKey: "k",
@@ -352,8 +342,8 @@ describe("BraveProvider.search — retry behavior", () => {
     }
   })
 
-  test("does NOT retry 4xx (other than 429) or 500", async () => {
-    for (const status of [400, 401, 403, 404, 500]) {
+  test("does NOT retry permanent 4xx", async () => {
+    for (const status of [400, 401, 403, 404]) {
       let attempts = 0
       const p = braveFactory({
         apiKey: "k",
@@ -430,42 +420,36 @@ describe("BraveProvider.search — retry behavior", () => {
         return new Response("", { status: 503 })
       }),
     })
-    await expect(p.search("q", baseOpts, ac.signal)).rejects.toThrow(/fetch failed: user-cancel/)
+    await expect(p.search("q", baseOpts, ac.signal)).rejects.toThrow(/user-cancel/)
     expect(attempts).toBe(1)
   })
 
   test("classifyError: 429 without Retry-After enforces a 1s backoff floor", () => {
-    const d = classifyError(respError(429))
+    const d = classifyResponse(response(429))
     expect(d.retry).toBe(true)
     expect(d.retryAfterMs).toBe(1000)
   })
 
   test("classifyError: Retry-After header beats the 429 floor", () => {
-    const d = classifyError(respError(429, { "retry-after": "2" }))
+    const d = classifyResponse(response(429, { "retry-after": "2" }))
     expect(d.retry).toBe(true)
     expect(d.retryAfterMs).toBe(2000)
   })
 
   test("classifyError: 503 without Retry-After has no floor (pure jitter)", () => {
-    const d = classifyError(respError(503))
+    const d = classifyResponse(response(503))
     expect(d.retry).toBe(true)
     expect(d.retryAfterMs).toBeUndefined()
   })
 
   test("classifyError: 4xx other than 429 is not retryable", () => {
-    expect(classifyError(respError(403)).retry).toBe(false)
-    expect(classifyError(respError(401)).retry).toBe(false)
+    expect(classifyResponse(response(403)).retry).toBe(false)
+    expect(classifyResponse(response(401)).retry).toBe(false)
   })
 
-  test("classifyError: network errors retry with no floor", () => {
-    const d = classifyError(new Error("ECONNRESET"))
-    expect(d.retry).toBe(true)
-    expect(d.retryAfterMs).toBeUndefined()
-  })
-
-  test("reports retry progress via the onRetry callback", async () => {
+  test("reports transient retry status", async () => {
     let attempts = 0
-    const notices: string[] = []
+    const notices: unknown[] = []
     const p = braveFactory({
       apiKey: "k",
       retry: { baseDelayMs: 1, maxDelayMs: 1 },
@@ -477,10 +461,10 @@ describe("BraveProvider.search — retry behavior", () => {
     })
     await p.search("q", baseOpts, new AbortController().signal, (m) => notices.push(m))
     expect(attempts).toBe(2)
-    expect(notices).toHaveLength(1)
-    expect(notices[0]).toMatch(/HTTP 429/)
-    expect(notices[0]).toMatch(/retrying in ~/)
-    expect(notices[0]).toMatch(/attempt 2\/3/)
+    expect(notices).toEqual([
+      { phase: "retrying", reason: "rate_limit", retry: 1, retryAt: expect.any(Number) },
+      { phase: "running" },
+    ])
   })
 
   test("exhausted 429 is marked transient", async () => {

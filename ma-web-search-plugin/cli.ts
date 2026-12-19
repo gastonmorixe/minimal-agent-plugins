@@ -208,8 +208,7 @@ function reportFailure(err: WebSearchAllFailedError): string {
     lines.push('plugins["web-search"].brave in ~/.minimal-agent/config.jsonc.')
   } else if (allTransient) {
     lines.push("")
-    lines.push("All failures look transient (rate limit / upstream / network). The search")
-    lines.push("already retried with backoff. Retry in a few seconds or use a different query.")
+    lines.push("The failure is transient. Do not repeat the request immediately.")
   }
   return lines.join("\n")
 }
@@ -261,9 +260,7 @@ export async function main(
   process.once("SIGTERM", onSig)
 
   try {
-    const resp = await runChain(flags.query, opts, chain, ac.signal, process.env, (m) =>
-      io.stderr.write(`[web-search] ${m}\n`),
-    )
+    const resp = await runChain(flags.query, opts, chain, ac.signal)
     if (flags.format === "json") {
       io.stdout.write(formatJsonString(resp))
     } else {

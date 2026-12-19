@@ -26,6 +26,7 @@ export interface TUIContext {
   cwd: string
   env: Record<string, string>
   abort: AbortSignal
+  progress?: import("@minimal-agent/core/plugin-api/types/plugin").TUIContext["progress"]
   stdout: NodeJS.WriteStream
   stdin: NodeJS.ReadStream
   stderr: NodeJS.WriteStream

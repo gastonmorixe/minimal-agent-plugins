@@ -95,7 +95,7 @@ export async function runChain(
   providers: WebSearchProvider[],
   signal: AbortSignal,
   env: Record<string, string | undefined> = process.env,
-  logger?: (msg: string) => void,
+  progress?: import("../lib/host-types.ts").TUIContext["progress"],
 ): Promise<SearchResponse> {
   const failures: ChainFailure[] = []
   for (const provider of providers) {
@@ -108,11 +108,9 @@ export async function runChain(
       continue
     }
     try {
-      // Forward a provider's retry-progress notices (backoff in flight) to
-      // the chain logger so the user sees retries happen rather than
-      // watching a silent delay.
-      return await provider.search(query, opts, signal, (msg) => logger?.(msg))
+      return await provider.search(query, opts, signal, progress)
     } catch (err) {
+      signal.throwIfAborted()
       const msg =
         err instanceof WebSearchProviderError
           ? err.message.replace(/^\[[^\]]+\]\s*/, "")
@@ -125,8 +123,7 @@ export async function runChain(
         message: msg,
         transient: err instanceof WebSearchProviderError ? err.transient : false,
       })
-      logger?.(`provider "${provider.id}" failed: ${msg}`)
-      // continue to next provider
+      // A fallback is still part of this call. Do not log an intermediate error.
     }
   }
   throw new WebSearchAllFailedError(failures)

@@ -118,17 +118,13 @@ export interface WebSearchProvider {
    * @param query   - The search string.
    * @param opts    - Normalized search options (post config-merge).
    * @param signal  - Abort signal forwarded to `fetch`.
-   * @param onRetry - Optional callback the provider fires *between* retry
-   *   attempts (backoff in progress) with a human-readable line, e.g.
-   *   `"brave: HTTP 429 — retrying in ~1.0s (attempt 2/3)"`. The registry
-   *   forwards it to its logger so retries are visible to the user instead
-   *   of happening silently.
+   * @param progress - Transient status for this tool call only.
    */
   search(
     query: string,
     opts: SearchOptions,
     signal: AbortSignal,
-    onRetry?: (msg: string) => void,
+    progress?: import("../lib/host-types.ts").TUIContext["progress"],
   ): Promise<SearchResponse>
 }
 

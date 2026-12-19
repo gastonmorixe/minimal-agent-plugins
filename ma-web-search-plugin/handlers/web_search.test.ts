@@ -303,7 +303,7 @@ describe("WebSearch handler — error path", () => {
   })
 
   test("HTTP 500 from provider → all-failed", async () => {
-    writeConfig()
+    writeConfig({ retry: { maxAttempts: 1 } })
     const restore = patchFetch(
       () => new Response("boom", { status: 500, statusText: "Server Error" }),
     )
@@ -332,6 +332,33 @@ describe("WebSearch handler — error path", () => {
     >
     expect(r.is_error).toBe(true)
     expect(r.content).toContain("no providers configured")
+  })
+
+  test("successful recovery produces only live progress and the final result", async () => {
+    writeConfig({ retry: { baseDelayMs: 1 } })
+    let calls = 0
+    const restore = patchFetch(() =>
+      ++calls === 1 ? new Response("", { status: 503 }) : Response.json(fakeBraveResp),
+    )
+    try {
+      const ctx = makeCtx({ query: "x" })
+      const warnings: unknown[] = []
+      const progress: unknown[] = []
+      ctx.progress = (p) => progress.push(p)
+      ctx.log.warn = (msg) => {
+        warnings.push(msg)
+      }
+      const result = await handler(ctx)
+      expect(progress).toEqual([
+        { phase: "retrying", reason: "outage", retry: 1, retryAt: expect.any(Number) },
+        { phase: "running" },
+      ])
+      expect(warnings).toEqual([])
+      expect(JSON.stringify(result)).toContain("Tokio")
+      expect(JSON.stringify(result)).not.toContain("retrying")
+    } finally {
+      restore()
+    }
   })
 
   test("transient all-failed (429 after retries) encourages a later retry", async () => {
@@ -393,7 +420,7 @@ describe("WebSearch handler — error path", () => {
   })
 
   test("HTTP 500 gives no key text", async () => {
-    writeConfig()
+    writeConfig({ retry: { maxAttempts: 1 } })
     const restore = patchFetch(
       () => new Response("boom", { status: 500, statusText: "Server Error" }),
     )
