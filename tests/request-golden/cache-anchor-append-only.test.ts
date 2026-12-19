@@ -96,21 +96,16 @@ describe("request golden: anchor + append-only thinking (F1/F2)", () => {
     const reqs = await requests({ cacheAnchor: true, thinkingHistory: "keep" })
     expect(reqs).toHaveLength(4)
     // Request i (0-based) has 2i+1 messages; the tail is on the last one.
-    expect(markers(reqs[0])).toEqual([[0, 0]])
-    expect(markers(reqs[1])).toEqual([[2, 0]])
-    expect(markers(reqs[2])).toEqual([
-      [2, 0],
-      [4, 0],
-    ])
-    expect(markers(reqs[3])).toEqual([
-      [4, 0],
-      [6, 0],
-    ])
+    // The oauth-shaped system has 3 markers, so 3 + tail + anchor would be 5.
+    // Since core c743f32 the send policy drops the anchor before the wire build
+    // (it used to reach the wire cap, which dropped it there). So no request
+    // carries an anchor here. Core tests cover the anchor position with 2 or
+    // fewer system markers (agent.cache-anchor.test.ts).
+    expect(systemMarkers(reqs[3])).toBe(3)
+    expect(reqs.map(markers)).toEqual([[[0, 0]], [[2, 0]], [[4, 0]], [[6, 0]]])
     // Every assistant turn keeps its signed thinking.
     expect(reqs.map(thinkingCount)).toEqual([0, 1, 2, 3])
-    // F3: the oauth-shaped system has 3 markers, so the last request has 5
-    // markers before the wire build. The wire cap drops the anchor, keeps the tail.
-    expect(systemMarkers(reqs[3])).toBe(3)
+    // F3: the wire body was already at 4 markers. The cap has nothing to drop.
     const wire = JSON.parse(
       JSON.stringify({
         model: "m",
@@ -119,39 +114,26 @@ describe("request golden: anchor + append-only thinking (F1/F2)", () => {
         messages: reqs[3].messages,
       }),
     ) as AnthropicRequestBody
-    expect(countCacheMarkers(wire)).toBe(5)
-    expect(capCacheMarkers(wire)).toBe(1)
     expect(countCacheMarkers(wire)).toBe(4)
+    expect(capCacheMarkers(wire)).toBe(0)
     expect(markers(wire as unknown as Req)).toEqual([[6, 0]])
-    // Append-only: each request's messages are a byte-identical prefix of the next
-    // (markers aside), and the previous tail is the new anchor with the same bytes.
+    // Append-only: each request's messages are a byte-identical prefix of the
+    // next, markers aside.
     for (let i = 1; i < reqs.length; i++) {
       const prev = reqs[i - 1].messages
       const next = reqs[i].messages
       for (let k = 0; k < prev.length; k++) expect(strip(next[k])).toBe(strip(prev[k]))
-      if (i >= 2) {
-        expect(JSON.stringify(next[prev.length - 1])).toBe(JSON.stringify(prev[prev.length - 1]))
-      }
     }
   })
 
-  test("default (no flags): the anchor is ON, today's strip of older thinking", async () => {
+  test("default (no flags): 3 system markers leave no room for the anchor", async () => {
     const reqs = await requests({})
-    expect(reqs.map(markers)).toEqual([
-      [[0, 0]],
-      [[2, 0]],
-      [
-        [2, 0],
-        [4, 0],
-      ],
-      [
-        [4, 0],
-        [6, 0],
-      ],
-    ])
+    // The anchor is ON by default, but with 3 system markers the send policy
+    // drops it (core c743f32), so only the tail marker is on the messages.
+    expect(reqs.map(markers)).toEqual([[[0, 0]], [[2, 0]], [[4, 0]], [[6, 0]]])
     // Only the latest assistant turn keeps its thinking.
     expect(reqs.map(thinkingCount)).toEqual([0, 1, 1, 1])
-    // F3 holds: 3 system markers + anchor + tail is 5, the cap keeps 4 (drops the anchor).
+    // F3 holds: 3 system markers + tail is 4. The cap drops nothing.
     const wire = JSON.parse(
       JSON.stringify({
         model: "m",
@@ -160,10 +142,9 @@ describe("request golden: anchor + append-only thinking (F1/F2)", () => {
         messages: reqs[3].messages,
       }),
     ) as AnthropicRequestBody
-    expect(countCacheMarkers(wire)).toBe(systemMarkers(reqs[3]) + 2)
-    capCacheMarkers(wire)
-    expect(countCacheMarkers(wire)).toBeLessThanOrEqual(4)
-    expect(markers(wire as unknown as Req)).toContainEqual([6, 0])
+    expect(countCacheMarkers(wire)).toBe(systemMarkers(reqs[3]) + 1)
+    expect(capCacheMarkers(wire)).toBe(0)
+    expect(markers(wire as unknown as Req)).toEqual([[6, 0]])
   })
 
   test("cacheAnchor: false: one tail marker and today's strip of older thinking", async () => {

@@ -27,10 +27,6 @@
         {
           "content": [
             {
-              "cache_control": {
-                "ttl": "1h",
-                "type": "ephemeral"
-              },
               "content": "one\ntwo",
               "is_error": false,
               "tool_use_id": "call-1-0",

@@ -51,10 +51,6 @@
         {
           "content": [
             {
-              "cache_control": {
-                "ttl": "1h",
-                "type": "ephemeral"
-              },
               "content": "",
               "is_error": false,
               "tool_use_id": "call-2-0",
