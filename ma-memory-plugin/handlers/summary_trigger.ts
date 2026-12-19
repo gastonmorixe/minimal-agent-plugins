@@ -1,0 +1,133 @@
+/**
+ * `turn.didEnd` hook of the memory plugin (`summary_idle`, SPEC 5.1 item 4).
+ *
+ * Each turn end arms one idle timer per session and cwd
+ * (`plugins.memory.summary.trigger.idleMs`). A new turn end resets it. A new
+ * turn start cancels it (`summary_turn_start`), so the job runs only when no
+ * new turn starts in that time. When the timer fires, the handler runs the
+ * background summary job for the project scope and the global scope. A scope
+ * runs when it is dirty, when its save count reaches
+ * `plugins.memory.summary.trigger.saves`, or when it has no summary file yet
+ * (the job checks the size thresholds).
+ *
+ * The handler returns at once. It arms no timer and makes no LLM call with
+ * strategy `off`, in a dry run, or in a sub-agent.
+ *
+ * @module memory/handlers/summary_trigger
+ */
+
+import { existsSync } from "node:fs"
+
+import type { HookHandlerContext, RunModeFact, TurnEndPayload } from "../lib/host-types.ts"
+import {
+  loadMemoryConfig,
+  type MemoryConfig,
+  readStrategyEnv,
+  resolveStrategyChain,
+} from "../lib/memory-config.ts"
+import { globalMemoryPath, projectMemoryPath } from "../lib/store.ts"
+import {
+  cancelSummaryJob,
+  getSaveCount,
+  runSummaryJob,
+  scheduleSummaryJob,
+} from "../lib/summary-job.ts"
+import { type DirtyScope, isDirty, summaryPathFor } from "../lib/summary-refresh.ts"
+
+/** Hook context of the trigger. Alias of the local host mirror. */
+export type SummaryTriggerContext = HookHandlerContext
+
+/** Injectable dependencies. Production callers pass nothing. */
+export interface SummaryTriggerDeps {
+  /** Override the config loader. Defaults to {@link loadMemoryConfig}. */
+  loadConfig?: () => MemoryConfig
+}
+
+/** Env vars that mark a sub-agent worker (same as the title plugin). */
+const SUBAGENT_ENV_KEYS = ["MINIMAL_AGENT_SUBAGENT_ID", "MINIMAL_AGENT_SUBAGENT_SID"] as const
+
+/** Keys of the timers that an abort signal cancels. */
+const hookedKeys = new WeakMap<AbortSignal, Set<string>>()
+
+/** Timer key of the idle timer of one session and cwd. */
+export function idleTimerKey(ctx: Pick<HookHandlerContext, "agent" | "cwd">): string {
+  return `memory.summary.idle:${ctx.agent?.sessionId ?? ""}:${ctx.cwd}`
+}
+
+/** True when this run is a sub-agent worker (run fact, then handler env). */
+function isSubagentRun(run: RunModeFact | undefined, env: Record<string, string> | undefined) {
+  if (run?.mode === "subagent" || run?.subagent !== undefined) return true
+  return SUBAGENT_ENV_KEYS.some((k) => (env?.[k]?.trim() ?? "") !== "")
+}
+
+function shouldRun(scope: DirtyScope, memoryPath: string, savesNeeded: number): boolean {
+  if (isDirty(scope) || isDirty({ scope: scope.scope, cwd: scope.cwd })) return true
+  if (getSaveCount(memoryPath) >= savesNeeded) return true
+  return existsSync(memoryPath) && !existsSync(summaryPathFor(memoryPath))
+}
+
+async function runIdle(ctx: SummaryTriggerContext, cfg: MemoryConfig): Promise<void> {
+  const sid = ctx.agent?.sessionId
+  // The live provider. `ctx.agent` has no provider.
+  const providerId = ctx.run?.providerId
+  // The boot model. The job uses it only when the live provider serves it.
+  const model = ctx.agent?.model
+  const scopes = [
+    { scope: "project" as const, memoryPath: projectMemoryPath(ctx.cwd) },
+    { scope: "global" as const, memoryPath: globalMemoryPath() },
+  ]
+  for (const s of scopes) {
+    if (ctx.abort?.aborted) return
+    const key: DirtyScope = { scope: s.scope, cwd: ctx.cwd, ...(sid ? { sid } : {}) }
+    if (!shouldRun(key, s.memoryPath, cfg.summary.trigger.saves)) continue
+    await runSummaryJob({
+      scope: s.scope,
+      memoryPath: s.memoryPath,
+      cwd: ctx.cwd,
+      ...(sid ? { sid } : {}),
+      cfg: cfg.summary,
+      ...(ctx.env ? { env: ctx.env } : {}),
+      ...(ctx.host ? { host: ctx.host } : {}),
+      ...(providerId ? { providerId } : {}),
+      ...(model ? { parent: { model } } : {}),
+      log: ctx.log,
+      abortSignal: ctx.abort,
+    })
+  }
+}
+
+function cancelOnAbort(signal: AbortSignal, key: string): void {
+  let keys = hookedKeys.get(signal)
+  if (!keys) {
+    const own = new Set<string>()
+    keys = own
+    hookedKeys.set(signal, own)
+    signal.addEventListener(
+      "abort",
+      () => {
+        for (const k of own) cancelSummaryJob(k)
+      },
+      { once: true },
+    )
+  }
+  keys.add(key)
+}
+
+/**
+ * Arm (or reset) the idle summary timer on each turn end. Returns at once.
+ */
+export default function summaryTrigger(
+  _payload: TurnEndPayload,
+  ctx: SummaryTriggerContext,
+  deps: SummaryTriggerDeps = {},
+): void {
+  if (ctx.run?.dryRun === true) return
+  if (isSubagentRun(ctx.run, ctx.env)) return
+  const cfg = (deps.loadConfig ?? loadMemoryConfig)()
+  if (resolveStrategyChain(cfg.summary.strategy, readStrategyEnv(ctx.env)).off) return
+  if (ctx.abort?.aborted) return
+
+  const key = idleTimerKey(ctx)
+  if (ctx.abort) cancelOnAbort(ctx.abort, key)
+  scheduleSummaryJob(key, cfg.summary.trigger.idleMs, () => runIdle(ctx, cfg))
+}

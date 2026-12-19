@@ -1,41 +1,30 @@
 /**
- * Memory summary refresh: the policy layer.
+ * Memory summary view: disk-only renderer and header helpers (SPEC 5.1).
  *
- * One public entry point: {@link refreshAndRender}. Called from
- * `handlers/load.ts` at session start, once per scope (global/project).
+ * The fragment (`handlers/load.ts`) never calls an LLM. It reads
+ * `memory.md` and `memory.summary.md` and decides staleness by content:
  *
- * Behavior at a glance:
+ *   1. Same sha256 of `memory.md`: render the summary body as is.
+ *   2. Different hash, but every covered entry keeps the same body hash:
+ *      render the summary body plus the "Recent saves" headlines of the
+ *      entries that are not covered.
+ *   3. A covered entry is removed or edited: return empty text and mark
+ *      the scope dirty. The fragment falls back to the `latest` strategy.
  *
- *   IF memory is below threshold OR summarization is disabled:
- *     return memory.md verbatim (current behavior).
- *
- *   ELSE:
- *     if summary.md is stale enough (≥ dirtyBullets pending OR missing):
- *       call summarize(memory.md) → write summary.md with new cutoff.
- *     return summary.md body + "### Recent saves" pending tail.
- *
- * INVARIANT: the source of truth is memory.md. summary.md is always
- * derivable. The summarizer never reads summary.md. See
- * `docs/changes/2026-05-14-feat-memory-summary-refresh.md`.
+ * Generation lives in `lib/summary-job.ts` (background job). This module
+ * only reads and renders. Never throws.
  *
  * @module memory/lib/summary-refresh
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
 import type { MemorySummaryParams } from "./memory-config.ts"
 import { type Bullet, parseFile } from "./parse.ts"
-import {
-  type CompleteFn,
-  isPromptProviderMissing,
-  PROMPT_PROVIDER_MISSING_ID,
-  type RenderFn,
-  summarize as realSummarize,
-  SummarizeError,
-} from "./summarize.ts"
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -51,17 +40,7 @@ export function summaryPathFor(memoryPath: string): string {
   return memoryPath.replace(/memory\.md$/, "memory.summary.md")
 }
 
-/**
- * Resolve the `.minimal-agent` data root, honoring `MINIMAL_AGENT_HOME`.
- *
- * Routes through the shared single-source-of-truth resolver
- * ({@link resolveAgentHome}) rather than open-coding
- * `join(home, ".minimal-agent")`. When an explicit OS-home is passed we
- * hand the resolver `{ HOME: home }` so the result is exactly
- * `join(home, ".minimal-agent")` (preserving the old behavior for
- * callers that pin a home); with no argument we pass `process.env` so a
- * relocated `MINIMAL_AGENT_HOME` wins in production.
- */
+/** Resolve the `.minimal-agent` data root, honoring `MINIMAL_AGENT_HOME`. */
 function agentHome(home?: string): string {
   return home !== undefined ? resolveAgentHome({ HOME: home }) : resolveAgentHome(process.env)
 }
@@ -78,88 +57,109 @@ export function projectSummaryPath(cwd: string, home?: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Cutoff header
+// Header v2 (SPEC 5.1 item 2)
 // ---------------------------------------------------------------------------
 
-/**
- * HTML comment at the top of summary.md carrying the timestamp of the
- * last regen. We parse this at injection time to decide which bullets
- * are "not yet in summary" (pending).
- *
- * Example: `<!-- regen-cutoff: 2026-05-14T03:45:00.123-04:00 -->`
- */
-const CUTOFF_RE = /^<!--\s*regen-cutoff:\s*(\S+)\s*-->\s*\n?/
+/** Version number of the fenced HTML-comment header. */
+export const SUMMARY_HEADER_VERSION = 2
 
-/**
- * Pull the regen-cutoff timestamp from the summary file's first line.
- * Returns `null` if there is no recognizable cutoff comment (e.g.
- * hand-edited summary, legacy format, empty file).
- */
-export function parseCutoff(summaryContent: string): string | null {
-  const m = summaryContent.match(CUTOFF_RE)
-  if (!m) return null
-  // Validate ISO-ish: we don't need full RFC 3339 parsing, just refuse
-  // obviously broken values so a typo doesn't cause silent misclassification.
-  const ts = m[1]
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(ts)) return null
-  // Parse and stringify to confirm it's a valid date.
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return null
-  return ts
+/** Metadata of the v2 summary header. */
+export interface SummaryHeaderMeta {
+  /** sha256 hex of the `memory.md` bytes the summary was made from. */
+  sourceSha256: string
+  /** Entry id to body hash8, for every entry the summary covers. */
+  entries: Record<string, string>
+  /** Strategy slug that wrote the summary. */
+  strategy: string
+  /** `<provider>/<model>` that wrote the summary. */
+  model: string
+  /** ISO timestamp of the write. */
+  generatedAt: string
 }
 
-/** Strip the cutoff header from summary content for display. */
-export function stripCutoffHeader(summaryContent: string): string {
-  return summaryContent.replace(CUTOFF_RE, "").replace(/^\n+/, "")
+/** Parsed header: v2 metadata, legacy cutoff, or null. */
+export type ParsedSummaryHeader =
+  | ({ readonly kind: "v2"; readonly version: number } & SummaryHeaderMeta)
+  | { readonly kind: "legacy-cutoff"; readonly cutoff: string }
+
+const V2_HEADER_RE = /^<!--\s*memory-summary\s+v(\d+)\s*\n([\s\S]*?)\n-->\s*(?:\n+|$)/
+const LEGACY_CUTOFF_RE = /^<!--\s*regen-cutoff:\s*(\S+)\s*-->\s*(?:\n+|$)/
+
+/** First 8 hex chars of the sha256 of the trimmed bullet body. */
+export function entryBodyHash8(body: string): string {
+  return createHash("sha256").update(body.trim()).digest("hex").slice(0, 8)
 }
 
-/** Prepend the cutoff header to a summary body. */
-export function withCutoffHeader(summaryBody: string, cutoffIso: string): string {
-  return `<!-- regen-cutoff: ${cutoffIso} -->\n\n${summaryBody.trim()}\n`
+/** Serialize the v2 header block, with a trailing blank line. */
+export function formatSummaryHeader(meta: SummaryHeaderMeta): string {
+  const entries = Object.entries(meta.entries)
+    .map(([id, hash]) => `${id}:${hash}`)
+    .join(",")
+  return [
+    `<!-- memory-summary v${SUMMARY_HEADER_VERSION}`,
+    `source-sha256: ${meta.sourceSha256}`,
+    `entries: ${entries}`,
+    `strategy: ${meta.strategy}`,
+    `model: ${meta.model}`,
+    `generated-at: ${meta.generatedAt}`,
+    "-->",
+    "",
+    "",
+  ].join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// Partitioning bullets
-// ---------------------------------------------------------------------------
-
-/**
- * Split bullets into "already covered by summary" vs "pending".
- *
- * - Bullets with no timestamp (legacy lines) are always pending: we
- *   can't tell when they were added, so we conservatively show them.
- * - Bullets whose timestamp is strictly AFTER `cutoffIso` are pending.
- * - Everything else is in-summary.
- *
- * Comparison is via `Date.parse` so different timezone offsets compare
- * correctly (lexicographic on ISO 8601 only works for same-offset
- * strings, we don't get that guarantee across DST or machines).
- */
-export function partitionByCutoff(
-  bullets: readonly Bullet[],
-  cutoffIso: string,
-): { inSummary: Bullet[]; pending: Bullet[] } {
-  const inSummary: Bullet[] = []
-  const pending: Bullet[] = []
-  const cutoffMs = Date.parse(cutoffIso)
-  if (Number.isNaN(cutoffMs)) {
-    // Bad cutoff: treat everything as pending. Caller will likely
-    // regen on top of this anyway.
-    return { inSummary: [], pending: [...bullets] }
+/** Parse the entries map line. Ids can contain `:`, so split at the last `:`. */
+function parseEntriesLine(value: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const item of value.split(",")) {
+    const s = item.trim()
+    if (s.length === 0) continue
+    const i = s.lastIndexOf(":")
+    if (i <= 0 || i === s.length - 1) continue
+    out[s.slice(0, i).trim()] = s.slice(i + 1).trim()
   }
-  for (const b of bullets) {
-    if (b.ts === null) {
-      pending.push(b)
-      continue
+  return out
+}
+
+/**
+ * Parse the header of summary content. Returns v2 metadata, a legacy
+ * cutoff header, or null when there is no recognizable header.
+ */
+export function parseSummaryHeader(content: string): ParsedSummaryHeader | null {
+  const v2 = V2_HEADER_RE.exec(content)
+  if (v2) {
+    const fields: Record<string, string> = {}
+    for (const line of v2[2].split("\n")) {
+      const i = line.indexOf(":")
+      if (i <= 0) continue
+      fields[line.slice(0, i).trim()] = line.slice(i + 1).trim()
     }
-    const t = Date.parse(b.ts)
-    if (Number.isNaN(t)) {
-      pending.push(b)
-      continue
+    return {
+      kind: "v2",
+      version: Number.parseInt(v2[1], 10),
+      sourceSha256: fields["source-sha256"] ?? "",
+      entries: parseEntriesLine(fields.entries ?? ""),
+      strategy: fields.strategy ?? "",
+      model: fields.model ?? "",
+      generatedAt: fields["generated-at"] ?? "",
     }
-    if (t > cutoffMs) pending.push(b)
-    else inSummary.push(b)
   }
-  return { inSummary, pending }
+  const legacy = LEGACY_CUTOFF_RE.exec(content)
+  if (legacy) return { kind: "legacy-cutoff", cutoff: legacy[1] }
+  return null
+}
+
+/** Strip the v2 header or the legacy cutoff header from summary content. */
+export function stripSummaryHeader(content: string): string {
+  let out = content
+  const v2 = V2_HEADER_RE.exec(out)
+  if (v2) {
+    out = out.slice(v2[0].length)
+  } else {
+    const legacy = LEGACY_CUTOFF_RE.exec(out)
+    if (legacy) out = out.slice(legacy[0].length)
+  }
+  return out.replace(/^\n+/, "")
 }
 
 // ---------------------------------------------------------------------------
@@ -200,212 +200,170 @@ export function renderPendingSection(pending: readonly Bullet[]): string {
  * Write `content` to `path` atomically: write to a per-pid tmp file in
  * the same directory, then `rename` (which is atomic on POSIX). If the
  * process dies mid-write, the tmp file is orphaned but the existing
- * `path` (if any) stays intact.
+ * `path` (if any) stays intact. When the write or the rename throws, the
+ * tmp file is removed and the error goes to the caller.
  */
-function atomicWrite(path: string, content: string): void {
-  const tmp = `${path}.tmp.${process.pid}`
-  writeFileSync(tmp, content)
-  renameSync(tmp, path)
+export function atomicWrite(path: string, content: string): void {
+  const tmp = `${path}.tmp-${process.pid}`
+  try {
+    writeFileSync(tmp, content)
+    renameSync(tmp, path)
+  } catch (e) {
+    // Do not leave a partial tmp file behind.
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // The tmp file is already gone.
+    }
+    throw e
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Main entry point
+// Dirty marker (load fragment -> background summary job)
 // ---------------------------------------------------------------------------
 
-export interface RefreshAndRenderOpts {
-  /** Used to seed the system prompt with the right framing. */
+/** Scope key of the in-memory dirty marker. */
+export interface DirtyScope {
   scope: "global" | "project"
+  cwd: string
+  sid?: string
+}
+
+const dirtyScopes = new Set<string>()
+
+function dirtyKey(s: DirtyScope): string {
+  return `${s.scope}\u0000${s.cwd}\u0000${s.sid ?? ""}`
+}
+
+/** Mark one scope as needing a new summary. */
+export function markDirty(s: DirtyScope): void {
+  dirtyScopes.add(dirtyKey(s))
+}
+
+/** True when the scope is marked dirty and not yet cleared. */
+export function isDirty(s: DirtyScope): boolean {
+  return dirtyScopes.has(dirtyKey(s))
+}
+
+/** Clear the dirty marker of one scope. */
+export function clearDirty(s: DirtyScope): void {
+  dirtyScopes.delete(dirtyKey(s))
+}
+
+/** Clear every dirty marker. For tests. */
+export function clearAllDirty(): void {
+  dirtyScopes.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Disk renderer (fragment)
+// ---------------------------------------------------------------------------
+
+/** State of the disk rendering, for tests and diagnostics. */
+export type SummaryState =
+  | "fresh"
+  | "new-entries"
+  | "stale-edited"
+  | "no-summary"
+  | "below-threshold"
+  | "empty"
+  | "no-memory"
+
+/** Options of {@link renderSummaryFromDisk}. */
+export interface RenderSummaryFromDiskOpts {
   /** Path to the source `memory.md`. Read-only here. */
   memoryPath: string
-  /** Path to the derived `memory.summary.md`. Written when regen runs. */
+  /** Path to the derived `memory.summary.md`. Read-only here. */
   summaryPath: string
-  /**
-   * Summary mode parameters (model + thresholds). The "should we
-   * summarize at all" gate now lives in `handlers/load.ts` via the
-   * inject-mode strategy switch. This function is only called when
-   * summary mode is active.
-   */
+  /** Summary parameters (thresholds). */
   cfg: MemorySummaryParams
-  /**
-   * Host-brokered one-shot completion (`ctx.host.llm.complete`), threaded
-   * from the prompt-fragment handler where `ctx.host` is available. When
-   * absent (no `llm:complete` grant), a regen is skipped and the last-good
-   * summary is used. See {@link CompleteFn}.
-   */
-  completeFn?: CompleteFn
-}
-
-export interface RefreshAndRenderDeps {
-  /** Prompt renderer (`ctx.prompts.render`). */
-  render: RenderFn
-  /** Override summarize for tests. Defaults to the real implementation. */
-  summarize?: typeof realSummarize
-  /** Override "now" for tests. Defaults to `() => new Date()`. */
+  /** Override "now" for tests. Unused by the disk renderer, kept for callers. */
   now?: () => Date
-  /** Optional logger (e.g. for "regen skipped: X" messages). Defaults to stderr. */
-  log?: (msg: string) => void
-  /** Typed diagnostic sink: receives a source id only, no message text. */
-  diagnostic?: (id: string) => void
 }
 
-export interface RefreshResult {
-  /**
-   * Markdown text to inject under the scope header. May be empty if
-   * the memory file is missing or empty.
-   */
+/** Result of {@link renderSummaryFromDisk}. */
+export interface RenderSummaryFromDiskResult {
+  /** Markdown text to inject, or `""` when the fragment must fall back. */
   text: string
-  /** Whether a regen LLM call actually ran (success or failure). */
-  regenerated: boolean
-  /** One-line reason for the chosen path. Useful in tests and logs. */
-  reason: string
+  state: SummaryState
+  /** True when the scope needs a new summary (job should run). */
+  dirty: boolean
 }
 
 /**
- * Default logger. Best-effort and decoupled: writes only when `DEBUG=1`
- * (matching the old verbose-info trail) and never reaches into the host
- * repo. Production callers that want diagnostics on the agent's
- * structured logger thread their `ctx.log` in via `deps.log` (the
- * prompt-fragment handler has it); without that, summary-refresh
- * diagnostics fall back to this quiet stderr line. Must never throw.
- *
- * The plugin used to dynamic-import `src/diagnostic-bus.ts` here; that
- * was the last host coupling in this file and is removed in Wave D-7.
- * Routing onto the diagnostic bus is recovered for free whenever the
- * caller passes `ctx.log` as `deps.log`.
+ * Render the summary view for one scope from disk only. Never throws
+ * and never calls an LLM.
  */
-function defaultLog(msg: string): void {
-  try {
-    if (process.env.DEBUG === "1") {
-      process.stderr.write(`memory.summary-refresh: ${msg}\n`)
-    }
-  } catch {
-    // Logging is best-effort and must never throw.
-  }
-}
-
-/**
- * Decide whether to regen, possibly regen, and return the rendered
- * injection text for this scope.
- *
- * Never throws. All failure modes degrade to "inject what we have".
- */
-export async function refreshAndRender(
-  opts: RefreshAndRenderOpts,
-  deps: RefreshAndRenderDeps,
-): Promise<RefreshResult> {
-  const summarize = deps.summarize ?? realSummarize
-  const now = deps.now ?? (() => new Date())
-  const log = deps.log ?? defaultLog
-  const { scope, memoryPath, summaryPath, cfg } = opts
+export function renderSummaryFromDisk(
+  opts: RenderSummaryFromDiskOpts,
+): RenderSummaryFromDiskResult {
+  const { memoryPath, summaryPath, cfg } = opts
 
   // 1. Read the source memory file.
-  if (!existsSync(memoryPath)) {
-    return { text: "", regenerated: false, reason: "no-memory-file" }
-  }
-  let memoryContent: string
+  let memoryBuf: Buffer
   try {
-    memoryContent = readFileSync(memoryPath, "utf-8")
-  } catch (e) {
-    log(`memory read failed: ${(e as Error).message}`)
-    return { text: "", regenerated: false, reason: "memory-read-failed" }
+    if (!existsSync(memoryPath)) {
+      return { text: "", state: "no-memory", dirty: false }
+    }
+    memoryBuf = readFileSync(memoryPath)
+  } catch {
+    return { text: "", state: "no-memory", dirty: false }
   }
+  const memoryContent = memoryBuf.toString("utf-8")
   const trimmed = memoryContent.replace(/^\s+|\s+$/g, "")
   if (trimmed.length === 0) {
-    return { text: "", regenerated: false, reason: "empty-memory" }
+    return { text: "", state: "empty", dirty: false }
   }
 
-  // 2. Threshold check: small memory → verbatim, skip the LLM round-trip.
-  //    (The "should we summarize at all" gate lives upstream in load.ts.
-  //    By the time we get here, summary mode is selected.)
+  // 2. Threshold check: small memory renders verbatim.
   const bullets = parseFile(memoryContent)
   if (bullets.length < cfg.minBullets || memoryContent.length < cfg.minBytes) {
-    return {
-      text: trimmed,
-      regenerated: false,
-      reason: `below-threshold(bullets=${bullets.length}, bytes=${memoryContent.length})`,
-    }
+    return { text: trimmed, state: "below-threshold", dirty: false }
   }
 
-  // 4. Load existing summary (if any) and parse cutoff.
+  // 3. Load the summary file. Missing or unreadable: no usable summary.
   let summaryContent: string | null = null
-  let cutoff: string | null = null
-  if (existsSync(summaryPath)) {
-    try {
-      summaryContent = readFileSync(summaryPath, "utf-8")
-      cutoff = parseCutoff(summaryContent)
-    } catch (e) {
-      log(`summary read failed: ${(e as Error).message}`)
-      summaryContent = null
-    }
+  try {
+    if (existsSync(summaryPath)) summaryContent = readFileSync(summaryPath, "utf-8")
+  } catch {
+    summaryContent = null
   }
-
-  // 5. Decide whether regen is needed.
-  let pending: Bullet[]
-  let needRegen: boolean
-  let reason: string
   if (summaryContent === null) {
-    needRegen = true
-    pending = bullets
-    reason = "no-summary"
-  } else if (cutoff === null) {
-    // Summary exists but lacks a cutoff: treat as legacy / corrupt,
-    // regen unconditionally.
-    needRegen = true
-    pending = bullets
-    reason = "no-cutoff-in-summary"
-  } else {
-    const part = partitionByCutoff(bullets, cutoff)
-    pending = part.pending
-    needRegen = pending.length >= cfg.dirtyBullets
-    reason = needRegen
-      ? `dirty(pending=${pending.length}, threshold=${cfg.dirtyBullets})`
-      : `fresh(pending=${pending.length}, threshold=${cfg.dirtyBullets})`
+    return { text: "", state: "no-summary", dirty: true }
   }
 
-  // 6. Regen if needed.
-  let regenerated = false
-  if (needRegen) {
-    try {
-      const newSummaryBody = await summarize(
-        memoryContent,
-        { model: cfg.model, scope },
-        { render: deps.render, ...(opts.completeFn ? { completeFn: opts.completeFn } : {}) },
-      )
-      const newCutoff = now().toISOString()
-      summaryContent = withCutoffHeader(newSummaryBody, newCutoff)
-      atomicWrite(summaryPath, summaryContent)
-      regenerated = true
-      // After regen, EVERYTHING is in-summary by definition.
-      pending = []
-      reason = `regenerated(${reason})`
-    } catch (e) {
-      const kind = e instanceof SummarizeError ? e.kind : "unknown"
-      log(`regen failed (${kind}): ${(e as Error).message}`)
-      if (isPromptProviderMissing(e)) deps.diagnostic?.(PROMPT_PROVIDER_MISSING_ID)
-      // Fall through: use the existing summaryContent (if any) and
-      // current pending list. If summaryContent is null, we have to
-      // fall back to verbatim.
-      if (summaryContent === null) {
-        return {
-          text: trimmed,
-          regenerated: false,
-          reason: `regen-failed-no-fallback(${kind})`,
-        }
-      }
-      reason = `regen-failed-fallback(${kind})`
+  // 4. Header must be v2. A legacy cutoff header is not usable.
+  const header = parseSummaryHeader(summaryContent)
+  if (header === null || header.kind !== "v2") {
+    return { text: "", state: "no-summary", dirty: true }
+  }
+  const body = stripSummaryHeader(summaryContent).trim()
+
+  // 5. Same source hash: fresh.
+  const sourceSha256 = createHash("sha256").update(memoryBuf).digest("hex")
+  if (header.sourceSha256 === sourceSha256) {
+    return { text: body, state: "fresh", dirty: false }
+  }
+
+  // 6. Different hash. Check each covered entry (id in the header map).
+  const current = new Map<string, Bullet>()
+  for (const b of bullets) {
+    if (!current.has(b.id)) current.set(b.id, b)
+  }
+  for (const [id, hash8] of Object.entries(header.entries)) {
+    const b = current.get(id)
+    if (!b) return { text: "", state: "stale-edited", dirty: true }
+    if (entryBodyHash8(b.body) !== hash8) {
+      return { text: "", state: "stale-edited", dirty: true }
     }
   }
 
-  // 7. Compose final text: summary body + pending headlines tail.
-  const body = stripCutoffHeader(summaryContent ?? "")
+  // 7. Covered entries are intact: summary body plus pending headlines.
+  const pending = bullets.filter((b) => !(b.id in header.entries))
   const sections: string[] = []
-  if (body.length > 0) sections.push(body.trim())
-  const pendingSection = renderPendingSection(pending)
-  if (pendingSection.length > 0) sections.push(pendingSection.trim())
-
-  return {
-    text: sections.join("\n\n"),
-    regenerated,
-    reason,
-  }
+  if (body.length > 0) sections.push(body)
+  const pendingSection = renderPendingSection(pending).trim()
+  if (pendingSection.length > 0) sections.push(pendingSection)
+  return { text: sections.join("\n\n"), state: "new-entries", dirty: false }
 }

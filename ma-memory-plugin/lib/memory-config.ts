@@ -31,11 +31,10 @@
  * ## Back-compat
  *
  * Earlier versions used `plugins.memory.summary.enabled: boolean` as the
- * sole gate (default false → verbatim). Users who set that to `true`
- * are silently migrated to `inject: "summary"` when `inject` itself is
- * unset. Users who were on the default (false) are migrated to the new
- * default `inject: "latest"` (the explicit intent of this change — a
- * lightweight, bounded memory injection that doesn't blow up context).
+ * sole gate (default false, which meant verbatim). A user who set it to
+ * `true` gets `inject: "summary"` when `inject` itself is unset. A user on
+ * the default (false) gets the new default `inject: "latest"`: a small,
+ * bounded injection that keeps the context small.
  *
  * Lenient parsing: unknown keys ignored, invalid types fall back to
  * defaults. Never throws.
@@ -49,38 +48,76 @@ import { join } from "node:path"
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 import { parseJsonc } from "@minimal-agent/core/plugin-api/utils/jsonc"
 
-/**
- * Structural slice of the host's `models:read` catalog lookup (source of
- * truth: `ModelsReadApi.findByTags` on the capability host). The
- * decoupling contract forbids importing `src/llm/model-registry.ts`, so
- * a caller that HAS a host (a `TUIContext` handler with `models:read`)
- * may pass this resolver in; the cheap-tier id is then upgraded from the
- * live registry. Config loading itself runs in the prompt-fragment
- * context, which exposes no host, so production almost always takes the
- * literal-fallback branch below — the same branch the old registry call
- * hit at early boot before any provider had registered its models.
- */
-export type CheapTierResolver = (
-  providerId: string,
-  mustHave: readonly string[],
-) => { id: string } | undefined
+// ---------------------------------------------------------------------------
+// Summary strategy slugs (SPEC 5.5)
+// ---------------------------------------------------------------------------
+
+/** Accepted strategy slugs. The default is `off`. */
+export type SummaryStrategySlug = "off" | "inline-turn" | "cold-fork" | "side-call"
+
+/** Whitelist of accepted slugs. */
+export const SUMMARY_STRATEGY_SLUGS: ReadonlySet<SummaryStrategySlug> = new Set([
+  "off",
+  "inline-turn",
+  "cold-fork",
+  "side-call",
+])
+
+/** Env var that overrides `plugins.memory.summary.strategy`. */
+export const SUMMARY_STRATEGY_ENV = "MINIMAL_AGENT_MEMORY_SUMMARY_STRATEGY"
+
+/** Result of {@link parseStrategyValue}. `chain` is empty when off. */
+export interface ParsedStrategy {
+  /** Slugs to try, in order. Empty means off. */
+  chain: SummaryStrategySlug[]
+  /** Unknown item when the value failed closed, else null. */
+  unknown: string | null
+  /** True when the value is off by an empty value, `off`, or an unknown item. */
+  off: boolean
+}
 
 /**
- * Literal cheap/fast tier id. Matches the registry's current haiku id.
- * Kept as the single fallback constant so the plugin no longer reaches
- * into `src/llm/model-registry.ts` for catalog data (Wave D-7 decoupling).
+ * Parse a strategy value: one slug or a comma list in try order.
+ * Unknown item: the whole value is off. Empty value: off.
  */
-const FALLBACK_SUMMARY_MODEL = "claude-haiku-4-5-20251001"
+export function parseStrategyValue(value: string | undefined | null): ParsedStrategy {
+  const raw = (value ?? "").trim()
+  if (raw === "") return { chain: [], unknown: null, off: true }
+  const items = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  if (items.length === 0) return { chain: [], unknown: null, off: true }
+  for (const item of items) {
+    if (!SUMMARY_STRATEGY_SLUGS.has(item as SummaryStrategySlug)) {
+      return { chain: [], unknown: item, off: true }
+    }
+  }
+  if (items.includes("off")) return { chain: [], unknown: null, off: true }
+  return { chain: items as SummaryStrategySlug[], unknown: null, off: false }
+}
+
+/** Text of the warning for `inject: "summary"` with the strategy off. */
+export const SUMMARY_STRATEGY_OFF_WARNING =
+  "inject is summary but the summary strategy is off: the summary file is read only, no new summary is made"
 
 /**
- * Default summarizer model: the cheap/fast tier. When a `models:read`
- * resolver is supplied (a host-backed caller), the id is upgraded from
- * the live registry by tags; otherwise the {@link FALLBACK_SUMMARY_MODEL}
- * literal is used. Summary-mode callers can always override via
- * `plugins.memory.summary.model` in the user config.
+ * Read the strategy env value. The handler env wins, then `process.env`.
+ * The load fragment and the trigger hook both use this helper.
  */
-export function defaultSummaryModel(resolveByTags?: CheapTierResolver): string {
-  return resolveByTags?.("anthropic", ["haiku", "production"])?.id ?? FALLBACK_SUMMARY_MODEL
+export function readStrategyEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string | undefined {
+  return env?.[SUMMARY_STRATEGY_ENV] ?? process.env[SUMMARY_STRATEGY_ENV]
+}
+
+/** Precedence: env, then config, then `off`. */
+export function resolveStrategyChain(
+  cfgValue: string | undefined,
+  envValue: string | undefined,
+): ParsedStrategy {
+  if (envValue !== undefined) return parseStrategyValue(envValue)
+  return parseStrategyValue(cfgValue)
 }
 
 // ---------------------------------------------------------------------------
@@ -101,17 +138,38 @@ const VALID_INJECT_MODES: ReadonlySet<MemoryInjectMode> = new Set([
   "latest",
 ])
 
+/** Trigger knobs of the background summary job. */
+export interface MemorySummaryTrigger {
+  /** Idle delay after `turn.didEnd` before a regen, in ms. Default 5000. */
+  idleMs: number
+  /** Saves since the last summary that arm a regen. Default 3. */
+  saves: number
+}
+
+/** Fork knob (strategy B, later phase). */
+export interface MemorySummaryFork {
+  /** Prefix floor in tokens. 0 means model min, else 1024. Default 1024. */
+  minPrefixTokens: number
+}
+
 /**
- * Parameters used by the optional LLM-summary pipeline. Only consulted
- * when {@link MemoryConfig.inject} === "summary".
+ * Params of the LLM summary pipeline. The background job reads them when
+ * the strategy is not off. The load fragment reads the thresholds when
+ * {@link MemoryConfig.inject} is "summary".
  */
 export interface MemorySummaryParams {
-  /**
-   * Model id used for the summary LLM call. Defaults to Haiku
-   * (`claude-haiku-4-5`): cheap, fast, fine for compression.
-   * Pass-through to the wire: server validates.
-   */
+  /** Raw strategy value (slug or comma list). Env wins in resolution. */
+  strategy: string
+  /** Model id for strategy C only. Empty string means unset. */
   model: string
+  trigger: MemorySummaryTrigger
+  fork: MemorySummaryFork
+  /** Side-call price ceiling, USD per 1M input tokens. Default 1.0. */
+  maxUsdPerMTokIn: number
+  /** Side-call price ceiling, USD per 1M output tokens. Default 5.0. */
+  maxUsdPerMTokOut: number
+  /** TUI rows for all strategies. Default true. */
+  showRows: boolean
   /**
    * Below this bullet count, skip the summarizer and fall back to
    * verbatim. Small memory files don't need compression. Default: 30.
@@ -123,10 +181,10 @@ export interface MemorySummaryParams {
    */
   minBytes: number
   /**
-   * Minimum number of bullets newer than the last regen cutoff before
-   * we trigger a fresh regen. Below this, we keep the existing summary
-   * and just inject the new bullets as headlines under "Recent saves".
-   * Default: 3.
+   * Bullets newer than the last regen before a new regen. Default 3.
+   *
+   * @deprecated No code reads it since the background job. The loader
+   * still parses it, so an old config stays valid.
    */
   dirtyBullets: number
 }
@@ -163,7 +221,13 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
     top: 10,
   },
   summary: {
-    model: defaultSummaryModel(),
+    strategy: "off",
+    model: "",
+    trigger: { idleMs: 5000, saves: 3 },
+    fork: { minPrefixTokens: 1024 },
+    maxUsdPerMTokIn: 1.0,
+    maxUsdPerMTokOut: 5.0,
+    showRows: true,
     minBullets: 30,
     minBytes: 15_000,
     dirtyBullets: 3,
@@ -190,7 +254,7 @@ export function memoryConfigPath(opts: { home?: string; env?: NodeJS.ProcessEnv 
   // Route the data-root computation through the shared resolver so a
   // relocated `MINIMAL_AGENT_HOME` is honored. When a test pins
   // `opts.home`, hand the resolver `{ HOME: opts.home }` so the result is
-  // exactly `join(opts.home, ".minimal-agent")` — identical to the prior
+  // exactly `join(opts.home, ".minimal-agent")`, the same as the prior
   // behavior. With no injected home, pass the resolved `env` so the
   // override env var (and `$HOME`) win.
   const dir =
@@ -239,7 +303,11 @@ export function resolveMemoryConfig(raw: RawMemorySlice | null): MemoryConfig {
   const cfg: MemoryConfig = {
     inject: DEFAULT_MEMORY_CONFIG.inject,
     latest: { ...DEFAULT_MEMORY_CONFIG.latest },
-    summary: { ...DEFAULT_MEMORY_CONFIG.summary },
+    summary: {
+      ...DEFAULT_MEMORY_CONFIG.summary,
+      trigger: { ...DEFAULT_MEMORY_CONFIG.summary.trigger },
+      fork: { ...DEFAULT_MEMORY_CONFIG.summary.fork },
+    },
   }
   if (!raw) return cfg
 
@@ -260,8 +328,50 @@ export function resolveMemoryConfig(raw: RawMemorySlice | null): MemoryConfig {
     }
 
     // 2b. Summary params (per-key validation, lenient).
+    if (typeof s.strategy === "string") {
+      cfg.summary.strategy = s.strategy
+    }
     if (typeof s.model === "string" && s.model.length > 0) {
       cfg.summary.model = s.model
+    }
+    if (
+      typeof s.maxUsdPerMTokIn === "number" &&
+      Number.isFinite(s.maxUsdPerMTokIn) &&
+      s.maxUsdPerMTokIn >= 0
+    ) {
+      cfg.summary.maxUsdPerMTokIn = s.maxUsdPerMTokIn
+    }
+    if (
+      typeof s.maxUsdPerMTokOut === "number" &&
+      Number.isFinite(s.maxUsdPerMTokOut) &&
+      s.maxUsdPerMTokOut >= 0
+    ) {
+      cfg.summary.maxUsdPerMTokOut = s.maxUsdPerMTokOut
+    }
+    if (typeof s.showRows === "boolean") {
+      cfg.summary.showRows = s.showRows
+    }
+    const t = s.trigger
+    if (t && typeof t === "object" && !Array.isArray(t)) {
+      const trig = t as Record<string, unknown>
+      if (typeof trig.idleMs === "number" && Number.isFinite(trig.idleMs) && trig.idleMs >= 0) {
+        cfg.summary.trigger.idleMs = Math.floor(trig.idleMs)
+      }
+      if (typeof trig.saves === "number" && Number.isFinite(trig.saves) && trig.saves >= 1) {
+        cfg.summary.trigger.saves = Math.floor(trig.saves)
+      }
+    }
+    const f = s.fork
+    if (f && typeof f === "object" && !Array.isArray(f)) {
+      const fk = f as Record<string, unknown>
+      if (
+        typeof fk.minPrefixTokens === "number" &&
+        Number.isFinite(fk.minPrefixTokens) &&
+        fk.minPrefixTokens >= 0
+      ) {
+        const n = Math.floor(fk.minPrefixTokens)
+        cfg.summary.fork.minPrefixTokens = n === 0 ? 1024 : n
+      }
     }
     if (typeof s.minBullets === "number" && Number.isFinite(s.minBullets) && s.minBullets >= 0) {
       cfg.summary.minBullets = Math.floor(s.minBullets)

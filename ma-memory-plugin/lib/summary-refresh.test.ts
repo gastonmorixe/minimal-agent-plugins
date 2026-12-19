@@ -1,34 +1,33 @@
 /**
- * Tests for {@link refreshAndRender} and its helpers.
+ * Tests for the disk-only summary renderer and its helpers (SPEC 5.1).
  *
- * Strategy: write fake memory.md to a temp dir, point the refresh at
- * it, inject a `summarize` fake to control the LLM behavior, assert
- * the final injection text + side effects on summary.md.
+ * Strategy: write a fake memory.md and memory.summary.md to a temp dir,
+ * call renderSummaryFromDisk, and assert the state, text and dirty flag.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "bun:test"
 
-import { renderFor } from "../../tests/support/prompt-render.ts"
-
 import { DEFAULT_MEMORY_CONFIG, type MemorySummaryParams } from "./memory-config.ts"
-import { type RenderFn, SummarizeError } from "./summarize.ts"
 import {
+  atomicWrite,
+  clearAllDirty,
+  entryBodyHash8,
+  formatSummaryHeader,
   headlineOf,
-  parseCutoff,
-  partitionByCutoff,
-  refreshAndRender,
+  isDirty,
+  markDirty,
+  parseSummaryHeader,
   renderPendingSection,
-  stripCutoffHeader,
+  renderSummaryFromDisk,
+  SUMMARY_HEADER_VERSION,
+  stripSummaryHeader,
   summaryPathFor,
-  withCutoffHeader,
 } from "./summary-refresh.ts"
-
-/** Renderer from the real prompts.template provider, bound to this plugin dir. */
-const render: RenderFn = renderFor("ma-memory-plugin", join(import.meta.dirname, ".."))
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
@@ -45,6 +44,7 @@ afterEach(() => {
       } catch {}
     }
   }
+  clearAllDirty()
 })
 
 // ---------------------------------------------------------------------------
@@ -56,131 +56,112 @@ function mkBullet(id: string, ts: string | null, body: string): string {
   return `- [#${id}] [${ts}] ${body}`
 }
 
+function bulletBody(id: string, i: number): string {
+  return `body for bullet ${id}: `.padEnd(120, "x") + ` ${i}`
+}
+
+function memoryText(ids: string[], bodyOf: (id: string, i: number) => string = bulletBody): string {
+  return ids.map((id, i) => mkBullet(id, "2026-05-01T00:00:00-04:00", bodyOf(id, i))).join("\n")
+}
+
 /**
- * Format a Date as `YYYY-MM-DDTHH:MM:SS+00:00`: UTC offset, no
- * milliseconds: to match `parse.ts:TS_RE`. Without this, `parseFile`
- * treats the timestamp prefix as legacy non-timestamped text.
+ * Build a v2 summary file matched to `memoryContent` for the given
+ * covered ids. `sourceSha` overrides the source hash (to simulate a
+ * changed memory.md).
  */
-function formatTsNoMs(d: Date): string {
-  return `${d.toISOString().slice(0, 19)}+00:00`
+function summaryText(
+  memoryContent: string,
+  ids: string[],
+  opts: { bodyOf?: (id: string, i: number) => string; sourceSha?: string } = {},
+): string {
+  const bodyOf = opts.bodyOf ?? bulletBody
+  const entries: Record<string, string> = {}
+  for (const id of ids) entries[id] = entryBodyHash8(bodyOf(id, ids.indexOf(id)))
+  const sourceSha =
+    opts.sourceSha ?? createHash("sha256").update(Buffer.from(memoryContent, "utf-8")).digest("hex")
+  const header = formatSummaryHeader({
+    sourceSha256: sourceSha,
+    entries,
+    strategy: "side-call",
+    model: "anthropic/claude-haiku",
+    generatedAt: "2026-05-01T00:00:00.000Z",
+  })
+  return `${header}## Summary\n\n- takeaway. Sources: #${ids[0] ?? "none"}\n`
 }
 
-function manyBullets(n: number, tsBase = "2026-05-01T00:00:00-04:00"): string {
-  const baseMs = Date.parse(tsBase)
-  return Array.from({ length: n }, (_, i) => {
-    const ts = formatTsNoMs(new Date(baseMs + i * 1000))
-    // Pad each body so the file easily clears any sane minBytes threshold.
-    const body = `body for bullet ${i}: `.padEnd(120, "x")
-    return mkBullet(`b${i}`, ts, body)
-  }).join("\n")
-}
-
-// Test config tuned so tests are fast: drop the thresholds so even
-// small fixtures trigger the LLM path. (The "enabled" gate moved
-// upstream to handlers/load.ts via inject-mode strategy; refreshAndRender
-// is only ever called when summary mode is selected.)
-const ENABLED_CFG: MemorySummaryParams = {
+// Test config tuned so tests are fast.
+const CFG: MemorySummaryParams = {
   ...DEFAULT_MEMORY_CONFIG.summary,
   minBullets: 5,
   minBytes: 100,
-  dirtyBullets: 2,
 }
 
+const IDS = ["b0", "b1", "b2", "b3", "b4", "b5"]
+
 // ---------------------------------------------------------------------------
-// Unit tests: cutoff header
+// Header v2
 // ---------------------------------------------------------------------------
 
-describe("parseCutoff", () => {
-  it("parses a valid header", () => {
-    const ts = parseCutoff("<!-- regen-cutoff: 2026-05-14T03:45:00.123-04:00 -->\n\n## stuff")
-    expect(ts).toBe("2026-05-14T03:45:00.123-04:00")
+describe("header v2", () => {
+  it("formatSummaryHeader -> parseSummaryHeader round-trips", () => {
+    const header = formatSummaryHeader({
+      sourceSha256: "abc123",
+      entries: { b0: "11111111", "legacy:deadbeef0000": "22222222" },
+      strategy: "cold-fork",
+      model: "anthropic/claude-sonnet",
+      generatedAt: "2026-05-14T03:45:00.000Z",
+    })
+    expect(header.startsWith("<!-- memory-summary v2\n")).toBe(true)
+    const parsed = parseSummaryHeader(header + "\n## Body\n")
+    expect(parsed).not.toBeNull()
+    if (!parsed || parsed.kind !== "v2") throw new Error("expected v2")
+    expect(parsed.version).toBe(SUMMARY_HEADER_VERSION)
+    expect(parsed.sourceSha256).toBe("abc123")
+    expect(parsed.entries).toEqual({ b0: "11111111", "legacy:deadbeef0000": "22222222" })
+    expect(parsed.strategy).toBe("cold-fork")
+    expect(parsed.model).toBe("anthropic/claude-sonnet")
+    expect(parsed.generatedAt).toBe("2026-05-14T03:45:00.000Z")
+  })
+
+  it("strips the v2 header from the body", () => {
+    const content = `${formatSummaryHeader({
+      sourceSha256: "h",
+      entries: {},
+      strategy: "side-call",
+      model: "p/m",
+      generatedAt: "2026-05-14T03:45:00.000Z",
+    })}## Body\n- x\n`
+    expect(stripSummaryHeader(content)).toBe("## Body\n- x\n")
+  })
+
+  it("parses a legacy regen-cutoff header", () => {
+    const parsed = parseSummaryHeader(
+      "<!-- regen-cutoff: 2026-05-14T03:45:00.123-04:00 -->\n\n## x",
+    )
+    expect(parsed).toEqual({ kind: "legacy-cutoff", cutoff: "2026-05-14T03:45:00.123-04:00" })
   })
 
   it("returns null when no header", () => {
-    expect(parseCutoff("just some markdown")).toBeNull()
-    expect(parseCutoff("")).toBeNull()
+    expect(parseSummaryHeader("just some markdown")).toBeNull()
+    expect(parseSummaryHeader("")).toBeNull()
   })
 
-  it("returns null when ISO is malformed", () => {
-    expect(parseCutoff("<!-- regen-cutoff: not-a-date -->\n")).toBeNull()
-    expect(parseCutoff("<!-- regen-cutoff: 2026-13-99 -->\n")).toBeNull()
+  it("strips a legacy cutoff header", () => {
+    expect(
+      stripSummaryHeader("<!-- regen-cutoff: 2026-05-14T00:00:00Z -->\n\n## stuff\nbody"),
+    ).toBe("## stuff\nbody")
+    expect(stripSummaryHeader("## stuff\nbody")).toBe("## stuff\nbody")
   })
 
-  it("tolerates flexible whitespace inside the comment", () => {
-    const ts = parseCutoff("<!--   regen-cutoff:   2026-05-14T00:00:00Z   -->")
-    expect(ts).toBe("2026-05-14T00:00:00Z")
-  })
-})
-
-describe("stripCutoffHeader / withCutoffHeader round-trip", () => {
-  it("strips a header cleanly", () => {
-    const input = "<!-- regen-cutoff: 2026-05-14T00:00:00Z -->\n\n## stuff\nbody"
-    expect(stripCutoffHeader(input)).toBe("## stuff\nbody")
-  })
-
-  it("is a no-op for content without a header", () => {
-    expect(stripCutoffHeader("## stuff\nbody")).toBe("## stuff\nbody")
-  })
-
-  it("withCutoffHeader -> stripCutoffHeader is identity (modulo trailing newline)", () => {
-    const body = "## Cluster A\n- takeaway. Sources: #a, #b"
-    const wrapped = withCutoffHeader(body, "2026-05-14T00:00:00Z")
-    const parsed = parseCutoff(wrapped)
-    expect(parsed).toBe("2026-05-14T00:00:00Z")
-    expect(stripCutoffHeader(wrapped).trim()).toBe(body)
+  it("entryBodyHash8 is 8 hex chars of sha256 of the trimmed body", () => {
+    const expected = createHash("sha256").update("hello body").digest("hex").slice(0, 8)
+    expect(entryBodyHash8("  hello body  ")).toBe(expected)
+    expect(entryBodyHash8("hello body")).toMatch(/^[0-9a-f]{8}$/)
   })
 })
 
 // ---------------------------------------------------------------------------
-// Unit tests: partitionByCutoff
-// ---------------------------------------------------------------------------
-
-describe("partitionByCutoff", () => {
-  it("splits bullets at the cutoff timestamp", () => {
-    const file = [
-      mkBullet("old1", "2026-05-01T00:00:00-04:00", "old body 1"),
-      mkBullet("old2", "2026-05-05T00:00:00-04:00", "old body 2"),
-      mkBullet("new1", "2026-05-13T00:00:00-04:00", "new body 1"),
-      mkBullet("new2", "2026-05-14T00:00:00-04:00", "new body 2"),
-    ].join("\n")
-    const { parseFile } = require("./parse.ts") as typeof import("./parse.ts")
-    const bullets = parseFile(file)
-    const { inSummary, pending } = partitionByCutoff(bullets, "2026-05-10T00:00:00-04:00")
-    expect(inSummary.map((b) => b.id)).toEqual(["old1", "old2"])
-    expect(pending.map((b) => b.id)).toEqual(["new1", "new2"])
-  })
-
-  it("puts legacy bullets (ts=null) into pending", () => {
-    const file = [
-      mkBullet("ok", "2026-05-01T00:00:00-04:00", "old body"),
-      mkBullet("legacy", null, "legacy line with no ts prefix"),
-    ].join("\n")
-    const { parseFile } = require("./parse.ts") as typeof import("./parse.ts")
-    const bullets = parseFile(file)
-    const { inSummary, pending } = partitionByCutoff(bullets, "2026-05-10T00:00:00-04:00")
-    expect(inSummary.map((b) => b.id)).toEqual(["ok"])
-    expect(pending.length).toBe(1)
-    expect(pending[0].isLegacy).toBe(true)
-  })
-
-  it("returns everything as pending for a bogus cutoff", () => {
-    const file = mkBullet("a", "2026-05-01T00:00:00-04:00", "body")
-    const { parseFile } = require("./parse.ts") as typeof import("./parse.ts")
-    const bullets = parseFile(file)
-    const { inSummary, pending } = partitionByCutoff(bullets, "not-a-date")
-    expect(inSummary.length).toBe(0)
-    expect(pending.length).toBe(1)
-  })
-
-  it("handles empty bullet list", () => {
-    const { inSummary, pending } = partitionByCutoff([], "2026-05-10T00:00:00-04:00")
-    expect(inSummary).toEqual([])
-    expect(pending).toEqual([])
-  })
-})
-
-// ---------------------------------------------------------------------------
-// Unit tests: headlines & pending rendering
+// Headline helpers
 // ---------------------------------------------------------------------------
 
 describe("headlineOf", () => {
@@ -221,398 +202,212 @@ describe("renderPendingSection", () => {
   })
 
   it("renders a markdown section with #id · headline lines", () => {
-    const pending = [
+    const out = renderPendingSection([
       {
-        id: "abc1",
-        ts: "2026-05-14T00:00:00Z",
+        id: "abc-123",
+        ts: "2026-05-14T00:00:00-04:00",
         sid: null,
-        body: "First takeaway about the compositor.",
+        body: "First lesson learned.",
         isLegacy: false,
         raw: "",
       },
-      {
-        id: "abc2",
-        ts: "2026-05-14T00:01:00Z",
-        sid: null,
-        body: "Second one about auth.",
-        isLegacy: false,
-        raw: "",
-      },
-    ]
-    const out = renderPendingSection(pending)
+    ])
     expect(out).toContain("### Recent saves (not yet in summary)")
-    expect(out).toContain("- #abc1 · First takeaway about the compositor.")
-    expect(out).toContain("- #abc2 · Second one about auth.")
+    expect(out).toContain("- #abc-123 · First lesson learned.")
   })
 })
-
-// ---------------------------------------------------------------------------
-// Unit tests: summaryPathFor
-// ---------------------------------------------------------------------------
 
 describe("summaryPathFor", () => {
   it("appends '.summary' before the .md extension", () => {
-    expect(summaryPathFor("/home/x/.minimal-agent/memory.md")).toBe(
-      "/home/x/.minimal-agent/memory.summary.md",
+    expect(summaryPathFor("/home/u/.minimal-agent/memory.md")).toBe(
+      "/home/u/.minimal-agent/memory.summary.md",
     )
-    expect(summaryPathFor("/home/x/.minimal-agent/projects/Users/foo/proj/memory.md")).toBe(
-      "/home/x/.minimal-agent/projects/Users/foo/proj/memory.summary.md",
+    expect(summaryPathFor("/x/projects/foo/bar/memory.md")).toBe(
+      "/x/projects/foo/bar/memory.summary.md",
     )
+  })
+})
+
+describe("atomicWrite", () => {
+  it("writes the file in one rename and leaves no tmp file", () => {
+    const dir = makeTempDir()
+    const path = join(dir, "memory.summary.md")
+    atomicWrite(path, "hello\n")
+    expect(readFileSync(path, "utf-8")).toBe("hello\n")
+    expect(existsSync(`${path}.tmp-${process.pid}`)).toBe(false)
+  })
+
+  it("removes the tmp file and rethrows when the rename fails", () => {
+    const dir = makeTempDir()
+    // The target is a non-empty directory, so the rename throws.
+    const path = join(dir, "target")
+    mkdirSync(join(path, "child"), { recursive: true })
+    expect(() => atomicWrite(path, "hello\n")).toThrow()
+    expect(existsSync(`${path}.tmp-${process.pid}`)).toBe(false)
+  })
+})
+
+describe("dirty marker", () => {
+  it("marks, reads and clears a scope key", () => {
+    const s = { scope: "global" as const, cwd: "/p", sid: "s1" }
+    expect(isDirty(s)).toBe(false)
+    markDirty(s)
+    expect(isDirty(s)).toBe(true)
+    expect(isDirty({ ...s, cwd: "/other" })).toBe(false)
+    clearAllDirty()
+    expect(isDirty(s)).toBe(false)
   })
 })
 
 // ---------------------------------------------------------------------------
-// Integration tests: refreshAndRender
+// renderSummaryFromDisk: outcomes
 // ---------------------------------------------------------------------------
 
-function makeFakeSummarize(out: string) {
-  const calls: { input: string }[] = []
-  const fn = async (input: string, _opts: unknown, _deps?: unknown) => {
-    calls.push({ input })
-    return out
-  }
-  return { fn, calls }
-}
-
-describe("refreshAndRender: short-circuits", () => {
-  it("returns empty text when memory file is absent", async () => {
+describe("renderSummaryFromDisk: short-circuits", () => {
+  it("returns no-memory when memory file is absent", () => {
     const dir = makeTempDir()
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render },
-    )
-    expect(r.text).toBe("")
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toBe("no-memory-file")
-  })
-
-  it("returns empty text when memory file is empty", async () => {
-    const dir = makeTempDir()
-    writeFileSync(join(dir, "memory.md"), "")
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render },
-    )
-    expect(r.text).toBe("")
-    expect(r.reason).toBe("empty-memory")
-  })
-
-  // NOTE: an earlier "returns verbatim when summary is disabled" case
-  // lived here. The `enabled` knob moved upstream to handlers/load.ts
-  // (via inject-mode strategy), so refreshAndRender no longer has an
-  // internal disabled-state: its caller decides whether to invoke it
-  // at all. The load.ts tests cover the new behavior.
-
-  it("returns verbatim when below minBullets threshold", async () => {
-    const dir = makeTempDir()
-    const memContent = manyBullets(3) // < ENABLED_CFG.minBullets = 5
-    writeFileSync(join(dir, "memory.md"), memContent)
-    const fake = makeFakeSummarize("does not run")
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: fake.fn },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("below-threshold")
-    expect(fake.calls.length).toBe(0)
-  })
-
-  it("returns verbatim when below minBytes threshold", async () => {
-    const dir = makeTempDir()
-    // 6 bullets: clears minBullets=5, but content is ~720 bytes: under
-    // a high minBytes setting.
-    const memContent = manyBullets(6)
-    writeFileSync(join(dir, "memory.md"), memContent)
-    const fake = makeFakeSummarize("does not run")
-    const cfgWithHighMinBytes: MemorySummaryParams = { ...ENABLED_CFG, minBytes: 100_000 }
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: cfgWithHighMinBytes,
-      },
-      { render, summarize: fake.fn },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("below-threshold")
-    expect(fake.calls.length).toBe(0)
-  })
-})
-
-describe("refreshAndRender: regen triggers", () => {
-  it("regens when no summary.md exists", async () => {
-    const dir = makeTempDir()
-    const memContent = manyBullets(20)
-    writeFileSync(join(dir, "memory.md"), memContent)
-    const summary =
-      "## Cluster A\n- takeaway one. Sources: #b0, #b1\n## Cluster B\n- takeaway two. Sources: #b2, #b3, #b4\n"
-    const fake = makeFakeSummarize(summary)
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: fake.fn, now: () => new Date("2026-05-14T03:00:00Z") },
-    )
-    expect(r.regenerated).toBe(true)
-    expect(r.reason).toContain("no-summary")
-    expect(fake.calls.length).toBe(1)
-    expect(fake.calls[0].input).toBe(memContent)
-    // summary.md was written with the cutoff header.
-    const written = readFileSync(join(dir, "memory.summary.md"), "utf-8")
-    expect(written).toContain("<!-- regen-cutoff: 2026-05-14T03:00:00.000Z -->")
-    expect(written).toContain("## Cluster A")
-    // Returned text has cutoff stripped.
-    expect(r.text).not.toContain("regen-cutoff")
-    expect(r.text).toContain("## Cluster A")
-  })
-
-  it("regens when summary lacks a cutoff header (legacy/corrupt)", async () => {
-    const dir = makeTempDir()
-    writeFileSync(join(dir, "memory.md"), manyBullets(20))
-    writeFileSync(join(dir, "memory.summary.md"), "## Old summary\n- something\n")
-    const summary =
-      "## Cluster A\n- takeaway one. Sources: #b0, #b1\n## Cluster B\n- takeaway two. Sources: #b2, #b3, #b4\n"
-    const fake = makeFakeSummarize(summary)
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: fake.fn },
-    )
-    expect(r.regenerated).toBe(true)
-    expect(r.reason).toContain("no-cutoff-in-summary")
-    expect(fake.calls.length).toBe(1)
-  })
-
-  it("regens when dirty bullets >= threshold", async () => {
-    const dir = makeTempDir()
-    // 20 bullets total; first 15 dated before cutoff, last 5 after.
-    const old = manyBullets(15, "2026-05-01T00:00:00-04:00")
-    const newPart = manyBullets(5, "2026-05-13T00:00:00-04:00").replace(
-      /#b(\d+)/g,
-      (_m, n) => `#n${n}`,
-    )
-    writeFileSync(join(dir, "memory.md"), `${old}\n${newPart}`)
-    const oldSummary = withCutoffHeader(
-      "## Old cluster\n- old takeaway. Sources: #b0",
-      "2026-05-05T00:00:00-04:00",
-    )
-    writeFileSync(join(dir, "memory.summary.md"), oldSummary)
-
-    const fake = makeFakeSummarize("## Fresh\n- new takeaway. Sources: #n0, #n1, #n2, #n3, #n4\n")
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: { ...ENABLED_CFG, dirtyBullets: 3 }, // 5 dirty >= 3 → regen
-      },
-      { render, summarize: fake.fn, now: () => new Date("2026-05-14T03:00:00Z") },
-    )
-    expect(r.regenerated).toBe(true)
-    expect(r.reason).toContain("regenerated")
-    expect(fake.calls.length).toBe(1)
-    expect(r.text).toContain("## Fresh")
-    expect(r.text).not.toContain("### Recent saves") // post-regen, no pending
-  })
-})
-
-describe("refreshAndRender: fresh-enough path (no regen)", () => {
-  it("returns existing summary with empty pending when nothing is dirty", async () => {
-    const dir = makeTempDir()
-    writeFileSync(join(dir, "memory.md"), manyBullets(10, "2026-05-01T00:00:00-04:00"))
-    const oldSummary = withCutoffHeader(
-      "## Cluster A\n- takeaway. Sources: #b0",
-      "2026-05-10T00:00:00-04:00",
-    )
-    writeFileSync(join(dir, "memory.summary.md"), oldSummary)
-    const fake = makeFakeSummarize("does not run")
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: fake.fn },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("fresh")
-    expect(fake.calls.length).toBe(0)
-    expect(r.text).toContain("## Cluster A")
-    expect(r.text).not.toContain("### Recent saves")
-  })
-
-  it("returns summary + pending headlines when dirty < threshold", async () => {
-    const dir = makeTempDir()
-    // 10 old + 1 new, threshold is 2 → no regen, but pending has 1.
-    const old = manyBullets(10, "2026-05-01T00:00:00-04:00")
-    const newOne = mkBullet("recent1", "2026-05-13T00:00:00-04:00", "freshly saved bullet body")
-    writeFileSync(join(dir, "memory.md"), `${old}\n${newOne}`)
-    const oldSummary = withCutoffHeader(
-      "## Cluster A\n- takeaway. Sources: #b0",
-      "2026-05-10T00:00:00-04:00",
-    )
-    writeFileSync(join(dir, "memory.summary.md"), oldSummary)
-    const fake = makeFakeSummarize("does not run")
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: { ...ENABLED_CFG, dirtyBullets: 5 }, // 1 dirty < 5 → no regen
-      },
-      { render, summarize: fake.fn },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("fresh")
-    expect(fake.calls.length).toBe(0)
-    expect(r.text).toContain("## Cluster A")
-    expect(r.text).toContain("### Recent saves (not yet in summary)")
-    expect(r.text).toContain("- #recent1 · freshly saved bullet body")
-  })
-})
-
-describe("refreshAndRender: failure modes", () => {
-  it("falls back to last-good summary on summarize error", async () => {
-    const dir = makeTempDir()
-    // 20 bullets dated AFTER the old-summary cutoff → forces regen attempt.
-    writeFileSync(join(dir, "memory.md"), manyBullets(20, "2026-05-12T00:00:00-04:00"))
-    const oldSummary = withCutoffHeader(
-      "## Last-good\n- old takeaway. Sources: #b0",
-      "2026-05-05T00:00:00-04:00",
-    )
-    writeFileSync(join(dir, "memory.summary.md"), oldSummary)
-    const failingSummarize = async () => {
-      throw new SummarizeError("send-failed", "network down")
-    }
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: { ...ENABLED_CFG, dirtyBullets: 1 }, // force regen attempt
-      },
-      { render, summarize: failingSummarize },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("regen-failed-fallback")
-    expect(r.text).toContain("## Last-good")
-    // summary.md untouched.
-    const onDisk = readFileSync(join(dir, "memory.summary.md"), "utf-8")
-    expect(onDisk).toBe(oldSummary)
-  })
-
-  it("falls back to verbatim memory when regen fails AND no last-good", async () => {
-    const dir = makeTempDir()
-    const memContent = manyBullets(20)
-    writeFileSync(join(dir, "memory.md"), memContent)
-    const failingSummarize = async () => {
-      throw new SummarizeError("auth-failed", "no creds")
-    }
-    const r = await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: failingSummarize },
-    )
-    expect(r.regenerated).toBe(false)
-    expect(r.reason).toContain("regen-failed-no-fallback")
-    expect(r.text).toBe(memContent.trim())
-    expect(existsSync(join(dir, "memory.summary.md"))).toBe(false)
-  })
-})
-
-describe("refreshAndRender: missing prompt provider diagnostic", () => {
-  function setup() {
-    const dir = makeTempDir()
-    writeFileSync(join(dir, "memory.md"), manyBullets(20, "2026-05-12T00:00:00-04:00"))
-    const oldSummary = withCutoffHeader(
-      "## Last-good\n- old takeaway. Sources: #b0",
-      "2026-05-05T00:00:00-04:00",
-    )
-    writeFileSync(join(dir, "memory.summary.md"), oldSummary)
-    const opts = {
-      scope: "project" as const,
+    const r = renderSummaryFromDisk({
       memoryPath: join(dir, "memory.md"),
       summaryPath: join(dir, "memory.summary.md"),
-      cfg: { ...ENABLED_CFG, dirtyBullets: 1 },
-      completeFn: async () => "unused",
-    }
-    return opts
-  }
-
-  it("emits exactly one typed diagnostic and keeps the last-good summary", async () => {
-    const diagnostics: string[] = []
-    const err = new Error("provider missing")
-    err.name = "PromptTemplateProviderMissingError"
-    const r = await refreshAndRender(setup(), {
-      render: () => {
-        throw err
-      },
-      diagnostic: (id) => diagnostics.push(id),
+      cfg: CFG,
     })
-    expect(diagnostics).toEqual(["memory.prompt_provider_missing"])
-    expect(r.reason).toContain("regen-failed-fallback")
-    expect(r.text).toContain("## Last-good")
+    expect(r).toEqual({ text: "", state: "no-memory", dirty: false })
   })
 
-  it("emits no diagnostic for another render error", async () => {
-    const diagnostics: string[] = []
-    const r = await refreshAndRender(setup(), {
-      render: () => {
-        throw new Error("template broken")
-      },
-      diagnostic: (id) => diagnostics.push(id),
+  it("returns empty when memory file is empty", () => {
+    const dir = makeTempDir()
+    writeFileSync(join(dir, "memory.md"), "  \n \n")
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
     })
-    expect(diagnostics).toEqual([])
-    expect(r.text).toContain("## Last-good")
+    expect(r).toEqual({ text: "", state: "empty", dirty: false })
+  })
+
+  it("returns verbatim when below minBullets threshold", () => {
+    const dir = makeTempDir()
+    const mem = memoryText(IDS.slice(0, 3))
+    writeFileSync(join(dir, "memory.md"), mem)
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r.state).toBe("below-threshold")
+    expect(r.dirty).toBe(false)
+    expect(r.text).toBe(mem)
+  })
+
+  it("returns verbatim when below minBytes threshold", () => {
+    const dir = makeTempDir()
+    // 6 bullets clear minBullets=5, but the file (~900 bytes) is under
+    // a high minBytes setting.
+    const mem = memoryText(IDS)
+    writeFileSync(join(dir, "memory.md"), mem)
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: { ...CFG, minBytes: 100_000 },
+    })
+    expect(r.state).toBe("below-threshold")
+    expect(r.text).toBe(mem.trim())
   })
 })
 
-describe("refreshAndRender: atomic write", () => {
-  it("writes summary.md in one step (no torn write on early exit)", async () => {
+describe("renderSummaryFromDisk: staleness (SPEC 7 plugin test 2)", () => {
+  it("same hash: fresh, summary body only", () => {
     const dir = makeTempDir()
-    writeFileSync(join(dir, "memory.md"), manyBullets(20))
-    const summary = "## A\n- t. Sources: #b0, #b1, #b2, #b3, #b4, #b5\n"
-    const fake = makeFakeSummarize(summary)
-    await refreshAndRender(
-      {
-        scope: "project",
-        memoryPath: join(dir, "memory.md"),
-        summaryPath: join(dir, "memory.summary.md"),
-        cfg: ENABLED_CFG,
-      },
-      { render, summarize: fake.fn },
+    const mem = memoryText(IDS)
+    writeFileSync(join(dir, "memory.md"), mem)
+    writeFileSync(join(dir, "memory.summary.md"), summaryText(mem, IDS))
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r.state).toBe("fresh")
+    expect(r.dirty).toBe(false)
+    expect(r.text).toBe("## Summary\n\n- takeaway. Sources: #b0")
+    expect(r.text).not.toContain("Recent saves")
+  })
+
+  it("new entry: summary body plus Recent saves headline", () => {
+    const dir = makeTempDir()
+    // The summary covers b0..b4, made from the 5-entry file. Then b5 is saved.
+    const before = memoryText(IDS.slice(0, 5))
+    writeFileSync(join(dir, "memory.summary.md"), summaryText(before, IDS.slice(0, 5)))
+    writeFileSync(join(dir, "memory.md"), memoryText(IDS))
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r.state).toBe("new-entries")
+    expect(r.dirty).toBe(false)
+    expect(r.text).toContain("## Summary")
+    expect(r.text).toContain("### Recent saves (not yet in summary)")
+    expect(r.text).toContain("#b5")
+    expect(r.text).not.toContain("#b0 ·")
+  })
+
+  it("edited entry: stale-edited, empty text, dirty", () => {
+    const dir = makeTempDir()
+    const mem = memoryText(IDS)
+    writeFileSync(join(dir, "memory.md"), mem)
+    writeFileSync(join(dir, "memory.summary.md"), summaryText(mem, IDS))
+    // Edit a covered entry body.
+    const edited = memoryText(IDS, (id, i) =>
+      id === "b2" ? "totally different body" : bulletBody(id, i),
     )
-    // No lingering .tmp.<pid> file should remain in the dir.
-    const { readdirSync } = require("node:fs") as typeof import("node:fs")
-    const files = readdirSync(dir)
-    expect(files.some((f) => f.includes(".tmp."))).toBe(false)
+    writeFileSync(join(dir, "memory.md"), edited)
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r).toEqual({ text: "", state: "stale-edited", dirty: true })
+  })
+
+  it("removed entry: stale-edited, empty text, dirty", () => {
+    const dir = makeTempDir()
+    const mem = memoryText(IDS)
+    writeFileSync(join(dir, "memory.md"), mem)
+    writeFileSync(join(dir, "memory.summary.md"), summaryText(mem, IDS))
+    // Remove covered entry b3 (5 bullets remain, above minBullets).
+    const removed = memoryText(IDS.filter((id) => id !== "b3"))
+    writeFileSync(join(dir, "memory.md"), removed)
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r).toEqual({ text: "", state: "stale-edited", dirty: true })
+  })
+
+  it("no summary file: no-summary, empty text, dirty", () => {
+    const dir = makeTempDir()
+    writeFileSync(join(dir, "memory.md"), memoryText(IDS))
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r).toEqual({ text: "", state: "no-summary", dirty: true })
+  })
+
+  it("legacy regen-cutoff summary: no-summary, empty text, dirty", () => {
+    const dir = makeTempDir()
+    writeFileSync(join(dir, "memory.md"), memoryText(IDS))
+    writeFileSync(
+      join(dir, "memory.summary.md"),
+      "<!-- regen-cutoff: 2026-05-01T00:00:00+00:00 -->\n\n## Old\n- x\n",
+    )
+    const r = renderSummaryFromDisk({
+      memoryPath: join(dir, "memory.md"),
+      summaryPath: join(dir, "memory.summary.md"),
+      cfg: CFG,
+    })
+    expect(r).toEqual({ text: "", state: "no-summary", dirty: true })
   })
 })

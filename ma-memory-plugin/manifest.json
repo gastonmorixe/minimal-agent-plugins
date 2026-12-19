@@ -4,7 +4,31 @@
   "version": "0.4.0",
   "requires": ["prompts.template"],
   "description": "Persistent cross-session memory plus a per-session short-term scratchpad. The model saves with the inline `memory` tag in a response, and reads, edits or removes with the MemoryTool (structured CRUD by id). Three scopes: global (~/.minimal-agent/memory.md), project (~/.minimal-agent/projects/<cwd>/memory.md), short-term (~/.minimal-agent/sessions/<sid>.scratch.md). The persistent scopes are query-only by default (`MemoryTool({action: \"list\"})`). The short-term scope moves as a user-message attachment on each turn.",
+  "capabilities": ["llm:complete", "models:read"],
+  "permissions": ["hooks:turn.didEnd", "hooks:turn.willStart"],
   "headless": {
+    "hooks": [
+      {
+        "id": "summary_idle",
+        "channel": "turn.didEnd",
+        "host": true,
+        "handler": {
+          "type": "module",
+          "path": "./handlers/summary_trigger.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "summary_turn_start",
+        "channel": "turn.willStart",
+        "observeOnly": true,
+        "handler": {
+          "type": "module",
+          "path": "./handlers/summary_turn_start.ts",
+          "export": "default"
+        }
+      }
+    ],
     "tools": [
       {
         "id": "memory_save",

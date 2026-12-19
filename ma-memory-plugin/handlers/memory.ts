@@ -44,6 +44,7 @@ import type { TUIContext, TUIResult } from "../lib/host-types.ts"
 import { getSaveBus, MEMORY_SAVED, type MemorySavedPayload } from "../lib/save-echo.ts"
 import { MemoryStore, type StoreKind } from "../lib/store.ts"
 import { slots } from "../lib/style.ts"
+import { noteSave } from "../lib/summary-job.ts"
 
 const c = slots.styles
 
@@ -122,6 +123,7 @@ export default async function memoryHandler(ctx: TUIContext): Promise<TUIResult>
 
   try {
     const { bullet, evicted } = store.add(body)
+    if (scope !== "short-term") noteSave(store.path)
 
     // Emit on the plugin-local bus (wired from the host bus by the
     // save-echo turn-attachment factory) so the agent's SaveEchoCollector

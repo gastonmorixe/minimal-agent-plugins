@@ -1,7 +1,7 @@
 /**
  * LOCAL structural re-declaration of the host plugin-contract slice this
  * plugin consumes. An external plugin may NOT import host code
- * (`@minimal-agent/plugin-api` or core `src/...`), not even type-only — it
+ * (`@minimal-agent/plugin-api` or core `src/...`), not even type-only. It
  * must be able to live in its own repository. TypeScript types are structural
  * and erased at runtime, so the real host contexts the loader passes satisfy
  * these while we type-check standalone.
@@ -87,14 +87,143 @@ export interface LlmCompleteRequest {
   timeoutMs?: number
 }
 
+/** Purpose of a side call. Mirror of `LlmSidePurpose`. */
+export type LlmSidePurpose = "title" | "summary" | "aux"
+
+/** Request for {@link LlmCompleteApi.request}. Mirror of `LlmSideRequest`. */
+export interface LlmSideRequest extends LlmCompleteRequest {
+  purpose?: LlmSidePurpose
+  thinking?: "off" | "default"
+  effort?: "low" | "medium" | "high"
+  abortSignal?: AbortSignal
+  maxUsdPerMTokIn?: number
+  maxUsdPerMTokOut?: number
+  allowOtherProvider?: boolean
+}
+
+/** Token usage of one side call. Mirror of `LlmSideUsage`. */
+export interface LlmSideUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+}
+
+/** Stop reason of a side call. Mirror of `LlmSideStopReason`. */
+export type LlmSideStopReason =
+  | "end_turn"
+  | "max_tokens"
+  | "refusal"
+  | "timeout"
+  | "aborted"
+  | "error"
+  | (string & {})
+
+/** Why a side call stopped before or after the send. Mirror of `LlmSideReason`. */
+export type LlmSideReason =
+  | "no-model"
+  | "unknown-model"
+  | "over-ceiling"
+  | "unknown-price"
+  | "other-provider"
+  | "no-session-provider"
+  | "auth"
+  | "timeout"
+  | "aborted"
+  | "transport"
+  | "invalid-json"
+
+/** Result of {@link LlmCompleteApi.request}. Mirror of `LlmSideResult`. */
+export interface LlmSideResult {
+  text: string
+  json?: unknown
+  stopReason: LlmSideStopReason
+  model: string
+  provider: string
+  usage: LlmSideUsage
+  costUsd?: number
+  latencyMs: number
+  reason?: LlmSideReason
+  detail?: string
+}
+
 /** The `llm:complete` capability. Mirror of the host's `LlmCompleteApi`. */
 export interface LlmCompleteApi {
   complete(req: LlmCompleteRequest): Promise<string>
+  request?(req: LlmSideRequest): Promise<LlmSideResult>
+}
+
+/** Result of {@link ModelsReadApi.utilityFor}. Mirror of `ResolvedUtilityModel`. */
+export interface ResolvedUtilityModel {
+  modelId: string
+  providerId: string
+  structured: "json_schema" | "none"
+  thinkingOff?: boolean
+  effort?: "low" | "medium" | "high"
+  stream?: "off" | "required"
+}
+
+/** The slice of a model view this plugin reads. Mirror of `ModelView`. */
+export interface ModelViewSlice {
+  id: string
+  providerId: string
+}
+
+/** The `models:read` capability slice. Mirror of `ModelsReadApi`. */
+export interface ModelsReadApi {
+  utilityFor?(providerId?: string): ResolvedUtilityModel | undefined
+  /** The model of `providerId` by id or alias. `undefined` when that provider does not serve it. */
+  findForProvider?(idOrAlias: string, providerId: string): ModelViewSlice | undefined
 }
 
 /** The capability host slice this plugin narrows. Mirror of `PluginHost`. */
 export interface PluginHost {
   llm?: LlmCompleteApi
+  models?: ModelsReadApi
+}
+
+// ---------------------------------------------------------------------------
+// Hook handler context (turn.didEnd)
+// ---------------------------------------------------------------------------
+
+/**
+ * Main-agent identity slice. Mirror of the host's `AgentContext`. It has no
+ * provider: the live provider is in `ctx.run.providerId`. `model` is the
+ * boot model and does not follow a later model switch.
+ */
+export interface AgentContextSlice {
+  sessionId: string
+  pid: number
+  model?: string
+}
+
+/** Run-mode fact (`ctx.run`). Mirror of the host's `RunModeFact`. */
+export interface RunModeFact {
+  mode: string
+  interactive: boolean
+  subagent?: { id: string; role?: string; leadSid?: string }
+  providerId?: string
+  dryRun?: boolean
+}
+
+/** The slice of `HookHandlerContext` the summary job uses. */
+export interface HookHandlerContext {
+  channel: string
+  packageDir: string
+  cwd: string
+  env: Record<string, string>
+  abort: AbortSignal
+  log: PluginLogger
+  host?: PluginHost
+  agent?: AgentContextSlice
+  run?: RunModeFact
+}
+
+/** Payload of the `turn.didEnd` channel. Mirror of `TurnEndPayload`. */
+export interface TurnEndPayload {
+  ok: boolean
+  aborted?: boolean
+  error?: string
 }
 
 /**

@@ -18,7 +18,9 @@ import {
   DEFAULT_MEMORY_CONFIG,
   loadMemoryConfig,
   memoryConfigPath,
+  parseStrategyValue,
   resolveMemoryConfig,
+  resolveStrategyChain,
 } from "./memory-config.ts"
 
 const tempDirs: string[] = []
@@ -310,5 +312,74 @@ describe("memoryConfigPath", () => {
     const dir = makeTempDir()
     const resolved = memoryConfigPath({ home: dir, env: {} as NodeJS.ProcessEnv })
     expect(resolved).toBe(join(dir, ".minimal-agent", "config.json"))
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Strategy slug parser (SPEC 5.5, SPEC 7 plugin test 5)
+// ---------------------------------------------------------------------------
+
+describe("summary strategy slug parser (SPEC 7 plugin test 5)", () => {
+  it("default config strategy is off", () => {
+    expect(DEFAULT_MEMORY_CONFIG.summary.strategy).toBe("off")
+    expect(resolveStrategyChain(DEFAULT_MEMORY_CONFIG.summary.strategy, undefined).off).toBe(true)
+  })
+
+  it("reads plugins.memory.summary.strategy from the config slice", () => {
+    const cfg = resolveMemoryConfig({ summary: { strategy: "cold-fork,side-call" } })
+    expect(cfg.summary.strategy).toBe("cold-fork,side-call")
+  })
+
+  it("env wins over the config key", () => {
+    const parsed = resolveStrategyChain("side-call", "cold-fork")
+    expect(parsed).toEqual({ chain: ["cold-fork"], unknown: null, off: false })
+  })
+
+  it("env set to off wins over a live config slug", () => {
+    expect(resolveStrategyChain("side-call", "off").off).toBe(true)
+  })
+
+  it("config applies when env is unset", () => {
+    const parsed = resolveStrategyChain("inline-turn", undefined)
+    expect(parsed).toEqual({ chain: ["inline-turn"], unknown: null, off: false })
+  })
+
+  it("a comma list keeps its try order", () => {
+    expect(parseStrategyValue("cold-fork,side-call").chain).toEqual(["cold-fork", "side-call"])
+    expect(parseStrategyValue(" side-call , inline-turn ,cold-fork").chain).toEqual([
+      "side-call",
+      "inline-turn",
+      "cold-fork",
+    ])
+  })
+
+  it("an unknown slug gives off and flags the unknown item", () => {
+    expect(parseStrategyValue("auto")).toEqual({ chain: [], unknown: "auto", off: true })
+  })
+
+  it("one unknown item in a comma list turns the whole value off", () => {
+    expect(parseStrategyValue("cold-fork,bogus,side-call")).toEqual({
+      chain: [],
+      unknown: "bogus",
+      off: true,
+    })
+  })
+
+  it("an unknown env slug fails closed, it does not fall through to config", () => {
+    expect(resolveStrategyChain("side-call", "bogus")).toEqual({
+      chain: [],
+      unknown: "bogus",
+      off: true,
+    })
+  })
+
+  it("an empty value gives off", () => {
+    for (const v of ["", "   ", ",", " , ", undefined, null]) {
+      expect(parseStrategyValue(v)).toEqual({ chain: [], unknown: null, off: true })
+    }
+  })
+
+  it("off gives off", () => {
+    expect(parseStrategyValue("off")).toEqual({ chain: [], unknown: null, off: true })
   })
 })

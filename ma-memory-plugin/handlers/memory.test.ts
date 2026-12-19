@@ -558,13 +558,13 @@ describe("memory: load fragment (default: inject='latest')", () => {
   it("skips both file reads entirely on the fast path", async () => {
     // The handler should NEVER touch disk in default mode: saves cost
     // on session-start latency. We assert by passing a loadConfig that
-    // returns inject="none" and a refresh fake that records calls.
+    // returns inject="none" and a disk-render fake that records calls.
     let refreshCalls = 0
     const out = await loadMemories(makeLoadCtx("/p"), {
       loadConfig: () => cfgWith("none"),
-      refresh: async () => {
+      renderSummaryFromDisk: () => {
         refreshCalls++
-        return { text: "should not run", regenerated: false, reason: "n/a" }
+        return { text: "should not run", state: "fresh", dirty: false }
       },
     })
     expect(out).toBe("")
