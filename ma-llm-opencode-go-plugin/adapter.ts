@@ -75,6 +75,7 @@ import {
   type OpenAIResponsesEvent,
   translateOpenAIResponsesStream,
 } from "./responses/response-stream.ts"
+import { fetchOpencodeGoSessionInfo, primeOpencodeGoSessionInfo } from "./session-info.ts"
 
 const OPENCODE_CHAT_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
 const OPENCODE_MESSAGES_URL = "https://opencode.ai/inference/go/anthropic/v1/messages"
@@ -433,5 +434,7 @@ export const opencodeProviderPlugin: ProviderPlugin = {
   registerAdHocModel: registerOpencodeAdHocModel,
   apiKeyAuth: opencodeApiKeyAuth,
   oauthLogin: opencodeConsoleOAuthLogin,
+  fetchSessionInfo: fetchOpencodeGoSessionInfo,
+  primeSessionInfo: primeOpencodeGoSessionInfo,
   formerIds: ["opencode"],
 }
