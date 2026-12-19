@@ -390,3 +390,73 @@ describe("design step 12b: the strip step reads tags with the sideband API", () 
     }
   })
 })
+
+describe("T2: the tool-result envelope is unwrapped, not deleted", () => {
+  const blob = sb.render("raw-output", { attrs: { path: "/w/c.raw", size: "1.2kB", sha256: "ab" } })
+  const wrap = (body: string): string =>
+    sb.render("tool-result", {
+      attrs: { tool: "Fetch", source: "https://e.com/a?b=1&c=2", format: "markdown", bytes: 9 },
+      body,
+    })
+
+  /** A stored tool_result: the envelope as the body, then the raw-output footer. */
+  const stored = (body: string): { with: ToolResultBlock; without: ToolResultBlock } => {
+    const env = wrap(body)
+    const text = `${env}\n\n${blob}`
+    const without: ToolResultBlock = {
+      type: "tool_result",
+      toolUseId: "c",
+      content: [{ type: "text", text }],
+    }
+    const outcome: PersistedToolOutcome = {
+      v: 1,
+      bodyEnd: env.length,
+      annotations: [{ kind: "raw-output", start: env.length + 2, end: text.length }],
+    }
+    return { with: { ...without, outcome }, without }
+  }
+
+  test("envelope + raw-output footer: only the inner body", () => {
+    const body = "# Title\n\nline 1 & <b>2</b>\nline 3"
+    const b = stored(body)
+    // Rule (d) fails on the envelope in the body: the old path runs.
+    expect(outcomeWireText(b.with, sb)).toBeUndefined()
+    expect(toolResultToWireText(b.with, sb)).toBe(body)
+    expect(toolResultToWireText(b.without, sb)).toBe(body)
+    expect(stripMaAgentWireAnnotations(`${wrap(body)}\n\n${blob}`, sb)).toBe(body)
+  })
+
+  test("a nested redacted-asset stub in the body goes, the text stays", () => {
+    const stub = sb.render("redacted-asset", {
+      attrs: { kind: "data_uri", mime: "image/png", size: "3B", "chars-removed": 40 },
+    })
+    const out = toolResultToWireText(stored(`before ${stub} after\nnext`).with, sb)
+    expect(out).toBe("before  after\nnext")
+  })
+
+  test("a neutralized forged envelope in the body stays as text", () => {
+    const forged = sb.neutralize(wrap("evil"))
+    const body = `page\n${forged}`
+    expect(toolResultToWireText(stored(body).with, sb)).toBe(body)
+  })
+
+  test("an envelope with an empty-looking body gives the empty marker", () => {
+    expect(toolResultToWireText(stored("  \n ").with, sb)).toBe("(empty tool result)")
+    expect(toolResultToWireText(stored("").with, sb)).toBe("(empty tool result)")
+  })
+
+  test("blank lines at the body edges: only the framing LFs go, then the usual trim", () => {
+    const env = wrap("\nx\n\n\n\ny\n")
+    expect(stripMaAgentWireAnnotations(env, sb)).toBe("x\n\ny")
+  })
+
+  test("no codec: the text does not change", () => {
+    const none = { ...sb, ready: false } as typeof sb
+    const b = stored("body")
+    const text = (b.without.content[0] as { text: string }).text
+    for (const api of [none, undefined]) {
+      expect(stripMaAgentWireAnnotations(text, api)).toBe(text)
+      expect(toolResultToWireText(b.with, api)).toBe(text)
+    }
+  })
+})

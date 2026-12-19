@@ -67,6 +67,8 @@ export type TUIResult =
       displayFooter?: string
       /** Binary files for core to save and gate, for example an image. */
       attachments?: ReadonlyArray<ToolAttachment>
+      /** Source facts. Core wraps `content` in a `tool-result` envelope with them. */
+      envelope?: Readonly<Record<string, string | number | boolean>>
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }

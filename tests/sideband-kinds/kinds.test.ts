@@ -59,6 +59,7 @@ const TABLE_3_1: readonly (readonly [string, string, string])[] = [
   ["tool-input-hint", "ma-core-tools-plugin", "ma::agent::tool-input-hint"],
   ["repeated-tool-error", "ma-core-tools-plugin", "ma::agent::repeated-tool-error"],
   ["tool-args-runaway", "turn-recovery", "ma::agent::tool-args-runaway"],
+  ["tool-result", "ma-core-tools-plugin", "ma::agent::tool-result"],
   ["turn-aborted", "turn-recovery", "ma::agent::turn-aborted"],
   ["session-resumed", "turn-recovery", "ma::agent::session-resumed"],
   ["stream-interrupted", "turn-recovery", "ma::agent::stream-interrupted"],

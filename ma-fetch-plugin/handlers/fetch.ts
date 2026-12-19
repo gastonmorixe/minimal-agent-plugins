@@ -755,7 +755,11 @@ export async function runWithDeps(
   // the safe whitespace pass, and the footer names it `value`.
   const isEvalValue = Boolean(input.evalExpr) && (input.evalMode ?? "value") === "value"
   const shown: FetchFormat | "value" = isEvalValue ? "value" : input.format
-  let content = maybeCleanup(result.stdout, shown, cleanup, ctx.sideband)
+  // The page text is untrusted: defang each sideband sigil in it first. The
+  // cleanup pass and `stripDataUris` both add harness `redacted-asset` stubs,
+  // so neutralize must run before them, or it defangs the stubs too.
+  const pageText = ctx.sideband ? ctx.sideband.neutralize(result.stdout) : result.stdout
+  let content = maybeCleanup(pageText, shown, cleanup, ctx.sideband)
   if (shown === "markdown" || shown === "text" || shown === "html") {
     content = stripDataUris(content, ctx.sideband)
   }
@@ -780,7 +784,27 @@ export async function runWithDeps(
     display: displayBody,
     displayHeader: input.url,
     displayFooter,
+    ...(content.length > 0 ? { envelope: fetchEnvelope(input.url, shown, size, lineCount) } : {}),
   }
+}
+
+/** Most UTF-8 bytes in one envelope string. Core drops a longer string. */
+const ENVELOPE_STRING_MAX_BYTES = 256
+
+/**
+ * The source facts of a success text result. Core wraps `content` in a
+ * `tool-result` envelope with them. A URL longer than the cap is left out,
+ * because a cut URL names a different page. Pure.
+ */
+export function fetchEnvelope(
+  url: string,
+  format: FetchFormat | "value",
+  bytes: number,
+  lines: number,
+): Readonly<Record<string, string | number>> {
+  const facts: Record<string, string | number> = { format, bytes, lines }
+  if (Buffer.byteLength(url, "utf-8") <= ENVELOPE_STRING_MAX_BYTES) facts.source = url
+  return facts
 }
 
 /** Extract the leaf name from a session directory path for the footer.

@@ -310,6 +310,44 @@
       "body": "text",
       "trust": "harness",
       "summary": "The same tool call failed with the same error more than one time."
+    },
+    {
+      "kind": "tool-result",
+      "direction": "to-model",
+      "placement": "tool-result",
+      "attrs": {
+        "tool": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "hits": {
+          "type": "int"
+        },
+        "bytes": {
+          "type": "int"
+        },
+        "lines": {
+          "type": "int"
+        }
+      },
+      "body": "raw",
+      "layout": "block",
+      "trust": "harness",
+      "summary": "Envelope of a tool result: the tool, the source facts, then the tool text as the body."
     }
   ]
 }

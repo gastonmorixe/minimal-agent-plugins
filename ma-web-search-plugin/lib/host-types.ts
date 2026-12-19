@@ -31,6 +31,8 @@ export interface TUIContext {
   stdin: NodeJS.ReadStream
   stderr: NodeJS.WriteStream
   log: PluginLogger
+  /** The session sideband API, narrowed to `neutralize` for untrusted hit text. */
+  sideband?: { neutralize(untrusted: string): string }
 }
 
 /** Structured logger the host injects (syslog-style levels). */
@@ -55,6 +57,8 @@ export type TUIResult =
       displayHeader?: string
       displayFooter?: string
       suppressToolTime?: boolean
+      /** Source facts. Core wraps `content` in a `tool-result` envelope with them. */
+      envelope?: Readonly<Record<string, string | number | boolean>>
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }

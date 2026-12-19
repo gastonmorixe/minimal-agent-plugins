@@ -27,7 +27,7 @@ import { loadWebSearchConfig, type WebSearchConfig } from "../config.ts"
 import { formatJsonString, formatText } from "../format.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
 import { buildChain, runChain, WebSearchAllFailedError } from "../providers/registry.ts"
-import type { SearchOptions, SearchType } from "../providers/types.ts"
+import type { SearchOptions, SearchResponse, SearchType } from "../providers/types.ts"
 
 const VALID_TYPES = new Set<SearchType>(["web", "news"])
 const VALID_SAFESEARCH = new Set(["off", "moderate", "strict"])
@@ -191,6 +191,29 @@ function renderAllFailed(err: WebSearchAllFailedError): string {
   return lines.join("\n")
 }
 
+/** Most UTF-8 bytes in one envelope string. Core drops a longer string. */
+const ENVELOPE_STRING_MAX_BYTES = 256
+
+/**
+ * The source facts of a success result. Core wraps `content` in a
+ * `tool-result` envelope with them. A string longer than the cap is left out,
+ * because core drops it. Pure.
+ */
+export function searchEnvelope(
+  resolved: Pick<SearchResponse, "query" | "provider" | "type" | "hits">,
+): Readonly<Record<string, string | number>> {
+  const facts: Record<string, string | number> = { hits: resolved.hits.length }
+  const strings: [string, string][] = [
+    ["query", resolved.query],
+    ["provider", resolved.provider],
+    ["type", resolved.type],
+  ]
+  for (const [key, value] of strings) {
+    if (Buffer.byteLength(value, "utf-8") <= ENVELOPE_STRING_MAX_BYTES) facts[key] = value
+  }
+  return facts
+}
+
 /** Default export: the tool handler invoked by the plugin loader. */
 export default async function webSearchHandler(ctx: TUIContext): Promise<TUIResult> {
   if (ctx.trigger.type !== "tool") {
@@ -211,9 +234,12 @@ export default async function webSearchHandler(ctx: TUIContext): Promise<TUIResu
     const resolved = await runChain(v.value.query, opts, chain, ctx.abort, ctx.env, ctx.progress)
 
     const display = formatText(resolved, { ansi: true })
-    const content =
+    const text =
       v.value.format === "json" ? formatJsonString(resolved) : formatText(resolved, { ansi: false })
-    return { kind: "tool_result", content, display }
+    // Titles and snippets are untrusted: defang each sideband sigil in them.
+    const content = ctx.sideband ? ctx.sideband.neutralize(text) : text
+    if (content.length === 0) return { kind: "tool_result", content, display }
+    return { kind: "tool_result", content, display, envelope: searchEnvelope(resolved) }
   } catch (err) {
     ctx.abort.throwIfAborted()
     if (err instanceof WebSearchAllFailedError) {

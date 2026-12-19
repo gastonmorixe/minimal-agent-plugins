@@ -74,6 +74,9 @@ export function extractTrailingFollowUpUserText(messages: CanonicalMessage[]): s
 /** The kind of the Task board node. The strip step keeps its data as an OK line. */
 const TASKS_KIND = "tasks"
 
+/** The kind of the tool-result envelope (T2). The strip step keeps its body, not its tags. */
+const TOOL_RESULT_KIND = "tool-result"
+
 let warnedNoSideband = false
 
 /** Log one time that the strip step has no sideband codec (debug channel). */
@@ -135,14 +138,45 @@ function tasksNodeText(text: string, n: SidebandNode): string {
 }
 
 /**
+ * The body of a tool-result envelope node as written, without the one LF that
+ * the block layout puts after the start part and before the end part.
+ */
+function envelopeBody(text: string, n: SidebandNode): string {
+  if (n.selfClosing) return ""
+  // The body as written (the codec decodes `n.body`; the body is raw text here).
+  const raw = n.open && n.close ? text.slice(n.open.end, n.close.start) : (n.body ?? "")
+  return raw.replace(/^\n/, "").replace(/\n$/, "")
+}
+
+/**
+ * Replace the removable top-level nodes of `text` (no white space change).
+ * `sb.replace` with no `nested` option sees only the top-level nodes, so the
+ * body of an envelope goes through this function again: its nested harness
+ * tags go too.
+ */
+function stripNodes(text: string, sb: SidebandApi): string {
+  return sb.replace(text, (n) => {
+    // A kind that the model writes, or a prompt section, is data here: keep it.
+    if (!removable(sb, n.kind)) return undefined
+    if (n.kind === TASKS_KIND) return tasksNodeText(text, n)
+    if (n.kind === TOOL_RESULT_KIND) return stripNodes(envelopeBody(text, n), sb)
+    return ""
+  })
+}
+
+/**
  * Remove MA harness annotations before sending tool output to Cursor's wire.
  *
  * The session sideband API reads the nodes. Each node of a to-model kind
  * goes, and each node of a kind that no plugin declares (an old harness tag
  * of a resumed session). A from-model kind and a system kind (a prompt
- * section) stay. The Task board kind is special: Task historically wrapped
- * model-facing payloads in that node, so a full delete emptied every Task
- * tool_result (MA-39298). Its node becomes an OK line and its rows.
+ * section) stay. Two kinds are special:
+ * - The Task board kind. Task historically wrapped model-facing payloads in
+ *   that node, so a full delete emptied every Task tool_result (MA-39298).
+ *   Its node becomes an OK line and its rows.
+ * - The tool-result envelope (T2). Core wraps the tool text in it, so a full
+ *   delete gives an empty result. Its node becomes its body as written,
+ *   without the framing LFs, and the nested harness tags of the body go too.
  *
  * With no codec (`sb` absent or not ready) the text does not change: no
  * parser can find a tag, and a guess can delete tool output. The plugin logs
@@ -156,12 +190,9 @@ export function stripMaAgentWireAnnotations(text: string, sb: SidebandApi | unde
     noteNoSideband()
     return text
   }
-  const out = sb.replace(text, (n) => {
-    // A kind that the model writes, or a prompt section, is data here: keep it.
-    if (!removable(sb, n.kind)) return undefined
-    return n.kind === TASKS_KIND ? tasksNodeText(text, n) : ""
-  })
-  return out.replace(/\n{3,}/g, "\n\n").trim()
+  return stripNodes(text, sb)
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
 }
 
 /** Core kinds that hold plain text, with the prefix that the text must have. */
@@ -190,7 +221,8 @@ const noTagPart = (text: string, sb: SidebandApi): boolean =>
  * - (c) The stored spans tile the text: the body, then each annotation, with
  *   nothing after the last annotation (so the content was not edited).
  * - (d) The lenient reader finds no tag part in the body (also a broken or
- *   upper-case one), so the strip step finds no node in the body.
+ *   upper-case one), so the strip step finds no node in the body. A body in a
+ *   tool-result envelope (T2) fails this rule: the old path unwraps it.
  * - (e) Each annotation is of a core kind. A plain-text kind
  *   (`output-truncated`, `output-streak`) has the right prefix and no tag
  *   part. A tag kind is exactly one node of the full text, of the same kind,
