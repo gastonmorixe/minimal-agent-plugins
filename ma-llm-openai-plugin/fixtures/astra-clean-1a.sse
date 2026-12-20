@@ -1,0 +1,216 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_astra_011","object":"response","status":"in_progress","model":"gpt-test","output":[],"usage":null},"sequence_number":0}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_astra_011_0","call_id":"call_astra_011_0","name":"Task","arguments":"","status":"in_progress"},"sequence_number":1}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"{\"","sequence_number":2}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"action","sequence_number":3}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":\"","sequence_number":4}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"done","sequence_number":5}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\",\"","sequence_number":6}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"id","sequence_number":7}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":\"","sequence_number":8}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"1","sequence_number":9}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"a","sequence_number":10}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\"","sequence_number":11}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":" ,\"","sequence_number":12}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"title","sequence_number":13}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":14}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":15}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":16}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"tasks","sequence_number":17}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":18}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":19}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":20}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"titles","sequence_number":21}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":22}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":23}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":24}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"items","sequence_number":25}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":26}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":27}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":28}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"parent","sequence_number":29}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":30}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":31}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":32}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"after","sequence_number":33}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":34}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":35}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":36}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"status","sequence_number":37}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":38}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":39}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":40}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"reason","sequence_number":41}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":42}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":43}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":44}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"order","sequence_number":45}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":46}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":47}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":48}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"filter","sequence_number":49}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":50}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":51}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":52}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"query","sequence_number":53}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":54}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":55}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":56}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"format","sequence_number":57}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":58}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":59}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":60}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"parallel","sequence_number":61}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":62}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":63}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":",\"","sequence_number":64}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"force","sequence_number":65}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"\":","sequence_number":66}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"null","sequence_number":67}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_011_0","output_index":0,"delta":"}","sequence_number":68}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_astra_011_0","output_index":0,"arguments":"{\"action\":\"done\",\"id\":\"1a\" ,\"title\":null,\"tasks\":null,\"titles\":null,\"items\":null,\"parent\":null,\"after\":null,\"status\":null,\"reason\":null,\"order\":null,\"filter\":null,\"query\":null,\"format\":null,\"parallel\":null,\"force\":null}","sequence_number":69}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_astra_011_0","call_id":"call_astra_011_0","name":"Task","arguments":"{\"action\":\"done\",\"id\":\"1a\" ,\"title\":null,\"tasks\":null,\"titles\":null,\"items\":null,\"parent\":null,\"after\":null,\"status\":null,\"reason\":null,\"order\":null,\"filter\":null,\"query\":null,\"format\":null,\"parallel\":null,\"force\":null}","status":"completed"},"sequence_number":70}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_astra_011","object":"response","status":"completed","model":"gpt-test","output":[{"type":"function_call","id":"fc_astra_011_0","call_id":"call_astra_011_0","name":"Task","arguments":"{\"action\":\"done\",\"id\":\"1a\" ,\"title\":null,\"tasks\":null,\"titles\":null,\"items\":null,\"parent\":null,\"after\":null,\"status\":null,\"reason\":null,\"order\":null,\"filter\":null,\"query\":null,\"format\":null,\"parallel\":null,\"force\":null}","status":"completed"}],"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}},"sequence_number":71}
+

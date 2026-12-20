@@ -42,6 +42,7 @@ import streamInterruptedMd from "./prompts/stream-interrupted.md" with { type: "
 import streamInterruptedContinueMd from "./prompts/stream-interrupted-continue.md" with {
   type: "text",
 }
+import toolArgsRunawayMd from "./prompts/tool-args-runaway.tmpl.md" with { type: "text" }
 import toolCutMd from "./prompts/tool-cut.md" with { type: "text" }
 import turnAbortedMd from "./prompts/turn-aborted.md" with { type: "text" }
 
@@ -73,6 +74,7 @@ export const KINDS: readonly SyntheticKind[] = [
   "compact.summary_system",
   "compact.tail_checkpoint",
   "compact.local_checkpoint",
+  "runtime.tool_args_runaway",
 ]
 
 /** Matches `%%name%%`, the placeholder of the `.tmpl.md` files. */
@@ -255,6 +257,35 @@ function schemaErrors(kind: SyntheticKind, facts: SyntheticFacts): string {
   return Array.from({ length: count }, (_, i) => schemaError(kind, facts, i)).join(". ")
 }
 
+/** Code points of `\p{Cf}`, `\p{Cc}` or `\p{White_Space}` that a fact must not carry raw. */
+const NOISE_RE = /[\p{Cf}\p{Cc}\p{White_Space}]/gu
+
+/** `s` with each noise code point as `U+XXXX`. A fact never holds raw `Cf`. */
+function escapeNoise(s: string): string {
+  return s.replace(
+    NOISE_RE,
+    (c) => `U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`,
+  )
+}
+
+/**
+ * `runtime.tool_args_runaway`: the `tool-args-runaway` tag line, then the
+ * turn note of the one retry. `field` "" shows as `input`.
+ */
+function toolArgsRunaway(facts: SyntheticFacts, sb: SidebandApi | undefined): string {
+  const k: SyntheticKind = "runtime.tool_args_runaway"
+  const tool = escapeNoise(str(k, facts, "tool"))
+  const rawField = facts.field
+  if (rawField !== undefined && typeof rawField !== "string") {
+    throw new Error(`${k}: field must be a string`)
+  }
+  const field = escapeNoise(rawField ?? "")
+  const bytes = num(k, facts, "bytes")
+  const tag = sb?.render("tool-args-runaway", { attrs: { tool, field, bytes } }) ?? ""
+  const prose = fill(toolArgsRunawayMd, { tool, field: field === "" ? "input" : field })
+  return tag === "" ? prose : `${tag}\n${prose}`
+}
+
 /** The text of one owned kind. Throws on a kind it does not own. */
 function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): string {
   switch (kind) {
@@ -346,6 +377,8 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
       return fill(compactTailCheckpointMd, { retained: num(kind, facts, "retained") })
     case "compact.local_checkpoint":
       return compactLocalCheckpoint(facts)
+    case "runtime.tool_args_runaway":
+      return toolArgsRunaway(facts, sb)
     default:
       throw new Error(`turn-recovery does not own kind ${kind}`)
   }

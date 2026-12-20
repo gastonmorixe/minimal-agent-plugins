@@ -65,7 +65,9 @@
         "tool_text.Grep.exit_code",
         "tool_text.FilesStats.empty",
         "tool_text.FilesStats.not_enabled",
-        "mode.cli_refusal"
+        "mode.cli_refusal",
+        "tool_output.input_repaired",
+        "tool_output.repeated_error"
       ]
     }
   ],
@@ -255,6 +257,59 @@
       "body": "none",
       "trust": "harness",
       "summary": "Footer: count and size of the embedded assets that the harness removed."
+    },
+    {
+      "kind": "input-repaired",
+      "direction": "to-model",
+      "placement": "tool-result",
+      "attrs": {
+        "field": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "body": "text",
+      "trust": "harness",
+      "summary": "The harness removed extra characters from an identifier input before the tool ran."
+    },
+    {
+      "kind": "tool-input-hint",
+      "direction": "to-model",
+      "placement": "tool-result",
+      "attrs": {
+        "field": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "enum",
+          "values": ["not-found", "repaired-rejected"]
+        }
+      },
+      "body": "text",
+      "layout": "block",
+      "trust": "harness",
+      "summary": "Hint for a rejected tool input: the valid values and the corrected call."
+    },
+    {
+      "kind": "repeated-tool-error",
+      "direction": "to-model",
+      "placement": "tool-result",
+      "attrs": {
+        "tool": {
+          "type": "string"
+        },
+        "count": {
+          "type": "int"
+        }
+      },
+      "body": "text",
+      "trust": "harness",
+      "summary": "The same tool call failed with the same error more than one time."
     }
   ]
 }

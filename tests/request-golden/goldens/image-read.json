@@ -1647,6 +1647,7 @@
               },
               "after": {
                 "description": "Optional, for a top-level `add`. The new task goes after this top-level task and its subtasks. Without it, or for an unknown or subtask id, it goes at the end.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"
@@ -1677,6 +1678,7 @@
               },
               "id": {
                 "description": "Necessary for `update`, `status`, `start`, `done` and `remove`. The task id from the board or the last result, for example `1` or `1a`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"
@@ -1722,6 +1724,7 @@
               },
               "parent": {
                 "description": "The parent id of the new subtask. Use it with `add`, or with `add_many` and `titles`. Do not use it with `tasks` or `items`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"
@@ -3560,6 +3563,7 @@
               },
               "after": {
                 "description": "Optional, for a top-level `add`. The new task goes after this top-level task and its subtasks. Without it, or for an unknown or subtask id, it goes at the end.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"
@@ -3590,6 +3594,7 @@
               },
               "id": {
                 "description": "Necessary for `update`, `status`, `start`, `done` and `remove`. The task id from the board or the last result, for example `1` or `1a`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"
@@ -3635,6 +3640,7 @@
               },
               "parent": {
                 "description": "The parent id of the new subtask. Use it with `add`, or with `add_many` and `titles`. Do not use it with `tasks` or `items`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
                 "type": [
                   "string",
                   "integer"

@@ -32,8 +32,11 @@
  * @module tasks/handlers/task_tool
  */
 
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
+
 import { coerceJsonArray } from "../lib/coerce-json-array.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
+import { closestId, type HintFacts, hintBody } from "../lib/id-hint.ts"
 import {
   renderTasksToolContent,
   type TaskModelMeta,
@@ -637,9 +640,120 @@ function err(message: string): TUIResult {
   return { kind: "tool_result", content: `Task: ${message}`, is_error: true }
 }
 
-/** Report a missing reference without exposing legacy internal identifiers. */
-function idNotFound(ref: string | number): TUIResult {
-  return err(`id "${ref}" not found. Use a current id from the task board`)
+/**
+ * What a hint needs from the handler context: the session sideband API and
+ * the model input (after any core repair).
+ */
+interface HintCtx {
+  sb?: SidebandApi
+  input: Record<string, unknown>
+}
+
+/**
+ * The error result of a rejected id: a `tool-input-hint` tag, or plain text
+ * with no codec. `hintBody` escapes each tag start, so the plain text is safe
+ * too. The kind has a raw body mode: `neutralize` is the only escape.
+ */
+function idHint(store: TaskStore, hc: HintCtx, facts: Omit<HintFacts, "rows">): TUIResult {
+  const rows = store.views().map((v) => ({ id: v.task.id, title: v.task.title }))
+  const sb = hc.sb
+  const body = hintBody({ ...facts, rows })
+  const tag =
+    sb?.ready === true
+      ? sb.render("tool-input-hint", {
+          attrs: { field: facts.field, reason: facts.reason },
+          body: sb.neutralize(body),
+        })
+      : ""
+  return { kind: "tool_result", content: tag === "" ? body : tag, is_error: true }
+}
+
+/**
+ * Report a missing reference: the escaped value, up to 12 board ids with
+ * titles, and one exact corrected call when one board id is close.
+ */
+function idNotFound(
+  store: TaskStore,
+  ref: string | number,
+  action: string,
+  hc: HintCtx,
+): TUIResult {
+  const ids = store.list().map((t) => t.id)
+  const near = closestId(ref, ids)
+  const call = near === null ? null : { ...hc.input, id: near }
+  return idHint(store, hc, {
+    field: "id",
+    value: ref,
+    reason: "not-found",
+    action,
+    call,
+  })
+}
+
+/** The board id of `ref`: the store id, else the one close id, else `null`. */
+function boardId(store: TaskStore, ref: unknown): string | null {
+  if (typeof ref !== "string" && typeof ref !== "number") return null
+  return (
+    store.resolve(ref)?.id ??
+    closestId(
+      ref,
+      store.list().map((t) => t.id),
+    )
+  )
+}
+
+/**
+ * D1: `remove` and `reorder` do not accept a repaired id. When core repaired
+ * `id` (remove) or `order` (reorder), give a `repaired-rejected` hint with
+ * the corrected call, else `null`.
+ *
+ * TODO(core U2): read `ctx.trigger.rawInput` from the core plugin-api type
+ * when core exposes it. Until then the local type mirror declares it.
+ */
+function rejectRepaired(
+  store: TaskStore,
+  action: Action,
+  raw: Record<string, unknown> | undefined,
+  hc: HintCtx,
+): TUIResult | null {
+  if (raw === undefined || (action !== "remove" && action !== "reorder")) return null
+  const field = action === "remove" ? "id" : "order"
+  const before = raw[field]
+  const after = hc.input[field]
+  if (before === undefined || JSON.stringify(before) === JSON.stringify(after)) return null
+  let fixed: unknown = null
+  if (field === "id") fixed = boardId(store, after)
+  // Defensive: core repairs only top-level strings, so today `order` never differs.
+  else if (Array.isArray(after)) {
+    const ids = after.map((r) => boardId(store, r))
+    fixed = ids.every((i) => i !== null) ? ids : null
+  }
+  return idHint(store, hc, {
+    field,
+    value: Array.isArray(before)
+      ? (before as (string | number)[])
+      : typeof before === "number"
+        ? before
+        : String(before),
+    reason: "repaired-rejected",
+    action,
+    call: fixed === null ? null : { ...hc.input, [field]: fixed },
+  })
+}
+
+/** A `not-found` hint for the first `order` entry that names no top-level task, else `null`. */
+function orderNotFound(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult | null {
+  const order = input.order ?? []
+  const missing = order.find((r) => store.resolve(r) === null)
+  if (missing === undefined) return null
+  const fixed = order.map((r) => boardId(store, r))
+  return idHint(store, hc, {
+    field: "order",
+    value: missing,
+    reason: "not-found",
+    action: input.action,
+    call: fixed.every((i) => i !== null) ? { ...hc.input, order: fixed } : null,
+  })
 }
 
 /**
@@ -716,6 +830,13 @@ export default async function taskToolHandler(ctx: TUIContext): Promise<TUIResul
   if (!v.ok) return err(v.error)
   const input = v.value
   input.fullResults = tasksFullResults(ctx.env)
+  const hc: HintCtx = { sb: ctx.sideband, input: ctx.trigger.input }
+  // TODO(core U2): `rawInput` is in the core plugin-api type after U2 lands.
+  const raw = (ctx.trigger as { rawInput?: unknown }).rawInput
+  const rawInput =
+    raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined
 
   // The handler context first (a host with many sessions gives each its own
   // id), then the env copy.
@@ -734,6 +855,8 @@ export default async function taskToolHandler(ctx: TUIContext): Promise<TUIResul
   }
 
   try {
+    const rejected = rejectRepaired(store, input.action, rawInput, hc)
+    if (rejected !== null) return rejected
     switch (input.action) {
       case "add":
         return doAdd(store, input)
@@ -742,17 +865,17 @@ export default async function taskToolHandler(ctx: TUIContext): Promise<TUIResul
       case "replace_plan":
         return doReplacePlan(store, input)
       case "update":
-        return doUpdate(store, input)
+        return doUpdate(store, input, hc)
       case "status":
-        return doStatus(store, input)
+        return doStatus(store, input, hc)
       case "start":
-        return doStart(store, input)
+        return doStart(store, input, hc)
       case "done":
-        return doDone(store, input)
+        return doDone(store, input, hc)
       case "remove":
-        return doRemove(store, input)
+        return doRemove(store, input, hc)
       case "reorder":
-        return doReorder(store, input)
+        return doReorder(store, input, hc)
       case "list":
         return doList(store, input)
       case "clear":
@@ -867,20 +990,20 @@ function doReplacePlan(store: TaskStore, input: ParsedInput): TUIResult {
   )
 }
 
-function doUpdate(store: TaskStore, input: ParsedInput): TUIResult {
+function doUpdate(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
   // Status-only: delegate to doStatus so we get the right render action
   // (marked_done / marked_doing / marked_canceled / all_done) and the
   // already-done hard-error path, with `input.action` = "update" in meta.
   if (input.title === undefined) {
-    return doStatus(store, input)
+    return doStatus(store, input, hc)
   }
 
   // Title update, possibly with a concurrent status change.
   const before = store.resolve(input.id!)
-  if (before === null) return idNotFound(input.id!)
+  if (before === null) return idNotFound(store, input.id!, input.action, hc)
   const oldTitle = before.title
   const updated = store.update(input.id!, input.title!)
-  if (updated === null) return idNotFound(input.id!)
+  if (updated === null) return idNotFound(store, input.id!, input.action, hc)
 
   // Status change alongside title.
   if (input.status !== undefined) {
@@ -927,16 +1050,16 @@ function doUpdate(store: TaskStore, input: ParsedInput): TUIResult {
   )
 }
 
-function doStatus(store: TaskStore, input: ParsedInput): TUIResult {
+function doStatus(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
   const target = store.resolve(input.id!)
-  if (target === null) return idNotFound(input.id!)
+  if (target === null) return idNotFound(store, input.id!, input.action, hc)
   // Re-done is a hard error (Option D2). Soft already_done taught models
   // that an extra parent done after auto-promote was free.
   if (input.status === "done" && target.status === "done") {
     return errAlreadyDone(store, target.id)
   }
   const updated = store.setStatus(target.id, input.status!, input.reason)
-  if (updated === null) return idNotFound(input.id!)
+  if (updated === null) return idNotFound(store, input.id!, input.action, hc)
   // "ALL DONE" when every row is done. Parent↔child rollup means finishing
   // the last open child can complete the whole plan too, so check stats
   // regardless of whether the target was top-level or a subtask.
@@ -970,25 +1093,25 @@ function doStatus(store: TaskStore, input: ParsedInput): TUIResult {
   })
 }
 
-function doStart(store: TaskStore, input: ParsedInput): TUIResult {
+function doStart(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
   const target = store.resolve(input.id!)
-  if (target === null) return idNotFound(input.id!)
+  if (target === null) return idNotFound(store, input.id!, input.action, hc)
   const updated = store.start(target.id, { parallel: input.parallel })
-  if (updated === null) return idNotFound(input.id!)
+  if (updated === null) return idNotFound(store, input.id!, input.action, hc)
   return okCompact(store, { kind: "started", id: updated.id }, input.format, input.action, {
     fullResults: input.fullResults,
   })
 }
 
-function doDone(store: TaskStore, input: ParsedInput): TUIResult {
+function doDone(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
   const target = store.resolve(input.id!)
-  if (target === null) return idNotFound(input.id!)
+  if (target === null) return idNotFound(store, input.id!, input.action, hc)
   // Re-done is a hard error (Option D2) — no soft already_done ack.
   if (target.status === "done") {
     return errAlreadyDone(store, target.id)
   }
   const updated = store.done(target.id)
-  if (updated === null) return idNotFound(input.id!)
+  if (updated === null) return idNotFound(store, input.id!, input.action, hc)
   // Same as doStatus: rollup can complete the plan via a last-child done.
   const s = store.stats()
   if (s.total > 0 && s.done === s.total) {
@@ -1034,21 +1157,23 @@ function errAlreadyDone(store: TaskStore, id: string): TUIResult {
   return err(`${id} is already done. Do not call done again`)
 }
 
-function doRemove(store: TaskStore, input: ParsedInput): TUIResult {
+function doRemove(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
   // Snapshot pre-mutation tasks so we can re-inject the just-removed
   // task(s) as ghost rows in the rendered output. The user sees the
   // tombstone (red ✘ + red strikethrough title) instead of a silent
   // disappearance.
   const beforeTasks = store.list()
   const target = store.resolve(input.id!)
-  if (target === null) return idNotFound(input.id!)
+  if (target === null) return idNotFound(store, input.id!, input.action, hc)
   const removed = store.remove(target.id)
   const removedIds = new Set(removed.map((t) => t.id))
   const augmented = viewsWithGhostRemoved(beforeTasks, removedIds)
   return ok(store, { kind: "removed", id: target.id }, input.format, augmented, input.action)
 }
 
-function doReorder(store: TaskStore, input: ParsedInput): TUIResult {
+function doReorder(store: TaskStore, input: ParsedInput, hc: HintCtx): TUIResult {
+  const missing = orderNotFound(store, input, hc)
+  if (missing !== null) return missing
   store.reorder(input.order!)
   return ok(store, { kind: "reordered" }, input.format, undefined, input.action)
 }

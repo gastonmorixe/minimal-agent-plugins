@@ -12,6 +12,8 @@
  * @module lib/host-types
  */
 
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
+
 /** Boot-time agent identity. This plugin reads `sessionId`. */
 export interface AgentContext {
   readonly sessionId: string
@@ -41,6 +43,11 @@ export type TUITrigger =
       name: string
       input: Record<string, unknown>
       tool_use_id: string
+      /**
+       * The input before the core argument repair. Absent when core repaired
+       * nothing. TODO(core U2): core adds this field to the plugin-api type.
+       */
+      rawInput?: Record<string, unknown>
     }
   | {
       type: "inline_tag"
@@ -67,6 +74,8 @@ export interface TUIContext {
   log: PluginLogger
   agent?: AgentContext
   queryModelInfo?: () => ModelInfoSnapshot | undefined
+  /** The session sideband API. It renders the `tool-input-hint` tag. With none, plain text. */
+  sideband?: SidebandApi
 }
 
 /**

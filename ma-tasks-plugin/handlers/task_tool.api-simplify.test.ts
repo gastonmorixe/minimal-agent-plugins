@@ -111,14 +111,14 @@ describe("hallucinated digit ids", () => {
     const r = await call({ action: "done", id: "76310000000" })
     expect(r.is_error).toBe(true)
     expect(r.content).toMatch(/not found/)
-    expect(r.content).toMatch(/current id/)
+    expect(r.content).toMatch(/id from the task board/)
   })
 
   test("6-digit invented id also hints at #hash from board", async () => {
     await call({ action: "add", title: "x" })
     const r = await call({ action: "done", id: "864232" })
     expect(r.is_error).toBe(true)
-    expect(r.content).toMatch(/not found.*current id/)
+    expect(r.content).toMatch(/not found.*id from the task board/)
   })
 })
 

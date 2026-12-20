@@ -58,6 +58,14 @@ const SUPPORTED_KEYWORDS = new Set([
  */
 const DROPPED_KEYWORDS = new Set(["$schema", "default", "title", "examples"])
 
+/**
+ * Prefix of the harness's own schema keys (for example `x-ma-repair`). Core
+ * removes them before an adapter sees the schema. If one gets through, it is
+ * dropped too (defense in depth): it is not a constraint for the model, and
+ * it must not make the tool non-strict or go out on the wire.
+ */
+const HARNESS_KEY_PREFIX = "x-ma-"
+
 /** The JSON Schema types. */
 const TYPES = new Set(["string", "number", "integer", "boolean", "object", "array", "null"])
 
@@ -93,7 +101,7 @@ function convertNode(schema: unknown, optional: boolean): Json {
   if (!isObject(schema)) throw new NotConvertible("schema is not an object")
   const out: Json = {}
   for (const [key, value] of Object.entries(schema)) {
-    if (DROPPED_KEYWORDS.has(key)) continue
+    if (DROPPED_KEYWORDS.has(key) || key.startsWith(HARNESS_KEY_PREFIX)) continue
     if (!SUPPORTED_KEYWORDS.has(key)) throw new NotConvertible(`keyword ${key}`)
     out[key] = value
   }

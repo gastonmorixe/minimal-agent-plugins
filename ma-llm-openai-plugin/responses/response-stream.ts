@@ -20,6 +20,8 @@
  * - `response.reasoning_summary_text.done` → `ThinkingStopEvent`
  * - `response.output_item.added type:"function_call"` → `ToolUseStartEvent`
  * - `response.function_call_arguments.delta` → `ToolUseInputDeltaEvent`
+ *   (a strict call holds it back, and a tool-argument guard reads it: a
+ *   runaway ends the stream with a `tool_args_runaway` `StreamErrorEvent`)
  * - `response.function_call_arguments.done` → one `ToolUseInputDeltaEvent`
  *   with the full arguments, only when no delta came for that call
  * - `response.output_item.done type:"function_call"` → `ToolUseStopEvent`
@@ -38,6 +40,14 @@ import type {
   StopReason,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import { classifyUpstreamError, tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
+import {
+  createToolArgGuard,
+  type GuardTrip,
+  TOOL_ARGS_RUNAWAY_TAG,
+  type ToolArgScanner,
+  toolArgLimitsFor,
+  toolArgsRunawayError,
+} from "@minimal-agent/core/plugin-api/llm/tool-arg-guard"
 
 import { dropOptionalNulls } from "./strict-tools.ts"
 
@@ -235,6 +245,23 @@ export async function* translateOpenAIResponsesStream(
    * is the fallback for `output_item.done` with no arguments.
    */
   const strictArgs = new Map<string, string>()
+  /**
+   * One tool-argument guard per open STRICT call, by its key. The core
+   * assembler guards each delta it gets, but a strict call sends no delta
+   * until `output_item.done`. A runaway that never ends never reaches it.
+   * The guard takes the per-tool limits of core, so `Write` and `Edit` get
+   * the same byte cap here as in the assembler.
+   */
+  const strictGuards = new Map<string, ToolArgScanner>()
+  const strictGuard = (key: string): ToolArgScanner => {
+    let guard = strictGuards.get(key)
+    if (!guard) {
+      const tool = functionNames.get(key) ?? "unknown"
+      guard = createToolArgGuard({ tool, ...toolArgLimitsFor(tool) })
+      strictGuards.set(key, guard)
+    }
+    return guard
+  }
   let messageStartEmitted = false
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let stopReason: StopReason | null = null
@@ -324,6 +351,7 @@ export async function* translateOpenAIResponsesStream(
             functionBlocks.delete(key)
             functionNames.delete(key)
             strictArgs.delete(key)
+            strictGuards.delete(key)
           }
         }
         break
@@ -388,6 +416,11 @@ export async function* translateOpenAIResponsesStream(
             // `output_item.done` (see there), so no raw delta here.
             if (strictSchemas.has(functionNames.get(k) ?? "")) {
               strictArgs.set(k, (strictArgs.get(k) ?? "") + d.delta)
+              const trip = strictGuard(k).push(d.delta)
+              if (trip) {
+                yield runawayStreamError(trip)
+                return
+              }
               break
             }
             if (d.delta) functionBlocksWithDelta.add(k)
@@ -408,8 +441,24 @@ export async function* translateOpenAIResponsesStream(
         for (const [k, idx] of functionBlocks.entries()) {
           if (k.endsWith(`:${d.item_id}`)) {
             if (strictSchemas.has(functionNames.get(k) ?? "")) {
-              // The full text: it wins over the collected deltas.
-              if (d.arguments) strictArgs.set(k, d.arguments)
+              // The full text: it wins over the collected deltas. With no
+              // delta before it, the guard has not read this text yet. When
+              // it differs from the deltas, a fresh guard reads all of it.
+              // When it is equal, the guard already read it.
+              if (d.arguments) {
+                const guard = strictGuard(k)
+                let trip: GuardTrip | null = null
+                if (guard.bytes === 0) trip = guard.push(d.arguments)
+                else if (d.arguments !== strictArgs.get(k)) {
+                  const tool = functionNames.get(k) ?? "unknown"
+                  trip = createToolArgGuard({ tool, ...toolArgLimitsFor(tool) }).push(d.arguments)
+                }
+                if (trip) {
+                  yield runawayStreamError(trip)
+                  return
+                }
+                strictArgs.set(k, d.arguments)
+              }
               break
             }
             if (!functionBlocksWithDelta.has(k) && d.arguments) {
@@ -552,6 +601,21 @@ export async function* translateOpenAIResponsesStream(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The stream error of a runaway strict tool argument. The cause is the core
+ * tagged error (`streamErrorType` `tool_args_runaway`), so the assembler
+ * throws it with the attempt progress and the retry policy reads the tag.
+ */
+function runawayStreamError(trip: GuardTrip): CanonicalEvent {
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: TOOL_ARGS_RUNAWAY_TAG,
+    cause: toolArgsRunawayError(trip),
+  }
+}
 
 /**
  * Map Responses usage to CanonicalUsage. `input_tokens` includes

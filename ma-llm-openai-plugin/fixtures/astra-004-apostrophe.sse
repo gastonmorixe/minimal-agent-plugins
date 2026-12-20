@@ -1,0 +1,18 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_astra_004","object":"response","status":"in_progress","model":"gpt-test","output":[],"usage":null},"sequence_number":0}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_astra_004_0","call_id":"call_astra_004_0","name":"Task","arguments":"","status":"in_progress"},"sequence_number":1}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_astra_004_0","output_index":0,"delta":"{\"action\": \"start\", \"id\": \"1a' \", \"title\": null, \"tasks\": null, \"titles\": null, \"items\": null, \"parent\": null, \"after\": null, \"status\": null, \"reason\": null, \"order\": null, \"filter\": null, \"query\": null, \"format\": null, \"parallel\": null, \"force\": null}","sequence_number":2}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_astra_004_0","output_index":0,"arguments":"{\"action\": \"start\", \"id\": \"1a' \", \"title\": null, \"tasks\": null, \"titles\": null, \"items\": null, \"parent\": null, \"after\": null, \"status\": null, \"reason\": null, \"order\": null, \"filter\": null, \"query\": null, \"format\": null, \"parallel\": null, \"force\": null}","sequence_number":3}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_astra_004_0","call_id":"call_astra_004_0","name":"Task","arguments":"{\"action\": \"start\", \"id\": \"1a' \", \"title\": null, \"tasks\": null, \"titles\": null, \"items\": null, \"parent\": null, \"after\": null, \"status\": null, \"reason\": null, \"order\": null, \"filter\": null, \"query\": null, \"format\": null, \"parallel\": null, \"force\": null}","status":"completed"},"sequence_number":4}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_astra_004","object":"response","status":"completed","model":"gpt-test","output":[{"type":"function_call","id":"fc_astra_004_0","call_id":"call_astra_004_0","name":"Task","arguments":"{\"action\": \"start\", \"id\": \"1a' \", \"title\": null, \"tasks\": null, \"titles\": null, \"items\": null, \"parent\": null, \"after\": null, \"status\": null, \"reason\": null, \"order\": null, \"filter\": null, \"query\": null, \"format\": null, \"parallel\": null, \"force\": null}","status":"completed"}],"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}},"sequence_number":5}
+

@@ -357,12 +357,14 @@ export interface SchemaAddition {
 /**
  * Intended schema additions. Keep it narrow: each entry needs a reason.
  *
- * Empty today. The Task id/parent/after/order types (nullable strict tools,
- * plugins 8de6c35) used it until they landed on main; the merge base now has
- * them. Add an entry here for the next intended schema change, and remove it
- * in a follow-up after that change is on main.
+ * The Task id/parent/after/order types (nullable strict tools, plugins
+ * 8de6c35) used it until they landed on main. The Task id `pattern` entries
+ * below are for the astra-task change. Remove them in a follow-up after that
+ * change is on main.
  */
-export const SCHEMA_ADDITIONS: readonly SchemaAddition[] = []
+// One line: the file is at the oxlint `max-lines` limit (800).
+// biome-ignore format: keep the entry on one line for the max-lines limit.
+export const SCHEMA_ADDITIONS: readonly SchemaAddition[] = ["id", "parent", "after"].map((property) => ({ tool: "Task", property, key: "pattern", value: "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$", source: "astra-task: Task id pattern" }))
 
 /** A `shape` path of a key added to a tool property: `...tools[i].input_schema.properties.<p>{+<k>}`. */
 const ADDED_PROPERTY_KEY =

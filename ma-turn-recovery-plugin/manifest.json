@@ -36,7 +36,8 @@
         "user_media.unavailable",
         "compact.summary_system",
         "compact.tail_checkpoint",
-        "compact.local_checkpoint"
+        "compact.local_checkpoint",
+        "runtime.tool_args_runaway"
       ]
     }
   ],
@@ -103,6 +104,25 @@
       "body": "none",
       "trust": "harness",
       "summary": "Marker of a context compaction."
+    },
+    {
+      "kind": "tool-args-runaway",
+      "direction": "to-model",
+      "placement": "turn",
+      "attrs": {
+        "tool": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "int"
+        }
+      },
+      "body": "none",
+      "trust": "harness",
+      "summary": "The harness stopped a response that repeated invisible characters in a tool argument."
     }
   ]
 }

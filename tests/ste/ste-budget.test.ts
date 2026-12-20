@@ -16,6 +16,8 @@ import { beforeAll, describe, expect, test } from "bun:test"
 
 import type { SidebandApi } from "@minimal-agent/core/host/sideband"
 
+// No public subpath: the installed package path, as AGENTS.md says.
+import { stripRepairKeywords } from "../../node_modules/@minimal-agent/core/src/tools/arg-repair.ts"
 import { pluginSideband } from "../support/sideband.ts"
 
 import { historyRefs, showAt } from "./ratchet.ts"
@@ -350,8 +352,13 @@ describe("measurement source: the golden plus every manifest tool (review C B3)"
         differ.push(`${entry.wire}: not found`)
         continue
       }
-      // Core renders the `%%sideband:...%%` calls before it sends the text.
-      const tool = renderDescriptions(raw, sb)
+      // Core renders the `%%sideband:...%%` calls before it sends the text,
+      // and removes each `x-ma-` keyword (`stripRepairKeywords`).
+      const rendered = renderDescriptions(raw, sb)
+      const tool: Record<string, unknown> = {
+        ...rendered,
+        input_schema: stripRepairKeywords(rendered.input_schema as Record<string, unknown>),
+      }
       const props = (shipped.input_schema as { properties?: Record<string, unknown> }).properties
       const schema = tool.mayReturnBinary
         ? {

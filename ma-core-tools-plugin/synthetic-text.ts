@@ -72,6 +72,8 @@ export const KINDS: readonly SyntheticKind[] = [
   "tool_text.FilesStats.empty",
   "tool_text.FilesStats.not_enabled",
   "mode.cli_refusal",
+  "tool_output.input_repaired",
+  "tool_output.repeated_error",
 ]
 
 /**
@@ -341,6 +343,33 @@ function modeCliRefusal(f: SyntheticFacts): string {
   throw new Error(`${k}: unknown reason ${reason}`)
 }
 
+/** `\p{Cf}`, `\p{Cc}` and `\p{White_Space}`: never echo these raw. */
+const NOISE_RE = /[\p{Cf}\p{Cc}\p{White_Space}]/gu
+
+/** `s` with each noise code point as `U+XXXX`. */
+function escapeNoise(s: string): string {
+  return s.replace(
+    NOISE_RE,
+    (c) => `U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`,
+  )
+}
+
+/** `tool_output.input_repaired`: the body of the `input-repaired` annotation. */
+function inputRepaired(f: SyntheticFacts): string {
+  const k = "tool_output.input_repaired"
+  const field = escapeNoise(str(k, f, "field"))
+  const to = escapeNoise(str(k, f, "to"))
+  return `Your \`${field}\` value had extra characters. The harness used \`${to}\`. Write IDs exactly as the board shows them.`
+}
+
+/** `tool_output.repeated_error`: the body of the `repeated-tool-error` annotation. */
+function repeatedError(f: SyntheticFacts): string {
+  const k = "tool_output.repeated_error"
+  const tool = escapeNoise(str(k, f, "tool"))
+  const count = num(k, f, "count")
+  return `The same ${tool} call failed ${count} times with the same error. Do not send it again. Change the input or the approach.`
+}
+
 /**
  * One text builder per kind. `sb` is the sideband API of the session (third
  * argument of `text`). A builder that has a tag renders it with `sb`.
@@ -438,6 +467,8 @@ const TEXT: Readonly<
   "tool_text.FilesStats.not_enabled": () =>
     "FilesStats: file tracking is not enabled in this host. Thus the host does not record Read/Edit/Write calls, and this report is not available.",
   "mode.cli_refusal": modeCliRefusal,
+  "tool_output.input_repaired": inputRepaired,
+  "tool_output.repeated_error": repeatedError,
 }
 
 /** Create the provider. It throws on a kind it does not own or a missing fact. */

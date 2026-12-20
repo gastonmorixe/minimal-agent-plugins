@@ -72,6 +72,8 @@ const entries = (
 const OWN = new Set<string>(KINDS)
 const kindOf = (e: FixtureEntry): string => e.proposedKind.split("{")[0] ?? ""
 const rows = entries.filter((e) => OWN.has(kindOf(e)))
+/** New kinds (astra-task) with no old core text. `provider.astra.test.ts` pins their bytes. */
+const NO_OLD_TEXT = new Set<string>(["tool_output.input_repaired", "tool_output.repeated_error"])
 
 const provider = createCoreToolsSyntheticProvider()
 /** The real codec: the provider renders its tags with it (design 40 step 10). */
@@ -660,7 +662,7 @@ describe("synthetic text parity table", () => {
 
   it("every owned kind is exercised by some fixture row", () => {
     const hit = new Set(rows.map(kindOf))
-    expect([...KINDS].filter((k) => !hit.has(k))).toEqual([])
+    expect([...KINDS].filter((k) => !hit.has(k) && !NO_OLD_TEXT.has(k))).toEqual([])
   })
 
   for (const e of rows) {
