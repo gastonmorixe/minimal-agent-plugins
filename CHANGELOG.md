@@ -51,6 +51,11 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+`ma-sub-agents-plugin` now supports `--subagent-unclamped-tools` on the lead.
+It lets specialists use their role tools outside the lead's list on spawn
+and resume. Mode and plugin limits still apply. Workers without a role list
+still inherit the lead's tool selection.
+
 - 2026-11-27 `94f0edd`: **STE gate reads the prose of each prompt fragment
   handler** (`tests/ste/ste-fragment-prose.test.ts`). The test fails on a
   string literal, or an `echo`/`printf` literal of a shell handler, of 4 or

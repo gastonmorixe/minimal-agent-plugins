@@ -169,8 +169,26 @@ The worker gets no warning for `maxTokens`.
 "Read-only" is enforced, not just requested: these workers run with
 `--mode ask`, so Edit and Write are denied when the tool is called.
 
-A fresh specialist gets tool groups (`lib/library.ts`), never more than the
-lead has:
+A fresh specialist gets tool groups from `lib/library.ts`. By default, the
+plugin keeps only role tools on the lead's tool list. It adds
+`SubAgentsReportResult` so the worker can return its result.
+
+With `--subagent-unclamped-tools`, the plugin uses the role list without
+filtering it through the lead's list. For example:
+
+```bash
+minimal-agent --tools Read,SubAgentsSpawnAgent,SubAgentsAgentResult --subagent-unclamped-tools
+```
+
+The lead can start an `explorer` that uses `Grep`. The lead cannot call
+`Grep` directly. The flag does not change the mode, enable plugins or add
+tools outside the role. Workers without a role list still inherit the lead's
+tool selection.
+
+> **Warning:** Use this flag only for trusted tasks. A `worker` can change
+> files or send data to web tools that the lead cannot use.
+
+The table shows the role tools before the plugin applies these limits:
 
 | `agent`                   | Groups                 | Tools                                             |
 | ------------------------- | ---------------------- | ------------------------------------------------- |

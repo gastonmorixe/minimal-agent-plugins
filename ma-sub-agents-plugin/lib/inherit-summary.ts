@@ -19,9 +19,21 @@ import { RESULT_TOOLS } from "./tool-clamp.ts"
 /** Env switch: `"0"` turns off profile inheritance (SPEC R11). R6/R7 still apply. */
 export const ENV_SUBAGENT_INHERIT = "MINIMAL_AGENT_SUBAGENT_INHERIT"
 
+/** Env switch: lets fresh typed sub-agents keep their full role tool list. */
+export const ENV_SUBAGENT_UNCLAMPED_TOOLS = "MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS"
+
 /** True unless the env switch is exactly `"0"` (SPEC R11). */
 export function inheritEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
   return env[ENV_SUBAGENT_INHERIT] !== "0"
+}
+
+/** Parse {@link ENV_SUBAGENT_UNCLAMPED_TOOLS}. Recognizes 1/true/on/yes and 0/false/off/no. */
+export function parseSubagentUnclampedToolsEnv(raw: string | undefined): boolean | undefined {
+  const value = raw?.trim().toLowerCase()
+  if (!value) return undefined
+  if (value === "1" || value === "true" || value === "on" || value === "yes") return true
+  if (value === "0" || value === "false" || value === "off" || value === "no") return false
+  return undefined
 }
 
 /** Short code for each system-prompt part, in display order. */
@@ -89,6 +101,8 @@ export interface InheritSummaryInput {
   readonly roleTools?: readonly string[]
   /** The `--tools` list sent to the worker (the clamp output), if any. */
   readonly toolArgs?: readonly string[]
+  /** True when unclamped role tools widened a restricted lead's tool list. */
+  readonly unclamped?: boolean
   /** The worker's final `--mode`. */
   readonly mode: string
 }
@@ -127,12 +141,16 @@ export function shownToolNames(toolArgs: readonly string[]): readonly string[] {
 }
 
 /**
- * The tools part. Lead `none`: `tools:none`. A role list that the clamp
+ * The tools part. Unclamped role list over a restricted lead (`list`/`none`):
+ * `tools:unclamped(N)`. Lead `none`: `tools:none`. A role list that the clamp
  * applied: `tools:role(N)`, N the count of {@link shownToolNames}. Else
  * `tools:lead` for a lead list, and `tools:all` when no list was sent.
  */
 function toolsPart(input: InheritSummaryInput): string {
   const lead = input.leadTools
+  if (input.unclamped && input.roleTools && input.toolArgs && lead?.kind !== "all") {
+    return `tools:unclamped(${shownToolNames(input.toolArgs).length})`
+  }
   if (lead?.kind === "none") return "tools:none"
   if (input.roleTools && input.toolArgs) {
     return `tools:role(${shownToolNames(input.toolArgs).length})`

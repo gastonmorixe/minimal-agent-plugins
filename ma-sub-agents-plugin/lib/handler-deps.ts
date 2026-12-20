@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto"
 
 import type { LiveAreaHandlerContext, TUIContext } from "../lib/host-types.ts"
 
-import { inheritEnabled } from "./inherit-summary.ts"
+import { ENV_SUBAGENT_UNCLAMPED_TOOLS, inheritEnabled } from "./inherit-summary.ts"
 import { resolveDefinition } from "./library.ts"
 import { presenceDir } from "./presence.ts"
 import { type PromptRender } from "./prompts.ts"
@@ -290,6 +290,10 @@ export function serviceDepsFromCtx(ctx: TUIContext): ServiceDeps | null {
     ...(ctx.queryHostPolicy ? { queryHostPolicy: () => ctx.queryHostPolicy?.() } : {}),
     // Fallback lead mode for the clamp when the host has no policy snapshot.
     ...(ctx.env.MINIMAL_AGENT_MODE ? { leadModeEnv: ctx.env.MINIMAL_AGENT_MODE } : {}),
+    // Fallback unclamped role-tools toggle when the startup profile omits it.
+    ...(ctx.env[ENV_SUBAGENT_UNCLAMPED_TOOLS]
+      ? { unclampedToolsEnv: ctx.env[ENV_SUBAGENT_UNCLAMPED_TOOLS] }
+      : {}),
     // The lead startup profile (SPEC 4.5). Older cores lack it (SPEC T8).
     ...(ctx.startupProfile ? { startupProfile: () => ctx.startupProfile?.() } : {}),
     // SPEC R11: "0" drops --startup-profile only. The clamps still apply.

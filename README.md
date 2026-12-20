@@ -130,6 +130,11 @@ when the manifest sets it.
 [o]: https://github.com/h4ckf0r0day/obscura
 [as]: https://agentskills.io
 
+By default, the lead's `--tools` list limits the tools of each specialist.
+With `--subagent-unclamped-tools`, a specialist can use tools from its role
+that the lead cannot call. The mode and enabled plugins still limit access.
+Use this only for trusted tasks. See [Specialists](./ma-sub-agents-plugin/README.md#specialists).
+
 ### Modes, hooks and policy
 
 | Directory | Id | Purpose |

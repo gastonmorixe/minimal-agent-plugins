@@ -15,7 +15,12 @@ import { budgetEnv } from "./budget-warning.ts"
 import { approvalFailureText } from "./error-text.ts"
 import { DEFAULT_POLICY, evaluateSpawnGuard, type GuardPolicy } from "./guard.ts"
 import type { HostPolicySnapshot, StartupProfile } from "./host-types.ts"
-import { inheritSummary, needsProviderDerive, stripProviderSpecific } from "./inherit-summary.ts"
+import {
+  inheritSummary,
+  needsProviderDerive,
+  parseSubagentUnclampedToolsEnv,
+  stripProviderSpecific,
+} from "./inherit-summary.ts"
 import { initReaderCursor, mailboxPathFor } from "./mailbox.ts"
 import { clampMode } from "./mode-clamp.ts"
 import { profilePathFor, writeStartupProfile } from "./profile-io.ts"
@@ -231,6 +236,11 @@ export interface ServiceDeps {
    * policy snapshot (older core): a restricted lead never spawns a wider worker.
    */
   readonly leadModeEnv?: string
+  /**
+   * Fallback `MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS` env value. Used when the
+   * startup profile omits `subagentUnclampedTools`.
+   */
+  readonly unclampedToolsEnv?: string
   /**
    * The lead's startup profile and its file (host `ctx.startupProfile`, SPEC
    * 4.5). Absent or undefined (older core, SPEC T8): no `--startup-profile`.
@@ -460,12 +470,12 @@ export async function spawnAgent(
       deps.renderPrompt("no-host-policy.tmpl.md", { mode, lead: deps.leadModeEnv ?? "" }).trim(),
     )
   }
-  // Lead tools: live snapshot, else the startup profile (CONTRACT 3), else none.
-  const lead = deps.startupProfile?.()
-  const leadTools = snap?.tools ?? lead?.profile.tools
-  // Narrow fresh workers to the role's tool allow-list; keep fork invariant for KV cache.
-  const roleTools = isolation === "fork" ? undefined : def?.tools
-  const toolArgs = leadTools ? clampTools(leadTools, roleTools) : undefined
+  const { lead, leadTools, roleTools, unclamped, toolArgs } = resolveWorkerTools(
+    deps,
+    snap,
+    isolation,
+    def,
+  )
   // Startup profile (SPEC 4.4, R11). Off: old behavior, clamps still apply.
   const inherit = deps.inherit !== false
   const profileChoice = inherit && lead ? chooseProfile(lead, provider, childSid, deps) : undefined
@@ -546,6 +556,7 @@ export async function spawnAgent(
       ...(leadTools ? { leadTools } : {}),
       ...(roleTools ? { roleTools } : {}),
       ...(toolArgs ? { toolArgs } : {}),
+      ...(unclamped ? { unclamped } : {}),
       mode,
     }),
     // The real tool list of the worker, for the spawn result and AgentStatus.
@@ -557,6 +568,37 @@ export async function spawnAgent(
   }
   deps.store.upsert(record)
   return ok(record)
+}
+
+/** Resolved lead profile, role tools, and clamp output shared by spawn and resume. */
+interface ResolvedWorkerTools {
+  readonly lead: { path: string; profile: StartupProfile } | undefined
+  readonly leadTools: StartupProfile["tools"] | undefined
+  readonly roleTools: readonly string[] | undefined
+  readonly unclamped: boolean
+  readonly toolArgs: readonly string[] | undefined
+}
+
+/**
+ * Compute worker tool clamp inputs and output from the live policy, startup
+ * profile, and env fallback. Shared by {@link spawnAgent} and
+ * {@link resumeAgent} so the two paths cannot drift.
+ */
+function resolveWorkerTools(
+  deps: Pick<ServiceDeps, "startupProfile" | "unclampedToolsEnv">,
+  snap: HostPolicySnapshot | undefined,
+  isolation: Isolation,
+  def: WorkerDefinition | undefined,
+): ResolvedWorkerTools {
+  const lead = deps.startupProfile?.()
+  const leadTools = snap?.tools ?? lead?.profile.tools
+  const roleTools = isolation === "fork" ? undefined : def?.tools
+  const unclamped =
+    lead?.profile.subagentUnclampedTools ??
+    parseSubagentUnclampedToolsEnv(deps.unclampedToolsEnv) ??
+    false
+  const toolArgs = leadTools ? clampTools(leadTools, roleTools, { unclamped }) : undefined
+  return { lead, leadTools, roleTools, unclamped, toolArgs }
 }
 
 /** The profile a worker boots with. `derivedFrom` is set for SPEC 6.4. */
@@ -756,10 +798,12 @@ export async function resumeAgent(
   const roleMode = def?.mode ?? "none"
   const clamp = clampMode(roleMode, snap, deps.leadModeEnv)
   const mode = clamp.mode ?? roleMode
-  const lead = deps.startupProfile?.()
-  const leadTools = snap?.tools ?? lead?.profile.tools
-  const roleTools = rec.isolation === "fork" ? undefined : def?.tools
-  const toolArgs = leadTools ? clampTools(leadTools, roleTools) : undefined
+  const { lead, leadTools, roleTools, unclamped, toolArgs } = resolveWorkerTools(
+    deps,
+    snap,
+    rec.isolation,
+    def,
+  )
   const inherit = deps.inherit !== false
   const profileChoice = inherit && lead ? chooseProfile(lead, provider, rec.sid, deps) : undefined
   if (profileChoice && "error" in profileChoice) return err(profileChoice.error)
@@ -832,6 +876,7 @@ export async function resumeAgent(
       ...(leadTools ? { leadTools } : {}),
       ...(roleTools ? { roleTools } : {}),
       ...(toolArgs ? { toolArgs } : {}),
+      ...(unclamped ? { unclamped } : {}),
       mode,
     }),
     ...(toolArgs ? { tools: toolArgs } : {}),

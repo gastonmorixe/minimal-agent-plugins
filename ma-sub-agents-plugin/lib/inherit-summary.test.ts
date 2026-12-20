@@ -6,6 +6,7 @@ import {
   inheritEnabled,
   inheritSummary,
   needsProviderDerive,
+  parseSubagentUnclampedToolsEnv,
   stripProviderSpecific,
 } from "./inherit-summary.ts"
 
@@ -24,6 +25,23 @@ describe("inheritEnabled (SPEC R11)", () => {
     expect(inheritEnabled({})).toBe(true)
     expect(inheritEnabled({ MINIMAL_AGENT_SUBAGENT_INHERIT: "1" })).toBe(true)
     expect(inheritEnabled({ MINIMAL_AGENT_SUBAGENT_INHERIT: "0" })).toBe(false)
+  })
+})
+
+describe("parseSubagentUnclampedToolsEnv", () => {
+  it("parses truthy and falsy values case-insensitively with trimming", () => {
+    for (const raw of ["1", "true", "TRUE", " on ", "Yes"]) {
+      expect(parseSubagentUnclampedToolsEnv(raw)).toBe(true)
+    }
+    for (const raw of ["0", "false", "FALSE", " off ", "No"]) {
+      expect(parseSubagentUnclampedToolsEnv(raw)).toBe(false)
+    }
+  })
+
+  it("returns undefined for absent, empty, or unknown values", () => {
+    for (const raw of [undefined, "", "   ", "2", "maybe"]) {
+      expect(parseSubagentUnclampedToolsEnv(raw)).toBeUndefined()
+    }
   })
 })
 
@@ -110,6 +128,54 @@ describe("inheritSummary (SPEC R12)", () => {
       "inherit: profile:none tools:all mode:ask",
     )
   })
+
+  it("shows tools:unclamped(N) for widened restricted leads, and tools:role(N) for unrestricted leads", () => {
+    const roleTools = ["Read", "Glob", "Grep", "Bash", "WebSearch", "Fetch", "SubAgentsMailbox"]
+    const toolArgs = [...roleTools, "SubAgentsReportResult", "ReportResult"]
+    // Restricted list lead + unclamped role -> tools:unclamped(N).
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "list", names: ["Read"] },
+        roleTools,
+        toolArgs,
+        unclamped: true,
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:unclamped(7) mode:ask")
+    // Restricted none lead + unclamped role -> tools:unclamped(N) (runs before tools:none).
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "none" },
+        roleTools,
+        toolArgs,
+        unclamped: true,
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:unclamped(7) mode:ask")
+    // Unrestricted lead (all) + unclamped role -> stays tools:role(N).
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "all" },
+        roleTools,
+        toolArgs,
+        unclamped: true,
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:role(7) mode:ask")
+    // Restricted none lead without a role list -> stays tools:none.
+    expect(
+      inheritSummary({
+        state: "absent",
+        leadTools: { kind: "none" },
+        toolArgs: ["SubAgentsReportResult", "ReportResult"],
+        unclamped: true,
+        mode: "ask",
+      }),
+    ).toBe("inherit: profile:none tools:none mode:ask")
+  })
 })
 
 describe("provider-specific parts (SPEC 6.4)", () => {
@@ -140,13 +206,20 @@ describe("provider-specific parts (SPEC 6.4)", () => {
   })
 
   it("keeps the lead prompt-cache flags in the derived profile (M3)", () => {
-    const out = stripProviderSpecific({ ...withPre, cacheAnchor: true, thinkingHistory: "keep" })
+    const out = stripProviderSpecific({
+      ...withPre,
+      cacheAnchor: true,
+      thinkingHistory: "keep",
+      subagentUnclampedTools: true,
+    })
     expect(out.cacheAnchor).toBe(true)
     expect(out.thinkingHistory).toBe("keep")
+    expect(out.subagentUnclampedTools).toBe(true)
     // An older profile without the fields: the derived copy has none either.
     const old = stripProviderSpecific(withPre)
     expect("cacheAnchor" in old).toBe(false)
     expect("thinkingHistory" in old).toBe(false)
+    expect("subagentUnclampedTools" in old).toBe(false)
   })
 
   it("derives only when both providers are known and differ", () => {

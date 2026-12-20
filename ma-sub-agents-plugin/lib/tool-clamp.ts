@@ -71,39 +71,48 @@ function addAll(out: string[], names: readonly string[]): void {
   }
 }
 
+/** Append `names` and {@link RESULT_TOOLS} into a deduplicated list in order. */
+function appendResultTools(names: readonly string[]): readonly string[] {
+  const out: string[] = []
+  addAll(out, names)
+  addAll(out, RESULT_TOOLS)
+  return out
+}
+
 /**
  * Compute the worker `--tools` allow-list.
  *
- * 1. Lead `all` and no role list: undefined (emit nothing, child sees all).
- * 2. Lead `all` and a role list: role list (canonical names) plus
+ * 1. `opts.unclamped` true and a role list: role list (canonical names) plus
+ *    {@link RESULT_TOOLS}, regardless of lead tool restriction.
+ * 2. Lead `all` and no role list: undefined (emit nothing, child sees all).
+ * 3. Lead `all` and a role list: role list (canonical names) plus
  *    {@link RESULT_TOOLS}.
- * 3. Lead `list L`: `L` (narrowed by the role list, canonical names) plus
+ * 4. Lead `list L`: `L` (narrowed by the role list, canonical names) plus
  *    {@link RESULT_TOOLS}.
- * 4. Lead `none`: {@link RESULT_TOOLS} only.
+ * 5. Lead `none`: {@link RESULT_TOOLS} only.
  */
 export function clampTools(
   lead: StartupProfileTools,
   role?: readonly string[],
+  opts?: { readonly unclamped?: boolean },
 ): readonly string[] | undefined {
-  const out: string[] = []
+  if (opts?.unclamped === true && role !== undefined) {
+    return appendResultTools(role.map((r) => canonicalName(r.trim())))
+  }
   if (lead.kind === "all") {
     if (!role) return undefined
-    addAll(
-      out,
-      role.map((r) => canonicalName(r.trim())),
-    )
-  } else if (lead.kind === "list") {
+    return appendResultTools(role.map((r) => canonicalName(r.trim())))
+  }
+  if (lead.kind === "list") {
     if (role) {
       const kept: string[] = []
       for (const r of role) {
         const c = canonicalIn(lead.names, r.trim())
         if (c) kept.push(c)
       }
-      addAll(out, kept)
-    } else {
-      addAll(out, lead.names)
+      return appendResultTools(kept)
     }
+    return appendResultTools(lead.names)
   }
-  addAll(out, RESULT_TOOLS)
-  return out
+  return appendResultTools([])
 }

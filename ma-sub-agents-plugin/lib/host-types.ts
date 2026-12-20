@@ -64,6 +64,8 @@ export interface StartupProfile {
   readonly cacheAnchor?: boolean
   /** Lead older-turn thinking mode. Absent in an older profile. */
   readonly thinkingHistory?: "strip" | "keep"
+  /** Allow fresh typed sub-agents to keep their full role tool list. Absent in an older profile. */
+  readonly subagentUnclampedTools?: boolean
 }
 
 /** One mode and its tool permissions. Mirror of core `ModePolicyEntry`. */

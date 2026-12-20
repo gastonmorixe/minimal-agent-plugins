@@ -397,6 +397,18 @@ describe("serviceDepsFromCtx startup profile (SPEC 4.5, R11, T8)", () => {
       false,
     )
   })
+
+  it("wires MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS into unclampedToolsEnv", () => {
+    expect(serviceDepsFromCtx(makeCtx({}))?.unclampedToolsEnv).toBeUndefined()
+    expect(
+      serviceDepsFromCtx(makeCtx({ MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS: "1" }))
+        ?.unclampedToolsEnv,
+    ).toBe("1")
+    expect(
+      serviceDepsFromCtx(makeCtx({ MINIMAL_AGENT_SUBAGENT_UNCLAMPED_TOOLS: "0" }))
+        ?.unclampedToolsEnv,
+    ).toBe("0")
+  })
 })
 
 describe("the lead's live target at each spawn (ctx.queryTarget)", () => {
