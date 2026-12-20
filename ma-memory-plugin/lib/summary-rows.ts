@@ -6,7 +6,7 @@
  * @module memory/lib/summary-rows
  */
 
-import type { LlmForkResult } from "./host-types.ts"
+import type { LlmForkResult, TurnEndPayload } from "./host-types.ts"
 
 /** Channel of a row. */
 export const ROW_CHANNEL = "notification.emit"
@@ -40,6 +40,11 @@ function sizeText(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`
 }
 
+/** Price text of a row: `$0.0123`, or `$?` when the price is not known. */
+function costText(costUsd: number | undefined): string {
+  return costUsd === undefined ? "$?" : `$${costUsd.toFixed(4)}`
+}
+
 /** Build the payload of one row from the part after the prefix. */
 export function rowPayload(info: string): SummaryRowPayload {
   return {
@@ -57,14 +62,13 @@ export function forkStartedRow(scope: string, entries: number, bytes: number): S
 /** Row after a fork that wrote the summary. */
 export function forkDoneRow(res: LlmForkResult): SummaryRowPayload {
   const u = res.usage
-  const cost = res.costUsd === undefined ? "$?" : `$${res.costUsd.toFixed(4)}`
   const parts = [
     `${(res.durationMs / 1000).toFixed(1)} s`,
     `in ${NUM.format(u?.inputTokens ?? 0)}`,
     `cache read ${NUM.format(u?.cacheReadTokens ?? 0)}`,
     `cache write ${NUM.format(u?.cacheCreationTokens ?? 0)}`,
     `out ${NUM.format(u?.outputTokens ?? 0)}`,
-    cost,
+    costText(res.costUsd),
   ]
   return rowPayload(`cold-fork done, ${parts.join(", ")}`)
 }
@@ -78,4 +82,34 @@ export function forkFailedRow(label: string, next: string | undefined): SummaryR
 /** Row when the core gives `busy`. */
 export function forkBusyRow(): SummaryRowPayload {
   return rowPayload(BUSY_TEXT)
+}
+
+/** Row after the job queues the inline-turn inject. */
+export function inlineStartedRow(scope: string, entries: number, bytes: number): SummaryRowPayload {
+  return rowPayload(`inline-turn started, ${scope} scope, ${entries} entries, ${sizeText(bytes)}`)
+}
+
+/**
+ * Row after the inline turn wrote the summary. The stats come from the turn
+ * end payload (main turn only). With no usage, the row has the duration only.
+ */
+export function inlineDoneRow(end: TurnEndPayload, fallbackMs: number): SummaryRowPayload {
+  const parts = [`${((end.durationMs ?? fallbackMs) / 1000).toFixed(1)} s`]
+  const u = end.usage
+  if (u) {
+    parts.push(
+      `in ${NUM.format(u.inputTokens)}`,
+      `cache read ${NUM.format(u.cacheReadTokens ?? 0)}`,
+      `cache write ${NUM.format(u.cacheCreationTokens ?? 0)}`,
+      `out ${NUM.format(u.outputTokens)}`,
+      costText(end.costUsd),
+    )
+  }
+  return rowPayload(`inline-turn done, ${parts.join(", ")}`)
+}
+
+/** Row after an inline turn that did not write. `next` is the next slug of the chain. */
+export function inlineFailedRow(label: string, next: string | undefined): SummaryRowPayload {
+  const tail = next ? `next: ${next}` : NO_NEXT_SLUG
+  return rowPayload(`inline-turn failed (${label}), ${tail}`)
 }

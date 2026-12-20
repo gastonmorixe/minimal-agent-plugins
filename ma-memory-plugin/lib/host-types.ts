@@ -322,11 +322,61 @@ export interface HookHandlerContext {
   emit?: (channel: string, payload?: unknown) => void
 }
 
-/** Payload of the `turn.didEnd` channel. Mirror of `TurnEndPayload`. */
+/** Token usage of the main turn. Slice of the core `CanonicalUsage`. */
+export interface TurnUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+}
+
+/**
+ * Payload of the `turn.didEnd` and `turn.aborted` channels. Mirror of
+ * `TurnEndPayload` (core `src/sdk/lifecycle.ts`). A normal end goes to
+ * `turn.didEnd`. A user abort (`aborted: true`) and a throw (`error` set,
+ * no `aborted`) go to `turn.aborted`.
+ */
 export interface TurnEndPayload {
   ok: boolean
   aborted?: boolean
   error?: string
+  /** Usage of the main-turn responses only. Side calls and forks are not in it. */
+  usage?: TurnUsage
+  /** Wall time of the run, in ms. */
+  durationMs?: number
+  /** Price of `usage` in USD. Absent when a model has no price. */
+  costUsd?: number
+  /** The raw `source` run option, for example `"memory-summary"`. */
+  source?: string
+}
+
+/** Payload of the `turn.willStart` channel. Mirror of `TurnWillStartPayload`. */
+export interface TurnWillStartPayload {
+  text: string
+  sid?: string
+  agentMode?: string
+  /**
+   * The raw plugin source of a `prompt.inject` turn, for example
+   * `"memory-summary"`, with no `inject:` prefix. Only the cli fills it.
+   * Absent for a typed prompt.
+   */
+  source?: string
+}
+
+/**
+ * Payload of a `prompt.inject` emit (cli `repl-prompt-inject.ts`).
+ *
+ * 1. `text`: the prompt text. A blank text is ignored.
+ * 2. `source`: the free-form plugin source. The cli gives it to the turn as
+ *    `TurnWillStartPayload.source` and `TurnEndPayload.source`.
+ * 3. `ownTurn`: set it to `true` when the inject must run in its own turn.
+ *    Then the text never drains into a running turn at a tool boundary. The
+ *    cli reads it only when it is exactly `true`.
+ */
+export interface PromptInjectPayload {
+  text: string
+  source?: string
+  ownTurn?: true
 }
 
 /**

@@ -3,9 +3,10 @@
  *
  * The job writes `memory.summary.md` for one scope. It runs only for a
  * strategy chain that is not `off`. It tries each slug in order and stops
- * at the first slug that writes. It implements `side-call` and `cold-fork`
- * (`cold-fork.ts`). `inline-turn` warns once and the job goes to the next
- * slug. A `busy` fork stops the whole run.
+ * at the first slug that writes. It implements `side-call`, `cold-fork`
+ * (`cold-fork.ts`) and `inline-turn` (`inline-turn.ts`). A `busy` fork
+ * stops the whole run. An `inline-turn` arm queues an inject and also stops
+ * the run: the result comes later, at the turn end (reason `pending`).
  *
  * Invariants:
  *   1. The input is always the full `memory.md`, never an old summary.
@@ -27,7 +28,18 @@ import { createHash } from "node:crypto"
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs"
 
 import { resetColdForkState, runColdFork } from "./cold-fork.ts"
-import type { PluginHost, PluginLogger, TargetSnapshot } from "./host-types.ts"
+import type { PluginHost, PluginLogger, PromptInjectPayload, TargetSnapshot } from "./host-types.ts"
+import {
+  armInline,
+  emitInlineRow,
+  getPendingInline,
+  INLINE_INJECT_SOURCE,
+  INLINE_INJECT_TEXT,
+  INLINE_MAX_CHARS,
+  noteSession,
+  resetInlineState,
+  takeSlugFailed,
+} from "./inline-turn.ts"
 import {
   type MemorySummaryParams,
   readStrategyEnv,
@@ -50,6 +62,7 @@ import {
   formatSummaryHeader,
   summaryPathFor,
 } from "./summary-refresh.ts"
+import { inlineStartedRow } from "./summary-rows.ts"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -100,8 +113,10 @@ export interface SummaryJobOpts {
   parent?: { model: string }
   /** Live target (`ctx.run.target`): the header fallback of `cold-fork`. Never the boot model. */
   target?: TargetSnapshot
-  /** Bus emit (`ctx.emit`) for the TUI rows. */
+  /** Bus emit (`ctx.emit`) for the TUI rows and the `inline-turn` inject. */
   emit?: (channel: string, payload?: unknown) => void
+  /** Run mode (`ctx.run.mode`). `inline-turn` runs only in `repl`: only the REPL reads `prompt.inject`. */
+  runMode?: string
   /** Logger for the once-only warnings. */
   log: Pick<PluginLogger, "warn">
   /** Abort signal of the job. */
@@ -177,8 +192,48 @@ export function resetSummaryJobState(): void {
   saveCounts.clear()
   failedSends.clear()
   resetColdForkState()
+  resetInlineState()
   cancelAllSummaryJobs()
   clearAllDirty()
+}
+
+/**
+ * Clear the dirty marker, the save count and the backoff of a scope after a
+ * write. The `inline-turn` capture calls it after its own write.
+ */
+export function noteSummaryWritten(s: {
+  scope: "global" | "project"
+  memoryPath: string
+  cwd: string
+  sid?: string
+}): void {
+  clearDirty({ scope: s.scope, cwd: s.cwd })
+  if (s.sid) clearDirty({ scope: s.scope, cwd: s.cwd, sid: s.sid })
+  saveCounts.delete(s.memoryPath)
+  failedSends.delete(s.memoryPath)
+}
+
+/**
+ * Note a failed paid call for the scope of `memoryPath`: the scope waits
+ * until `memory.md` changes or {@link FAILED_SEND_BACKOFF_MS} passes. A failed
+ * `inline-turn` request calls it when the inject turn started.
+ */
+export function noteSummarySendFailed(memoryPath: string, sourceSha256: string, now: number): void {
+  failedSends.set(memoryPath, { sha256: sourceSha256, at: now })
+}
+
+/** Log a warning one time for each id in this process. Never throws. */
+export function warnSummaryOnce(
+  log: Pick<PluginLogger, "warn">,
+  id: string,
+  message: string,
+): void {
+  warnOnce(log, id, message)
+}
+
+/** Warn one time that no slug of the chain could run. Never throws. */
+export function warnSummaryNoSlug(log: Pick<PluginLogger, "warn">): void {
+  warnOnce(log, "memory.summary_no_slug", "no summary strategy of the chain could run")
 }
 
 function warnOnce(log: Pick<PluginLogger, "warn">, id: string, message: string): void {
@@ -551,6 +606,55 @@ function runForkSlug(
 }
 
 // ---------------------------------------------------------------------------
+// Inline turn (strategy A)
+// ---------------------------------------------------------------------------
+
+/**
+ * Arm strategy A for one scope: keep the request, queue the inject and emit
+ * the started row. Returns null when the inject is queued, else the reason
+ * to go to the next slug. A `memory.md` above {@link INLINE_MAX_CHARS} gives
+ * `too-large`. The lock is not held across turns: the capture takes it at
+ * write time. A failure after the inject turn started sets the failed-send
+ * backoff.
+ */
+function armInlineSlug(
+  opts: SummaryJobOpts,
+  src: SourceSnapshot,
+  render: RenderFn,
+  entryCount: number,
+  next: SummaryStrategySlug | undefined,
+): string | null {
+  const emit = opts.emit
+  if (opts.runMode !== "repl" || !emit || !opts.sid) return "no-repl"
+  if (src.text.length > INLINE_MAX_CHARS) return "too-large"
+  if (takeSlugFailed(opts.memoryPath, "inline-turn")) return "failed-last"
+  const now = opts.now ?? Date.now
+  const p = armInline({
+    sid: opts.sid,
+    scope: opts.scope,
+    memoryPath: opts.memoryPath,
+    cwd: opts.cwd,
+    sourceSha256: src.sha256,
+    sourceText: src.text,
+    ...(opts.target ? { target: opts.target } : {}),
+    ...(opts.providerId ? { providerId: opts.providerId } : {}),
+    emit,
+    ...(next ? { nextSlug: next } : {}),
+    showRows: opts.cfg.showRows,
+    render,
+    onPaidFail: () => noteSummarySendFailed(opts.memoryPath, src.sha256, now()),
+  })
+  const inject: PromptInjectPayload = {
+    text: INLINE_INJECT_TEXT,
+    source: INLINE_INJECT_SOURCE,
+    ownTurn: true,
+  }
+  emit("prompt.inject", inject)
+  emitInlineRow(p, inlineStartedRow(opts.scope, entryCount, src.buf.length))
+  return null
+}
+
+// ---------------------------------------------------------------------------
 // Job
 // ---------------------------------------------------------------------------
 
@@ -586,6 +690,11 @@ export async function runSummaryJob(opts: SummaryJobOpts): Promise<SummaryJobRes
       )
     }
     if (parsed.off) return skip("off")
+
+    // A pending inline request blocks a new regen. One request per session,
+    // so it blocks the other scope too: it runs at the next idle.
+    noteSession(opts.sid)
+    if (opts.sid && getPendingInline(opts.sid)) return skip("pending", "inline-turn")
 
     const src = readSource(opts.memoryPath)
     if (!src || src.text.trim().length === 0) return skip("no-memory")
@@ -626,12 +735,10 @@ export async function runSummaryJob(opts: SummaryJobOpts): Promise<SummaryJobRes
       for (const [i, slug] of parsed.chain.entries()) {
         if (opts.abortSignal?.aborted) return skip("aborted", slug)
         if (slug === "inline-turn") {
-          warnOnce(
-            opts.log,
-            `memory.summary_slug_unavailable:${slug}`,
-            `summary strategy ${slug} cannot run in this build: trying the next slug`,
-          )
-          last = { slug, reason: "unavailable" }
+          const out = armInlineSlug(opts, src, render, bullets.length, parsed.chain[i + 1])
+          // The inject is queued: the turn end gives the result. Stop the run.
+          if (out === null) return skip("pending", slug)
+          last = { slug, reason: out }
           continue
         }
         const out =
@@ -641,18 +748,13 @@ export async function runSummaryJob(opts: SummaryJobOpts): Promise<SummaryJobRes
         // `busy`: a fork of this session runs. Keep the dirty mark, stop the run.
         if (!out.wrote && "stop" in out && out.stop) return skip(out.reason, slug)
         if (out.wrote) {
-          clearDirty({ scope: opts.scope, cwd: opts.cwd })
-          if (opts.sid) clearDirty({ scope: opts.scope, cwd: opts.cwd, sid: opts.sid })
-          saveCounts.delete(opts.memoryPath)
-          failedSends.delete(opts.memoryPath)
+          noteSummaryWritten(opts)
           return { wrote: true, strategy: slug }
         }
-        if (out.sent) failedSends.set(opts.memoryPath, { sha256: src.sha256, at: now() })
+        if (out.sent) noteSummarySendFailed(opts.memoryPath, src.sha256, now())
         last = { slug, reason: out.reason }
       }
-      if (parsed.chain.length > 1) {
-        warnOnce(opts.log, "memory.summary_no_slug", "no summary strategy of the chain could run")
-      }
+      if (parsed.chain.length > 1) warnSummaryNoSlug(opts.log)
       return skip(last?.reason ?? "no-slug", last?.slug)
     } finally {
       releaseLock(lock)

@@ -1,5 +1,11 @@
 /**
- * `turn.didEnd` hook of the memory plugin (`summary_idle`, SPEC 5.1 item 4).
+ * `turn.didEnd` hook of the memory plugin (`summary_idle`, SPEC 5.1 item 4),
+ * and `turn.aborted` hook (`summary_inline_aborted`, SPEC 5.2 step 8).
+ *
+ * On both channels the handler first settles a pending `inline-turn`
+ * request when the turn end has the source `memory-summary`. A normal end
+ * reaches `turn.didEnd`. A user abort and a failed turn reach
+ * `turn.aborted`. On `turn.aborted` the handler arms no idle timer.
  *
  * Each turn end arms one idle timer per session and cwd
  * (`plugins.memory.summary.trigger.idleMs`). A new turn end resets it. A new
@@ -8,7 +14,8 @@
  * background summary job for the project scope and the global scope. A scope
  * runs when it is dirty, when its save count reaches
  * `plugins.memory.summary.trigger.saves`, or when it has no summary file yet
- * (the job checks the size thresholds).
+ * (the job checks the size thresholds). An `inline-turn` arm (or a pending
+ * request) ends the idle: the other scope waits for a later idle.
  *
  * The handler returns at once. It arms no timer and makes no LLM call with
  * strategy `off`, in a dry run, or in a sub-agent.
@@ -19,6 +26,7 @@
 import { existsSync } from "node:fs"
 
 import type { HookHandlerContext, RunModeFact, TurnEndPayload } from "../lib/host-types.ts"
+import { noteSession, settleInline } from "../lib/inline-turn.ts"
 import {
   loadMemoryConfig,
   type MemoryConfig,
@@ -31,6 +39,7 @@ import {
   getSaveCount,
   runSummaryJob,
   scheduleSummaryJob,
+  warnSummaryNoSlug,
 } from "../lib/summary-job.ts"
 import { type DirtyScope, isDirty, summaryPathFor } from "../lib/summary-refresh.ts"
 
@@ -78,11 +87,14 @@ async function runIdle(ctx: SummaryTriggerContext, cfg: MemoryConfig): Promise<v
     { scope: "project" as const, memoryPath: projectMemoryPath(ctx.cwd) },
     { scope: "global" as const, memoryPath: globalMemoryPath() },
   ]
+  // Project first, then global. `inline-turn` arms one scope per idle: after
+  // an arm, the other scope waits for a later idle. `side-call` and
+  // `cold-fork` run both scopes in one idle.
   for (const s of scopes) {
     if (ctx.abort?.aborted) return
     const key: DirtyScope = { scope: s.scope, cwd: ctx.cwd, ...(sid ? { sid } : {}) }
     if (!shouldRun(key, s.memoryPath, cfg.summary.trigger.saves)) continue
-    await runSummaryJob({
+    const res = await runSummaryJob({
       scope: s.scope,
       memoryPath: s.memoryPath,
       cwd: ctx.cwd,
@@ -94,9 +106,11 @@ async function runIdle(ctx: SummaryTriggerContext, cfg: MemoryConfig): Promise<v
       ...(model ? { parent: { model } } : {}),
       ...(target ? { target } : {}),
       ...(ctx.emit ? { emit: ctx.emit } : {}),
+      ...(ctx.run?.mode ? { runMode: ctx.run.mode } : {}),
       log: ctx.log,
       abortSignal: ctx.abort,
     })
+    if (res.reason === "pending" && res.strategy === "inline-turn") return
   }
 }
 
@@ -118,13 +132,32 @@ function cancelOnAbort(signal: AbortSignal, key: string): void {
 }
 
 /**
- * Arm (or reset) the idle summary timer on each turn end. Returns at once.
+ * Settle a pending `inline-turn` request on a turn end, on both channels.
+ * Only the source `memory-summary` settles. Never throws.
+ */
+function settlePending(payload: TurnEndPayload, ctx: SummaryTriggerContext): void {
+  const sid = ctx.agent?.sessionId
+  if (!sid) return
+  try {
+    noteSession(sid)
+    settleInline(sid, payload ?? { ok: false }, () => warnSummaryNoSlug(ctx.log))
+  } catch {
+    // A settle failure must not stop the hook.
+  }
+}
+
+/**
+ * On `turn.didEnd`: settle a pending `inline-turn` request, then arm (or
+ * reset) the idle summary timer. On `turn.aborted` (a user abort or a failed
+ * turn): settle only. Returns at once.
  */
 export default function summaryTrigger(
-  _payload: TurnEndPayload,
+  payload: TurnEndPayload,
   ctx: SummaryTriggerContext,
   deps: SummaryTriggerDeps = {},
 ): void {
+  settlePending(payload, ctx)
+  if (ctx.channel === "turn.aborted") return
   if (ctx.run?.dryRun === true) return
   if (isSubagentRun(ctx.run, ctx.env)) return
   const cfg = (deps.loadConfig ?? loadMemoryConfig)()

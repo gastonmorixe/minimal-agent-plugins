@@ -5,13 +5,29 @@
   "requires": ["prompts.template"],
   "description": "Persistent cross-session memory plus a per-session short-term scratchpad. The model saves with the inline `memory` tag in a response, and reads, edits or removes with the MemoryTool (structured CRUD by id). Three scopes: global (~/.minimal-agent/memory.md), project (~/.minimal-agent/projects/<cwd>/memory.md), short-term (~/.minimal-agent/sessions/<sid>.scratch.md). The persistent scopes are query-only by default (`MemoryTool({action: \"list\"})`). The short-term scope moves as a user-message attachment on each turn.",
   "capabilities": ["llm:complete", "llm:fork", "models:read"],
-  "permissions": ["hooks:turn.didEnd", "hooks:turn.willStart", "hooks:message.willSend"],
+  "permissions": [
+    "hooks:turn.didEnd",
+    "hooks:turn.aborted",
+    "hooks:turn.willStart",
+    "hooks:message.willSend",
+    "hooks:prompt.inject",
+    "hooks:notification.emit"
+  ],
   "headless": {
     "hooks": [
       {
         "id": "summary_idle",
         "channel": "turn.didEnd",
         "host": true,
+        "handler": {
+          "type": "module",
+          "path": "./handlers/summary_trigger.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "summary_inline_aborted",
+        "channel": "turn.aborted",
         "handler": {
           "type": "module",
           "path": "./handlers/summary_trigger.ts",
@@ -49,6 +65,19 @@
         "handler": {
           "type": "module",
           "path": "./handlers/memory.ts",
+          "export": "default"
+        },
+        "interactive": false
+      },
+      {
+        "id": "memory_summary_capture",
+        "trigger": {
+          "type": "inline_tag",
+          "tag": "memory-summary"
+        },
+        "handler": {
+          "type": "module",
+          "path": "./handlers/summary_capture.ts",
           "export": "default"
         },
         "interactive": false
@@ -147,6 +176,15 @@
           "path": "./handlers/turn_attachment_save_echo.ts",
           "export": "default"
         }
+      },
+      {
+        "id": "memory_summarize",
+        "order": 20,
+        "handler": {
+          "type": "module",
+          "path": "./handlers/turn_attachment_summarize.ts",
+          "export": "default"
+        }
       }
     ]
   },
@@ -196,6 +234,29 @@
       "layout": "block",
       "trust": "harness",
       "summary": "Snapshot of the short-term memory entries."
+    },
+    {
+      "kind": "memory-summarize",
+      "direction": "to-model",
+      "placement": "turn",
+      "attrs": {},
+      "body": "text",
+      "layout": "block",
+      "trust": "harness",
+      "summary": "Harness request to write the memory summary."
+    },
+    {
+      "kind": "memory-summary",
+      "direction": "from-model",
+      "placement": "inline",
+      "attrs": {
+        "scope": {
+          "type": "string"
+        }
+      },
+      "body": "text",
+      "trust": "untrusted",
+      "summary": "Memory summary written by the model."
     }
   ]
 }

@@ -56,6 +56,33 @@ requests for each session on each local day. Default 3. The count is in
 memory, in this process. A restart sets the count to 0. Each scope runs
 its own fork, so one idle can use 2 forks: project and global.
 
+## Summary inline turn
+
+The `inline-turn` strategy runs only in the REPL. At idle, the job emits
+`prompt.inject` with source `memory-summary` and `ownTurn: true`, so the
+request gets its own turn. On that turn, the `memory-summarize` attachment
+sends the instruction and the raw `memory.md`. The model writes the summary
+in the `memory-summary` tag. The tag handler hides the tag and writes the
+file under the scope lock (it waits up to 5 s for the lock).
+
+The turn end with source `memory-summary` settles the request, on
+`turn.didEnd` or on `turn.aborted`. With no capture, the job marks the
+slug failed, and the next regen tries the next slug. A request with no
+turn end in 5 min also fails. A summary above 64 KiB stays as raw text and
+gives no capture.
+
+A failure after the inject turn started (no capture, an abort, an error, a
+busy lock, or the deadline) costs a turn. So the scope then waits 30 min, or
+until `memory.md` changes, the same as a failed side call. A failure before
+the inject turn started sets no wait.
+
+An idle arms the inline request for one scope only. The project scope goes
+first when both scopes must run. The other scope waits for a later idle.
+`side-call` and `cold-fork` run both scopes in one idle.
+
+The job does not arm the request when `memory.md` is longer than 60000
+characters (reason `too-large`). It tries the next slug of the chain.
+
 ## Namespacing (testing)
 
 Set `MINIMAL_AGENT_MEMORY_NAMESPACE=<name>` to rebase every storage

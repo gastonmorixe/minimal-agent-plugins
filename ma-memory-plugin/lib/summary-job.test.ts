@@ -23,6 +23,7 @@ import type {
   PluginHost,
   PluginLogger,
 } from "./host-types.ts"
+import { getPendingInline, resetInlineState } from "./inline-turn.ts"
 import {
   DEFAULT_MEMORY_CONFIG,
   type MemoryConfig,
@@ -30,7 +31,7 @@ import {
   SUMMARY_STRATEGY_ENV,
 } from "./memory-config.ts"
 import { formatBullet } from "./parse.ts"
-import { projectMemoryPath } from "./store.ts"
+import { globalMemoryPath, projectMemoryPath } from "./store.ts"
 import {
   acquireLock,
   FAILED_SEND_BACKOFF_MS,
@@ -609,6 +610,52 @@ describe("summary_trigger", () => {
     summaryTurnStart(SNAPSHOT, sendCtx(host))
     summaryTurnStart(SNAPSHOT, sendCtx(host))
     expect(scheduledSummaryJobCount()).toBe(0)
+  })
+
+  /** Write the global memory.md too: both scopes need a summary. */
+  function writeBothScopes(ctx: HookHandlerContext): { project: string; global: string } {
+    const project = writeProjectMemory(ctx)
+    const global = globalMemoryPath()
+    mkdirSync(dirname(global), { recursive: true })
+    writeFileSync(global, readFileSync(project, "utf-8"))
+    return { project, global }
+  }
+
+  it("inline-turn: an idle arms the project scope only, a later idle arms the global scope", async () => {
+    resetInlineState()
+    const { host } = fakeHost()
+    const injects: unknown[] = []
+    const emit = (channel: string, payload?: unknown) => {
+      if (channel === "prompt.inject") injects.push(payload)
+    }
+    const ctx = { ...hookCtx(host), emit }
+    const paths = writeBothScopes(ctx)
+    const deps = { loadConfig: () => cfgWith("inline-turn", 0) }
+    summaryTrigger({ ok: true }, ctx, deps)
+    await tick()
+    expect(injects).toHaveLength(1)
+    expect(getPendingInline("sid-1")?.scope).toBe("project")
+    expect(existsSync(summaryPathFor(paths.global))).toBe(false)
+
+    // The project request ends (here: dropped), and the project scope has a summary.
+    resetInlineState()
+    writeFileSync(summaryPathFor(paths.project), SUMMARY_BODY)
+    summaryTrigger({ ok: true }, ctx, deps)
+    await tick()
+    expect(injects).toHaveLength(2)
+    expect(getPendingInline("sid-1")?.scope).toBe("global")
+    resetInlineState()
+  })
+
+  it("side-call: one idle writes both scopes", async () => {
+    const { host, calls } = fakeHost()
+    const ctx = hookCtx(host)
+    const paths = writeBothScopes(ctx)
+    summaryTrigger({ ok: true }, ctx, { loadConfig: () => cfgWith("side-call", 0) })
+    await tick(60)
+    expect(calls).toHaveLength(2)
+    expect(existsSync(summaryPathFor(paths.project))).toBe(true)
+    expect(existsSync(summaryPathFor(paths.global))).toBe(true)
   })
 
   it("a fork send still cancels and arms nothing", () => {
