@@ -587,6 +587,9 @@ describe("generic-endpoint / proxy-speedup env scrubbing (H3)", () => {
       "MINIMAL_AGENT_PROXY_SPEEDUP_ENDPOINT",
       "MINIMAL_AGENT_PROXY_SPEEDUP_KEY",
       "MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE",
+      "MINIMAL_AGENT_PROXY_SPEEDUP_UPSTREAM",
+      "MINIMAL_AGENT_PROXY_KEY",
+      "MINIMAL_AGENT_PROXY_UPSTREAM",
     ])
     for (const key of GENERIC_ENDPOINT_SCRUB_ENV_KEYS) {
       expect(r.value.env[key]).toBe("")

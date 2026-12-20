@@ -24,6 +24,49 @@ export interface GenericEndpointConfig {
   tokenizer?: TokenizerFamily
   contextWindow?: number
   maxOutputTokens?: number
+  /**
+   * Delta proxy settings (`MINIMAL_AGENT_PROXY_KEY`,
+   * `MINIMAL_AGENT_PROXY_UPSTREAM`). The adapter sends them as
+   * `X-Delta-Proxy-Key` and `X-Delta-Upstream`. Absent when neither is set.
+   */
+  proxy?: DeltaProxyConfig
+}
+
+/** The delta proxy auth and upstream. Each field is optional. */
+export interface DeltaProxyConfig {
+  /** The proxy key. Never the provider credential. */
+  key?: string
+  /** The upstream base URL or full URL that the proxy forwards to. */
+  upstream?: string
+}
+
+/** The request header that carries the delta proxy key. */
+export const DELTA_PROXY_KEY_HEADER = "X-Delta-Proxy-Key"
+
+/** The request header that carries the delta proxy upstream URL. */
+export const DELTA_UPSTREAM_HEADER = "X-Delta-Upstream"
+
+/**
+ * The two delta proxy headers for a proxy config. An absent config or field
+ * gives no header.
+ */
+export function deltaProxyHeaders(proxy: DeltaProxyConfig | undefined): Record<string, string> {
+  return {
+    ...(proxy?.key ? { [DELTA_PROXY_KEY_HEADER]: proxy.key } : {}),
+    ...(proxy?.upstream ? { [DELTA_UPSTREAM_HEADER]: proxy.upstream } : {}),
+  }
+}
+
+/**
+ * A copy of `headers` for the debug sink. The proxy key value becomes
+ * `[REDACTED]`. Other headers do not change.
+ */
+export function redactDeltaProxyHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers)) {
+    out[name] = name.toLowerCase() === "x-delta-proxy-key" ? "[REDACTED]" : value
+  }
+  return out
 }
 
 /** Read a decimal token count. Empty text keeps the codec default. */
@@ -96,9 +139,19 @@ export function readGenericEndpointConfig(
     "MINIMAL_AGENT_MAX_OUTPUT_TOKENS",
     env.MINIMAL_AGENT_MAX_OUTPUT_TOKENS,
   )
+  const proxyKey = clean(env.MINIMAL_AGENT_PROXY_KEY)
+  const proxyUpstream = clean(env.MINIMAL_AGENT_PROXY_UPSTREAM)
   return {
     endpoint,
     format,
+    ...(proxyKey || proxyUpstream
+      ? {
+          proxy: {
+            ...(proxyKey ? { key: proxyKey } : {}),
+            ...(proxyUpstream ? { upstream: proxyUpstream } : {}),
+          },
+        }
+      : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(clean(env.MINIMAL_AGENT_PROVIDER_MODEL)

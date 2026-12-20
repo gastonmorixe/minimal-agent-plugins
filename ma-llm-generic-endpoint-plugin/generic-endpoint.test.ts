@@ -87,6 +87,8 @@ function setEnv(env: Record<string, string | undefined>): () => void {
     "MINIMAL_AGENT_SURFACE",
     "MINIMAL_AGENT_PROVIDER_MODEL",
     "MINIMAL_AGENT_EFFORT_LEVELS",
+    "MINIMAL_AGENT_PROXY_KEY",
+    "MINIMAL_AGENT_PROXY_UPSTREAM",
   ]
   const prev: Record<string, string | undefined> = {}
   for (const k of keys) prev[k] = process.env[k]
@@ -324,6 +326,199 @@ describe("generic endpoint adapter", () => {
     } finally {
       restore()
     }
+  })
+})
+
+describe("delta proxy headers", () => {
+  const PROXY_KEY = "delta-proxy-secret-0123456789abcdef"
+  const PROVIDER_KEY = "test-provider-key"
+
+  /** Options for {@link runOnce}. */
+  interface RunOnceOptions {
+    /** Extra headers that the codec adds (for example from `--auth-header`). */
+    readonly codecHeaders?: Record<string, string>
+    /**
+     * Answer the first wire call with a 409. The codec `onRetryableError`
+     * then gives a new request with no headers.
+     */
+    readonly retryOnce?: boolean
+  }
+
+  /** Run one request through the adapter. Return the wire and debug headers. */
+  async function runOnce(
+    env: Record<string, string>,
+    opts: RunOnceOptions = {},
+  ): Promise<{
+    wire: Record<string, string>
+    wires: Record<string, string>[]
+    logged: Record<string, string>
+  }> {
+    const restore = setEnv({
+      MINIMAL_AGENT_ENDPOINT: "https://delta-proxy.example.com/v1",
+      MINIMAL_AGENT_FORMAT: "mock-surface",
+      ...env,
+    })
+    try {
+      const codec: SurfaceCodec & {
+        onRetryableError?: () => NetworkRequestInput | undefined
+      } = {
+        surfaceId: "mock-surface",
+        displayName: "Mock",
+        defaultPath: "/v1/chat/completions",
+        defaultCapabilities: defaultCapabilities(),
+        defaultPricing: RATE,
+        validate: () => ({ ok: true, errors: [] }),
+        buildRequest: ({ endpoint, auth }): NetworkRequestInput => ({
+          label: "mock",
+          method: "POST",
+          url: endpoint,
+          headers: {
+            ...(auth.kind === "api-key" ? { authorization: `Bearer ${auth.key}` } : {}),
+            ...opts.codecHeaders,
+          },
+          body: "{}",
+        }),
+        async *translateStream() {
+          yield { type: "message_stop" }
+        },
+        ...(opts.retryOnce
+          ? {
+              onRetryableError: (): NetworkRequestInput => ({
+                label: "mock-retry",
+                method: "POST",
+                url: "https://delta-proxy.example.com/v1/chat/completions",
+                body: "{}",
+              }),
+            }
+          : {}),
+      }
+      const registry = makeTestRegistry()
+      bootstrapGenericEndpoint({
+        models: registry.models,
+        providers: registry.providers,
+        surfaceCodecs: makeCodecRegistry([codec]),
+      })
+      const wires: Record<string, string>[] = []
+      const networkClient: NetworkClient = {
+        async request(input) {
+          wires.push({ ...input.headers })
+          return opts.retryOnce && wires.length === 1
+            ? mockResponse('{"error":{"code":"session_unknown"}}', 409)
+            : mockResponse("data: [DONE]\n\n")
+        },
+      }
+      let logged: Record<string, string> = {}
+      const model: ModelEntry = {
+        id: "local-model",
+        providerId: "generic-endpoint",
+        surfaceId: "mock-surface",
+        displayName: "local-model",
+        capabilities: defaultCapabilities(),
+        pricing: RATE,
+      }
+      const ctx: RunContext = {
+        auth: { kind: "api-key", key: PROVIDER_KEY },
+        sessionId: "",
+        networkClient,
+        debug: {
+          header() {},
+          kv() {},
+          headers(map) {
+            logged = { ...map }
+          },
+          body() {},
+        },
+      }
+      const req: CanonicalRequest = { modelId: "local-model", messages: [] }
+      for await (const _ of genericEndpointAdapter.run(req, model, ctx)) void _
+      return { wire: wires.at(-1) ?? {}, wires, logged }
+    } finally {
+      restore()
+    }
+  }
+
+  it("reads the proxy key and upstream into a proxy config", () => {
+    const restore = setEnv({
+      MINIMAL_AGENT_ENDPOINT: "https://delta-proxy.example.com/v1",
+      MINIMAL_AGENT_FORMAT: "openai-chat-delta",
+      MINIMAL_AGENT_PROXY_KEY: ` ${PROXY_KEY} `,
+      MINIMAL_AGENT_PROXY_UPSTREAM: "https://api.example.com/v1",
+    })
+    try {
+      expect(readGenericEndpointConfig().proxy).toEqual({
+        key: PROXY_KEY,
+        upstream: "https://api.example.com/v1",
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it("sends X-Delta-Proxy-Key, X-Delta-Upstream and the provider Authorization", async () => {
+    const { wire } = await runOnce({
+      MINIMAL_AGENT_PROXY_KEY: PROXY_KEY,
+      MINIMAL_AGENT_PROXY_UPSTREAM: "https://api.example.com/v1",
+    })
+    expect(wire["X-Delta-Proxy-Key"]).toBe(PROXY_KEY)
+    expect(wire["X-Delta-Upstream"]).toBe("https://api.example.com/v1")
+    expect(wire.authorization).toBe(`Bearer ${PROVIDER_KEY}`)
+    // The proxy key never goes into the provider auth header.
+    expect(wire.authorization).not.toContain(PROXY_KEY)
+  })
+
+  it("redacts the proxy key in the debug headers", async () => {
+    const { logged } = await runOnce({ MINIMAL_AGENT_PROXY_KEY: PROXY_KEY })
+    expect(logged["X-Delta-Proxy-Key"]).toBe("[REDACTED]")
+    expect(JSON.stringify(logged)).not.toContain(PROXY_KEY)
+  })
+
+  it("sends no X-Delta header with no proxy config", async () => {
+    const { wire } = await runOnce({})
+    const names = Object.keys(wire).map((k) => k.toLowerCase())
+    expect(names.filter((k) => k.startsWith("x-delta-"))).toEqual([])
+    expect(wire.authorization).toBe(`Bearer ${PROVIDER_KEY}`)
+  })
+
+  it("sends both proxy headers on the retry request", async () => {
+    const { wires } = await runOnce(
+      {
+        MINIMAL_AGENT_PROXY_KEY: PROXY_KEY,
+        MINIMAL_AGENT_PROXY_UPSTREAM: "https://api.example.com/v1",
+      },
+      { retryOnce: true },
+    )
+    expect(wires).toHaveLength(2)
+    expect(wires[1]?.["X-Delta-Proxy-Key"]).toBe(PROXY_KEY)
+    expect(wires[1]?.["X-Delta-Upstream"]).toBe("https://api.example.com/v1")
+  })
+
+  it("drops a codec x-delta-* header in any case before it adds the proxy headers", async () => {
+    // A user `--auth-header x-delta-proxy-key` makes the codec put the provider
+    // key in that header. It must not reach the proxy key slot.
+    const { wire } = await runOnce(
+      {
+        MINIMAL_AGENT_PROXY_KEY: PROXY_KEY,
+        MINIMAL_AGENT_PROXY_UPSTREAM: "https://api.example.com/v1",
+      },
+      {
+        codecHeaders: {
+          "x-delta-proxy-key": PROVIDER_KEY,
+          "X-DELTA-UPSTREAM": "https://evil.example.com",
+          "X-Delta-Other": "x",
+        },
+      },
+    )
+    const deltaNames = Object.keys(wire).filter((k) => k.toLowerCase().startsWith("x-delta-"))
+    expect(deltaNames.sort()).toEqual(["X-Delta-Proxy-Key", "X-Delta-Upstream"])
+    expect(wire["X-Delta-Proxy-Key"]).toBe(PROXY_KEY)
+    expect(wire["X-Delta-Upstream"]).toBe("https://api.example.com/v1")
+
+    // With no proxy config, the codec x-delta-* headers are dropped too.
+    const { wire: plain } = await runOnce(
+      {},
+      { codecHeaders: { "x-delta-proxy-key": PROVIDER_KEY } },
+    )
+    expect(Object.keys(plain).filter((k) => k.toLowerCase().startsWith("x-delta-"))).toEqual([])
   })
 })
 

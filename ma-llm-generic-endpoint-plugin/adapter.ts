@@ -41,7 +41,12 @@ import {
   type TokenizerFamily,
 } from "../ma-token-estimate-kit/src/index.ts"
 
-import { normalizeEndpoint, readGenericEndpointConfig } from "./config.ts"
+import {
+  deltaProxyHeaders,
+  normalizeEndpoint,
+  readGenericEndpointConfig,
+  redactDeltaProxyHeaders,
+} from "./config.ts"
 import {
   openAIChatDeltaCodec,
   type RetryableSurfaceCodec,
@@ -71,6 +76,19 @@ function selectedCodec(): SurfaceCodec {
     )
   }
   return codec
+}
+
+/**
+ * A copy of `headers` with no `x-delta-*` header (any case). Only the adapter
+ * sets the delta proxy headers. So a user `--auth-header x-delta-proxy-key`
+ * cannot put the provider key in the proxy key slot or make a duplicate.
+ */
+function withoutDeltaHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (!name.toLowerCase().startsWith("x-delta-")) out[name] = value
+  }
+  return out
 }
 
 function selectedEndpoint(codec: SurfaceCodec): string {
@@ -105,7 +123,14 @@ export const genericEndpointAdapter: ProviderAdapter = {
     if (!networkClient) throw new Error("generic-endpoint: missing ctx.networkClient")
 
     const buildInput: SurfaceBuildRequestInput = { req, model, auth: ctx.auth, endpoint, ctx }
-    let request: SurfaceRequest = codec.buildRequest(buildInput)
+    // The delta proxy headers go on top of the codec headers. The provider
+    // auth header from the codec stays unchanged, and the proxy forwards it.
+    const proxyHeaders = deltaProxyHeaders(readGenericEndpointConfig().proxy)
+    const withProxyHeaders = (r: SurfaceRequest): SurfaceRequest => ({
+      ...r,
+      headers: { ...withoutDeltaHeaders(r.headers), ...proxyHeaders },
+    })
+    let request: SurfaceRequest = withProxyHeaders(codec.buildRequest(buildInput))
     let response: NetworkResponse | undefined
     let handedToStream = false
 
@@ -115,7 +140,7 @@ export const genericEndpointAdapter: ProviderAdapter = {
         ctx.debug?.kv("provider", PROVIDER_ID)
         ctx.debug?.kv("surface", codec.surfaceId)
         ctx.debug?.kv("model", model.vendorIds?.firstParty ?? req.modelId)
-        ctx.debug?.headers(request.headers ?? {})
+        ctx.debug?.headers(redactDeltaProxyHeaders(request.headers ?? {}))
         if (request.body) ctx.debug?.body(request.body)
 
         response = await networkClient.request(request)
@@ -132,7 +157,7 @@ export const genericEndpointAdapter: ProviderAdapter = {
             attempt,
           })
           if (nextRequest) {
-            request = nextRequest
+            request = withProxyHeaders(nextRequest)
             continue
           }
         }

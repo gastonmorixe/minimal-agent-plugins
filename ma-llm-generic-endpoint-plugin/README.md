@@ -18,14 +18,29 @@ server's committed prefix and deduplicating uploaded `data:` images by decoded
 SHA-256 hash.
 
 Use the CLI `--proxy-speedup-*` flags to route traffic through a delta proxy
-with isolated auth and `openai-chat-delta` as the default surface:
+with `openai-chat-delta` as the default surface:
 
 ```sh
 minimal-agent \
-  --proxy-speedup-endpoint https://delta-proxy.example.com \
+  --proxy-speedup-endpoint https://delta-proxy.example.com/v1 \
   --proxy-speedup-key "$DELTA_PROXY_KEY" \
+  --proxy-speedup-upstream https://api.openai.com/v1 \
+  --api-key "$OPENAI_API_KEY" \
   --model gpt-4o
 ```
+
+The request has two credentials, in different headers:
+
+| Header              | Value                       | CLI source                                     |
+| ------------------- | --------------------------- | ---------------------------------------------- |
+| `X-Delta-Proxy-Key` | The proxy key               | `--proxy-speedup-key`                          |
+| `X-Delta-Upstream`  | The upstream URL (optional) | `--proxy-speedup-upstream`                     |
+| `Authorization`     | `Bearer <provider key>`     | `--api-key` and the other auth flags, as usual |
+
+The proxy checks `X-Delta-Proxy-Key`, forwards `Authorization` to the
+upstream unchanged, and never forwards an `x-delta-*` header. Without
+`X-Delta-Upstream`, the proxy uses its default upstream. The proxy key never
+goes into `Authorization`. The debug headers show it as `[REDACTED]`.
 
 Override the surface id with `--proxy-speedup-surface <id>` (or
 `MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE`), or invoke the generic endpoint flags
@@ -44,6 +59,8 @@ Each value has a CLI flag and a `MINIMAL_AGENT_*` environment variable.
 | `MINIMAL_AGENT_EFFORT_LEVELS`                       | `--effort-levels`  | A comma list of effort levels, for example `low,medium,high`.               |
 | `MINIMAL_AGENT_IMAGE_INPUT`                         |                    | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`. Absent: the codec decides. |
 | `MINIMAL_AGENT_TOKENIZER`                           |                    | The tokenizer family for the token estimate. See below.                     |
+| `MINIMAL_AGENT_PROXY_KEY`                           |                    | The delta proxy key, sent as `X-Delta-Proxy-Key`. The CLI sets it.          |
+| `MINIMAL_AGENT_PROXY_UPSTREAM`                      |                    | The delta proxy upstream, sent as `X-Delta-Upstream`. The CLI sets it.      |
 
 ## Token limits
 
