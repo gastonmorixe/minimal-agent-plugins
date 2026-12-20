@@ -3,8 +3,9 @@
  *
  * The job writes `memory.summary.md` for one scope. It runs only for a
  * strategy chain that is not `off`. It tries each slug in order and stops
- * at the first slug that writes. Phase 1 implements only `side-call`:
- * `inline-turn` and `cold-fork` warn once and the job goes to the next slug.
+ * at the first slug that writes. It implements `side-call` and `cold-fork`
+ * (`cold-fork.ts`). `inline-turn` warns once and the job goes to the next
+ * slug. A `busy` fork stops the whole run.
  *
  * Invariants:
  *   1. The input is always the full `memory.md`, never an old summary.
@@ -25,7 +26,8 @@
 import { createHash } from "node:crypto"
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs"
 
-import type { PluginHost, PluginLogger } from "./host-types.ts"
+import { resetColdForkState, runColdFork } from "./cold-fork.ts"
+import type { PluginHost, PluginLogger, TargetSnapshot } from "./host-types.ts"
 import {
   type MemorySummaryParams,
   readStrategyEnv,
@@ -96,6 +98,10 @@ export interface SummaryJobOpts {
    * provider serves it.
    */
   parent?: { model: string }
+  /** Live target (`ctx.run.target`): the header fallback of `cold-fork`. Never the boot model. */
+  target?: TargetSnapshot
+  /** Bus emit (`ctx.emit`) for the TUI rows. */
+  emit?: (channel: string, payload?: unknown) => void
   /** Logger for the once-only warnings. */
   log: Pick<PluginLogger, "warn">
   /** Abort signal of the job. */
@@ -170,6 +176,7 @@ export function resetSummaryJobState(): void {
   warned.clear()
   saveCounts.clear()
   failedSends.clear()
+  resetColdForkState()
   cancelAllSummaryJobs()
   clearAllDirty()
 }
@@ -483,6 +490,23 @@ async function runSideCall(
     return { wrote: false, reason: kind, sent }
   }
 
+  // The model that wrote the summary, from the side call result.
+  const model = `${res.provider || opts.providerId || "unknown"}/${res.model || target.model}`
+  writeSummary(opts, src, "side-call", model, res.text)
+  return { wrote: true }
+}
+
+// ---------------------------------------------------------------------------
+// Cold fork (strategy B)
+// ---------------------------------------------------------------------------
+
+function writeSummary(
+  opts: SummaryJobOpts,
+  src: SourceSnapshot,
+  strategy: SummaryStrategySlug,
+  model: string,
+  body: string,
+): void {
   const entries: Record<string, string> = {}
   for (const b of parseFile(src.text)) {
     if (!(b.id in entries)) entries[b.id] = entryBodyHash8(b.body)
@@ -491,13 +515,39 @@ async function runSideCall(
   const header = formatSummaryHeader({
     sourceSha256: src.sha256,
     entries,
-    strategy: "side-call",
-    // The model that wrote the summary, from the side call result.
-    model: `${res.provider || opts.providerId || "unknown"}/${res.model || target.model}`,
+    strategy,
+    model,
     generatedAt: new Date(now()).toISOString(),
   })
-  atomicWrite(summaryPathFor(opts.memoryPath), `${header}${res.text}\n`)
-  return { wrote: true }
+  atomicWrite(summaryPathFor(opts.memoryPath), `${header}${body}\n`)
+}
+
+function runForkSlug(
+  opts: SummaryJobOpts,
+  src: SourceSnapshot,
+  render: RenderFn,
+  entryCount: number,
+  next: SummaryStrategySlug | undefined,
+): ReturnType<typeof runColdFork> {
+  return runColdFork({
+    scope: opts.scope,
+    ...(opts.sid ? { sid: opts.sid } : {}),
+    cfg: opts.cfg,
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.host?.llmFork ? { fork: opts.host.llmFork } : {}),
+    ...(opts.target ? { target: opts.target } : {}),
+    ...(opts.providerId ? { providerId: opts.providerId } : {}),
+    ...(opts.emit ? { emit: opts.emit } : {}),
+    ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
+    sourceText: src.text,
+    sourceBytes: src.buf.length,
+    entryCount,
+    ...(next ? { next } : {}),
+    render,
+    now: opts.now ?? Date.now,
+    warnOnce: (id, message) => warnOnce(opts.log, id, message),
+    write: (model, body) => writeSummary(opts, src, "cold-fork", model, body),
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -573,9 +623,9 @@ export async function runSummaryJob(opts: SummaryJobOpts): Promise<SummaryJobRes
 
     try {
       let last: { slug: SummaryStrategySlug; reason: string } | null = null
-      for (const slug of parsed.chain) {
+      for (const [i, slug] of parsed.chain.entries()) {
         if (opts.abortSignal?.aborted) return skip("aborted", slug)
-        if (slug !== "side-call") {
+        if (slug === "inline-turn") {
           warnOnce(
             opts.log,
             `memory.summary_slug_unavailable:${slug}`,
@@ -584,7 +634,12 @@ export async function runSummaryJob(opts: SummaryJobOpts): Promise<SummaryJobRes
           last = { slug, reason: "unavailable" }
           continue
         }
-        const out = await runSideCall(opts, src, render)
+        const out =
+          slug === "cold-fork"
+            ? await runForkSlug(opts, src, render, bullets.length, parsed.chain[i + 1])
+            : await runSideCall(opts, src, render)
+        // `busy`: a fork of this session runs. Keep the dirty mark, stop the run.
+        if (!out.wrote && "stop" in out && out.stop) return skip(out.reason, slug)
         if (out.wrote) {
           clearDirty({ scope: opts.scope, cwd: opts.cwd })
           if (opts.sid) clearDirty({ scope: opts.scope, cwd: opts.cwd, sid: opts.sid })

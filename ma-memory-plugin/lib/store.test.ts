@@ -36,12 +36,25 @@ import {
 } from "./store.ts"
 
 let tmpHome: string
+let savedHome: string | undefined
+let savedMaHome: string | undefined
 
 beforeEach(() => {
   tmpHome = mkdtempSync(join(tmpdir(), "memory-store-test-"))
+  // Most tests inject `{ home: tmpHome }`. Point HOME at the sandbox and
+  // clear an inherited MINIMAL_AGENT_HOME too, so a call with no injected
+  // home also resolves into the sandbox and never at the real home.
+  savedHome = process.env.HOME
+  process.env.HOME = tmpHome
+  savedMaHome = process.env.MINIMAL_AGENT_HOME
+  delete process.env.MINIMAL_AGENT_HOME
 })
 
 afterEach(() => {
+  if (savedHome === undefined) delete process.env.HOME
+  else process.env.HOME = savedHome
+  if (savedMaHome === undefined) delete process.env.MINIMAL_AGENT_HOME
+  else process.env.MINIMAL_AGENT_HOME = savedMaHome
   rmSync(tmpHome, { recursive: true, force: true })
 })
 

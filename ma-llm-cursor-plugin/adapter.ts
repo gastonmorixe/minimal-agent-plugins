@@ -75,6 +75,9 @@ export const cursorAdapter: ProviderAdapterView = {
   id: "cursor",
   displayName: "Cursor",
   surfaces: [CURSOR_SURFACE_AGENT_RUN],
+  // The live session is one bidi AgentService/Run stream. A replay of the
+  // last request can not fork it, so a live fork gives kind "unsupported".
+  forkUnsupported: true,
 
   validate(req: CanonicalRequest, model: ModelView): ProviderValidationResult {
     return validateCursorRequest(req, model)

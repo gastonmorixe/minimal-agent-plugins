@@ -72,6 +72,8 @@ async function runIdle(ctx: SummaryTriggerContext, cfg: MemoryConfig): Promise<v
   const providerId = ctx.run?.providerId
   // The boot model. The job uses it only when the live provider serves it.
   const model = ctx.agent?.model
+  // The live target at dispatch time: the cold-fork header fallback.
+  const target = ctx.run?.target
   const scopes = [
     { scope: "project" as const, memoryPath: projectMemoryPath(ctx.cwd) },
     { scope: "global" as const, memoryPath: globalMemoryPath() },
@@ -90,6 +92,8 @@ async function runIdle(ctx: SummaryTriggerContext, cfg: MemoryConfig): Promise<v
       ...(ctx.host ? { host: ctx.host } : {}),
       ...(providerId ? { providerId } : {}),
       ...(model ? { parent: { model } } : {}),
+      ...(target ? { target } : {}),
+      ...(ctx.emit ? { emit: ctx.emit } : {}),
       log: ctx.log,
       abortSignal: ctx.abort,
     })

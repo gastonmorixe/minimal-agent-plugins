@@ -19,8 +19,11 @@ import {
   loadMemoryConfig,
   memoryConfigPath,
   parseStrategyValue,
+  readForkTailEnv,
+  resolveForkTail,
   resolveMemoryConfig,
   resolveStrategyChain,
+  SUMMARY_FORK_TAIL_ENV,
 } from "./memory-config.ts"
 
 const tempDirs: string[] = []
@@ -381,5 +384,56 @@ describe("summary strategy slug parser (SPEC 7 plugin test 5)", () => {
 
   it("off gives off", () => {
     expect(parseStrategyValue("off")).toEqual({ chain: [], unknown: null, off: true })
+  })
+})
+
+describe("summary fork config (phase 6a)", () => {
+  it("minPrefixTokens has no default: the key is absent", () => {
+    expect(Object.hasOwn(DEFAULT_MEMORY_CONFIG.summary.fork, "minPrefixTokens")).toBe(false)
+    const cfg = resolveMemoryConfig({ summary: {} })
+    expect(Object.hasOwn(cfg.summary.fork, "minPrefixTokens")).toBe(false)
+  })
+
+  it("a positive int sets minPrefixTokens", () => {
+    const cfg = resolveMemoryConfig({ summary: { fork: { minPrefixTokens: 2048 } } })
+    expect(cfg.summary.fork.minPrefixTokens).toBe(2048)
+    const floored = resolveMemoryConfig({ summary: { fork: { minPrefixTokens: 4096.7 } } })
+    expect(floored.summary.fork.minPrefixTokens).toBe(4096)
+  })
+
+  it("0, a negative or an invalid minPrefixTokens means unset", () => {
+    for (const v of [0, -5, 0.5, "x", Number.NaN, null]) {
+      const cfg = resolveMemoryConfig({ summary: { fork: { minPrefixTokens: v } } })
+      expect(cfg.summary.fork.minPrefixTokens).toBeUndefined()
+    }
+  })
+
+  it("tail and perDay defaults, and valid values", () => {
+    expect(DEFAULT_MEMORY_CONFIG.summary.fork).toEqual({ tail: "with-last-reply", perDay: 3 })
+    const cfg = resolveMemoryConfig({ summary: { fork: { tail: "merge", perDay: 0 } } })
+    expect(cfg.summary.fork).toEqual({ tail: "merge", perDay: 0 })
+  })
+
+  it("an invalid tail or perDay keeps the default", () => {
+    const cfg = resolveMemoryConfig({ summary: { fork: { tail: "bogus", perDay: -1 } } })
+    // The unknown tail is kept, so the job can warn one time about it.
+    expect(cfg.summary.fork).toEqual({ tail: "with-last-reply", tailUnknown: "bogus", perDay: 3 })
+  })
+
+  it("the tail env wins over the config, and an unknown env value gives the default", () => {
+    expect(resolveForkTail("prefix", undefined)).toEqual({ tail: "prefix", unknown: null })
+    expect(resolveForkTail("prefix", "merge")).toEqual({ tail: "merge", unknown: null })
+    expect(resolveForkTail("prefix", "bogus")).toEqual({
+      tail: "with-last-reply",
+      unknown: "bogus",
+    })
+    expect(resolveForkTail(undefined, undefined)).toEqual({
+      tail: "with-last-reply",
+      unknown: null,
+    })
+  })
+
+  it("readForkTailEnv reads the handler env first", () => {
+    expect(readForkTailEnv({ [SUMMARY_FORK_TAIL_ENV]: "prefix" })).toBe("prefix")
   })
 })

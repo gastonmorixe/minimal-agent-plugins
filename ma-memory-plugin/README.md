@@ -49,6 +49,13 @@ bullet id without round-tripping through `MemoryTool list`.
 Per-bullet markdown line of the form `[<isots>] <body>` for persistent
 scopes; short-term uses an incrementing integer id.
 
+## Summary fork cap
+
+`plugins.memory.summary.fork.perDay` sets the number of `cold-fork`
+requests for each session on each local day. Default 3. The count is in
+memory, in this process. A restart sets the count to 0. Each scope runs
+its own fork, so one idle can use 2 forks: project and global.
+
 ## Namespacing (testing)
 
 Set `MINIMAL_AGENT_MEMORY_NAMESPACE=<name>` to rebase every storage

@@ -287,7 +287,7 @@ describe("runSummaryJob: strategy chain", () => {
     expect(isDirty({ scope: "project", cwd: "/work/proj", sid: "sid-1" })).toBe(false)
   })
 
-  it("cold-fork,side-call: cold-fork warns once, side-call writes", async () => {
+  it("cold-fork,side-call with no llmFork: cold-fork warns once, side-call writes", async () => {
     writeMemory()
     const warns: Warn[] = []
     const { host } = fakeHost()
@@ -297,7 +297,7 @@ describe("runSummaryJob: strategy chain", () => {
     const r2 = await runSummaryJob(jobOpts({ host, warns, cfg }))
     expect(r1).toEqual({ wrote: true, strategy: "side-call" })
     expect(r2.wrote).toBe(true)
-    const forkWarns = warns.filter((w) => w.id === "memory.summary_slug_unavailable:cold-fork")
+    const forkWarns = warns.filter((w) => w.id === "memory.summary_fork_unavailable")
     expect(forkWarns).toHaveLength(1)
   })
 })
@@ -578,5 +578,46 @@ describe("summary_trigger", () => {
     expect(scheduledSummaryJobCount()).toBe(0)
     await tick()
     expect(calls).toHaveLength(0)
+  })
+
+  // Phase 1 follow-up: `summary_send_cancel` runs the same default export on
+  // `message.willSend`, because web emits no `turn.willStart`.
+  /** A `message.willSend` payload: the core `SendSnapshot` shape. The handler ignores it. */
+  const SNAPSHOT = { messages: [], model: "big-9", providerId: "acme", request: {} }
+  /** A fork send: core sets `SendSnapshot.fork`. The handler cancels on every send. */
+  const FORK_SNAPSHOT = { ...SNAPSHOT, fork: { purpose: "summary" } }
+
+  function sendCtx(host: PluginHost, sid = "sid-1"): HookHandlerContext {
+    return { ...hookCtx(host, { sid }), channel: "message.willSend" }
+  }
+
+  it("a message.willSend cancels the pending idle timer of its session only", () => {
+    const { host } = fakeHost()
+    const end = hookCtx(host)
+    summaryTrigger({ ok: true }, end, { loadConfig: () => cfgWith("side-call") })
+    expect(scheduledSummaryJobCount()).toBe(1)
+    expect(summaryTurnStart(SNAPSHOT, sendCtx(host, "other"))).toBeUndefined()
+    expect(scheduledSummaryJobCount()).toBe(1)
+    expect(summaryTurnStart(SNAPSHOT, sendCtx(host))).toBeUndefined()
+    expect(scheduledSummaryJobCount()).toBe(0)
+    expect(idleTimerKey(sendCtx(host))).toBe(idleTimerKey(end))
+  })
+
+  it("a message.willSend with no timer arms nothing", () => {
+    const { host } = fakeHost()
+    expect(scheduledSummaryJobCount()).toBe(0)
+    summaryTurnStart(SNAPSHOT, sendCtx(host))
+    summaryTurnStart(SNAPSHOT, sendCtx(host))
+    expect(scheduledSummaryJobCount()).toBe(0)
+  })
+
+  it("a fork send still cancels and arms nothing", () => {
+    const { host } = fakeHost()
+    summaryTrigger({ ok: true }, hookCtx(host), { loadConfig: () => cfgWith("side-call") })
+    expect(scheduledSummaryJobCount()).toBe(1)
+    expect(summaryTurnStart(FORK_SNAPSHOT, sendCtx(host))).toBeUndefined()
+    expect(scheduledSummaryJobCount()).toBe(0)
+    expect(summaryTurnStart(FORK_SNAPSHOT, sendCtx(host))).toBeUndefined()
+    expect(scheduledSummaryJobCount()).toBe(0)
   })
 })

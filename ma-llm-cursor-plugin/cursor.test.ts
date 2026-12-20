@@ -87,6 +87,10 @@ describe("cursor provider plugin shape", () => {
     expect(cursorAdapter.surfaces).toEqual([CURSOR_SURFACE_AGENT_RUN])
   })
 
+  test("adapter flags forkUnsupported: a bidi session can not be forked", () => {
+    expect(cursorAdapter.forkUnsupported).toBe(true)
+  })
+
   test("stream headers advertise CLI client version + connect-accept-encoding", async () => {
     const { buildClientIds } = await import("./ids.ts")
     const ids = await buildClientIds({ machineId: "a".repeat(64), sessionId: "s" })

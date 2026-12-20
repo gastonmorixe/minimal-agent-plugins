@@ -6,6 +6,11 @@
  * So the background job runs only when no new turn starts in the idle time.
  * The handler only observes: it makes no LLM call and changes no payload.
  *
+ * The same export is also the `message.willSend` hook (`summary_send_cancel`).
+ * Web emits no `turn.willStart`, but every host fires `message.willSend` on
+ * each live model request. A fork send or a compaction send also cancels.
+ * The handler is sync, reads no payload field, and never arms a timer.
+ *
  * @module memory/handlers/summary_turn_start
  */
 

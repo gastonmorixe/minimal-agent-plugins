@@ -52,7 +52,8 @@ afterEach(() => {
  * Make a temp dir and point `process.env.HOME` at it. Every test calls
  * this before it resolves a memory path, so no test reads or writes the
  * real `~/.minimal-agent` tree. The `beforeEach` below clears
- * `MINIMAL_AGENT_HOME`, and the `afterEach` restores both.
+ * `MINIMAL_AGENT_HOME` and sets a default sandbox HOME, and the
+ * `afterEach` restores both.
  */
 function useTempHome(): string {
   const home = makeTempDir()
@@ -118,6 +119,10 @@ beforeEach(() => {
   // over HOME in the store's home resolver and route reads at the
   // user's real ~/.minimal-agent, so clear it for the duration.
   delete process.env.MINIMAL_AGENT_HOME
+  // Point HOME at a sandbox before the test body runs. A test that sets
+  // the namespace and resolves a path before it calls `useTempHome` then
+  // still lands in a temp dir, not in the real ~/.minimal-agent.
+  process.env.HOME = makeTempDir()
   // The strategy-off warning is once per process. Reset it so each test
   // starts from a known state.
   resetLoadWarnings()

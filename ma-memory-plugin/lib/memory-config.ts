@@ -121,6 +121,50 @@ export function resolveStrategyChain(
 }
 
 // ---------------------------------------------------------------------------
+// Fork tail (strategy B)
+// ---------------------------------------------------------------------------
+
+/** Where the fork instruction goes. Mirror of the core `LlmForkTail`. */
+export type SummaryForkTail = "with-last-reply" | "prefix" | "merge"
+
+/** Default fork tail. */
+export const DEFAULT_SUMMARY_FORK_TAIL: SummaryForkTail = "with-last-reply"
+
+/** Env var that overrides `plugins.memory.summary.fork.tail`. */
+export const SUMMARY_FORK_TAIL_ENV = "MINIMAL_AGENT_MEMORY_SUMMARY_FORK_TAIL"
+
+const FORK_TAILS: ReadonlySet<string> = new Set(["with-last-reply", "prefix", "merge"])
+
+/** True when `value` is a known fork tail. */
+export function isForkTail(value: string): value is SummaryForkTail {
+  return FORK_TAILS.has(value)
+}
+
+/** Read the fork tail env value. The handler env wins, then `process.env`. */
+export function readForkTailEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string | undefined {
+  return env?.[SUMMARY_FORK_TAIL_ENV] ?? process.env[SUMMARY_FORK_TAIL_ENV]
+}
+
+/**
+ * Precedence: env, then config, then the default. An unknown env value
+ * gives the default and names the value in `unknown`.
+ */
+export function resolveForkTail(
+  cfgValue: SummaryForkTail | undefined,
+  envValue: string | undefined,
+): { tail: SummaryForkTail; unknown: string | null } {
+  if (envValue !== undefined) {
+    const v = envValue.trim().toLowerCase()
+    if (isForkTail(v)) return { tail: v, unknown: null }
+    return { tail: DEFAULT_SUMMARY_FORK_TAIL, unknown: envValue }
+  }
+  if (cfgValue !== undefined && isForkTail(cfgValue)) return { tail: cfgValue, unknown: null }
+  return { tail: DEFAULT_SUMMARY_FORK_TAIL, unknown: null }
+}
+
+// ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
@@ -146,10 +190,22 @@ export interface MemorySummaryTrigger {
   saves: number
 }
 
-/** Fork knob (strategy B, later phase). */
+/** Fork knobs (strategy B, `cold-fork`). */
 export interface MemorySummaryFork {
-  /** Prefix floor in tokens. 0 means model min, else 1024. Default 1024. */
-  minPrefixTokens: number
+  /**
+   * Prefix floor in tokens. Unset by default: then the request has no
+   * `minPrefixTokens` and core uses the model minimum, else 1024.
+   */
+  minPrefixTokens?: number
+  /** Where the instruction goes after the replayed request. Env wins. */
+  tail: SummaryForkTail
+  /** An unknown `fork.tail` config value. The job warns one time and uses `tail`. */
+  tailUnknown?: string
+  /**
+   * Fork requests per session per local day, in this process. A restart
+   * resets the count. 0 means no fork. Default 3.
+   */
+  perDay: number
 }
 
 /**
@@ -224,7 +280,7 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
     strategy: "off",
     model: "",
     trigger: { idleMs: 5000, saves: 3 },
-    fork: { minPrefixTokens: 1024 },
+    fork: { tail: "with-last-reply", perDay: 3 },
     maxUsdPerMTokIn: 1.0,
     maxUsdPerMTokOut: 5.0,
     showRows: true,
@@ -364,13 +420,22 @@ export function resolveMemoryConfig(raw: RawMemorySlice | null): MemoryConfig {
     const f = s.fork
     if (f && typeof f === "object" && !Array.isArray(f)) {
       const fk = f as Record<string, unknown>
+      // Only a positive int sets it. 0 or an invalid value means unset.
       if (
         typeof fk.minPrefixTokens === "number" &&
         Number.isFinite(fk.minPrefixTokens) &&
-        fk.minPrefixTokens >= 0
+        fk.minPrefixTokens >= 1
       ) {
-        const n = Math.floor(fk.minPrefixTokens)
-        cfg.summary.fork.minPrefixTokens = n === 0 ? 1024 : n
+        cfg.summary.fork.minPrefixTokens = Math.floor(fk.minPrefixTokens)
+      }
+      if (typeof fk.tail === "string" && isForkTail(fk.tail)) {
+        cfg.summary.fork.tail = fk.tail
+      } else if (fk.tail !== undefined) {
+        // Keep the default. runColdFork warns one time about this value.
+        cfg.summary.fork.tailUnknown = String(fk.tail)
+      }
+      if (typeof fk.perDay === "number" && Number.isFinite(fk.perDay) && fk.perDay >= 0) {
+        cfg.summary.fork.perDay = Math.floor(fk.perDay)
       }
     }
     if (typeof s.minBullets === "number" && Number.isFinite(s.minBullets) && s.minBullets >= 0) {

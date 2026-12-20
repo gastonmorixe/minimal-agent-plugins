@@ -148,17 +148,25 @@ function resolvePluginDir(): string {
 
 let tmpHome: string
 let savedHome: string | undefined
+let savedMaHome: string | undefined
 
 beforeEach(() => {
   tmpHome = mkdtempSync(join(tmpdir(), "memory-integration-test-"))
   savedHome = process.env.HOME
   process.env.HOME = tmpHome
+  // Clear an inherited MINIMAL_AGENT_HOME. The store's home resolver
+  // reads it before HOME, so an inherited value routes writes at the
+  // real ~/.minimal-agent and not at the sandbox HOME.
+  savedMaHome = process.env.MINIMAL_AGENT_HOME
+  delete process.env.MINIMAL_AGENT_HOME
   setSaveBus(null)
 })
 
 afterEach(() => {
   if (savedHome === undefined) delete process.env.HOME
   else process.env.HOME = savedHome
+  if (savedMaHome === undefined) delete process.env.MINIMAL_AGENT_HOME
+  else process.env.MINIMAL_AGENT_HOME = savedMaHome
   rmSync(tmpHome, { recursive: true, force: true })
   setSaveBus(null)
 })

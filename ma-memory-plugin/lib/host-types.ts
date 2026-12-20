@@ -8,7 +8,8 @@
  *
  * Source of truth in the host: `plugin-api/src/types/plugin.ts` (`TUIContext`,
  * `TUITrigger`, `TUIResult`, `PromptFragmentContext`) and
- * `plugin-api/src/types/host-capabilities.ts` (`PluginHost` / `LlmCompleteApi`).
+ * `plugin-api/src/types/host-capabilities.ts` (`PluginHost`, `LlmCompleteApi`,
+ * `LlmForkApi`).
  * Kept to the fields the handlers + their tests use.
  *
  * @module memory/lib/host-types
@@ -176,10 +177,98 @@ export interface ModelsReadApi {
   findForProvider?(idOrAlias: string, providerId: string): ModelViewSlice | undefined
 }
 
+// ---------------------------------------------------------------------------
+// Capability host (llm:fork)
+// ---------------------------------------------------------------------------
+
+/** Where the fork instruction goes. Mirror of `LlmForkTail`. */
+export type LlmForkTail = "with-last-reply" | "prefix" | "merge"
+
+/** Request for {@link LlmForkApi.forkLive}. Mirror of `LlmForkRequest`. */
+export interface LlmForkRequest {
+  instruction: string
+  purpose: LlmSidePurpose
+  /** Core default `with-last-reply`. */
+  tail?: LlmForkTail
+  signal?: AbortSignal
+  /** Core default 120000. */
+  timeoutMs?: number
+  /** Absent: the model min cache size, else 1024. */
+  minPrefixTokens?: number
+}
+
+/**
+ * How a fork ended. Mirror of `LlmForkKind`. Only `ok`, `tool-call`,
+ * `error` and `aborted` can send a request. The `string` arm keeps a kind
+ * that a later core adds.
+ */
+export type LlmForkKind =
+  | "ok"
+  | "tool-call"
+  | "error"
+  | "aborted"
+  | "tail-invalid"
+  | "unavailable"
+  | "unsupported"
+  | "no-snapshot"
+  | "stale-snapshot"
+  | "prefix-too-small"
+  | "privacy-blocked"
+  | "prefix-changed"
+  | "busy"
+  | (string & {})
+
+/** Why a fork ended with kind `error`. Mirror of `LlmForkErrorReason`. */
+export type LlmForkErrorReason = "timeout" | "auth" | "transport" | "other"
+
+/** Token usage of a fork. Slice of the core `CanonicalUsage`. */
+export interface LlmForkUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheCreationTokens?: number
+}
+
+/** Result of {@link LlmForkApi.forkLive}. Mirror of `LlmForkResult`. Never thrown. */
+export interface LlmForkResult {
+  kind: LlmForkKind
+  ok: boolean
+  text: string
+  usage?: LlmForkUsage
+  costUsd?: number
+  durationMs: number
+  prefixHash: string
+  liveInputTokens?: number
+  model: string
+  provider: string
+  stopReason?: string
+  reason?: LlmForkErrorReason
+  detail?: string
+}
+
+/** What {@link LlmForkApi.available} reports. Mirror of `LlmForkAvailability`. */
+export interface LlmForkAvailability {
+  ok: boolean
+  prefixHash?: string
+  approxTokens?: number
+  ageMs?: number
+}
+
+/**
+ * The `llm:fork` capability. Mirror of `LlmForkApi`. Call each method on
+ * the host object: the core provider uses `this`.
+ */
+export interface LlmForkApi {
+  available(): LlmForkAvailability
+  forkLive(req: LlmForkRequest): Promise<LlmForkResult>
+}
+
 /** The capability host slice this plugin narrows. Mirror of `PluginHost`. */
 export interface PluginHost {
   llm?: LlmCompleteApi
   models?: ModelsReadApi
+  /** `llm:fork`: absent when the capability is not granted. */
+  llmFork?: LlmForkApi
 }
 
 // ---------------------------------------------------------------------------
@@ -197,6 +286,14 @@ export interface AgentContextSlice {
   model?: string
 }
 
+/** The live target of the session. Mirror of the host's `TargetSnapshot`. */
+export interface TargetSnapshot {
+  credentialName?: string
+  providerId?: string
+  model: string
+  effort?: string
+}
+
 /** Run-mode fact (`ctx.run`). Mirror of the host's `RunModeFact`. */
 export interface RunModeFact {
   mode: string
@@ -204,9 +301,14 @@ export interface RunModeFact {
   subagent?: { id: string; role?: string; leadSid?: string }
   providerId?: string
   dryRun?: boolean
+  /** The live target, read at dispatch time. Not the boot model. */
+  target?: TargetSnapshot
 }
 
-/** The slice of `HookHandlerContext` the summary job uses. */
+/**
+ * The slice of `HookHandlerContext` the summary job uses. The core `emit`
+ * is not optional. The mirror makes it optional for tests.
+ */
 export interface HookHandlerContext {
   channel: string
   packageDir: string
@@ -217,6 +319,7 @@ export interface HookHandlerContext {
   host?: PluginHost
   agent?: AgentContextSlice
   run?: RunModeFact
+  emit?: (channel: string, payload?: unknown) => void
 }
 
 /** Payload of the `turn.didEnd` channel. Mirror of `TurnEndPayload`. */
