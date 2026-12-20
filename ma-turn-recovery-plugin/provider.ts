@@ -42,6 +42,7 @@ import streamInterruptedMd from "./prompts/stream-interrupted.md" with { type: "
 import streamInterruptedContinueMd from "./prompts/stream-interrupted-continue.md" with {
   type: "text",
 }
+import toolCutMd from "./prompts/tool-cut.md" with { type: "text" }
 import turnAbortedMd from "./prompts/turn-aborted.md" with { type: "text" }
 
 /** Every kind this provider owns. The manifest lists the same set. */
@@ -258,7 +259,11 @@ function schemaErrors(kind: SyntheticKind, facts: SyntheticFacts): string {
 function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): string {
   switch (kind) {
     case "continue.max_tokens":
-      return tagged(sb, "max-tokens-continue", outputTruncatedMd)
+      return tagged(
+        sb,
+        "max-tokens-continue",
+        facts.truncatedToolBatch ? toolCutMd : outputTruncatedMd,
+      )
     case "continue.stream_interrupted":
       return tagged(sb, "stream-interrupted", streamInterruptedContinueMd)
     case "assistant.placeholder":

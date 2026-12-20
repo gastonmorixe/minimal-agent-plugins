@@ -203,13 +203,13 @@ export function genericEndpointEstimator(
 export function registerGenericEndpointAdHocModel(modelId: string): void {
   if (!capturedModels) return
   const codec = selectedCodec()
-  const { providerModel, effortLevels, imageInput, tokenizer } = readGenericEndpointConfig()
-  // Images only (no PDF, audio or video): the user's server formats are not
-  // known. The codec image flag or the user config turns images on.
-  const baseCaps = genericImageOnlyCaps(
-    codec.defaultCapabilities ?? defaultCapabilities(),
-    imageInput,
-  )
+  const { providerModel, effortLevels, imageInput, tokenizer, contextWindow, maxOutputTokens } =
+    readGenericEndpointConfig()
+  const baseCaps = {
+    ...genericImageOnlyCaps(codec.defaultCapabilities ?? defaultCapabilities(), imageInput),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+  }
   // When the user declares an effort ladder (--effort-levels), advertise it so
   // startup effort validation accepts `--effort <level>`. The codec defaults
   // (e.g. GPT-4o chat) declare none, which otherwise rejects any effort.

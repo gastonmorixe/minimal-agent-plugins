@@ -22,6 +22,19 @@ export interface GenericEndpointConfig {
    * See the plugin `README.md` for the list of names.
    */
   tokenizer?: TokenizerFamily
+  contextWindow?: number
+  maxOutputTokens?: number
+}
+
+/** Read a decimal token count. Empty text keeps the codec default. */
+function tokenLimit(name: string, raw: string | undefined): number | undefined {
+  const text = clean(raw)
+  if (!text) return undefined
+  const value = Number(text)
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`generic-endpoint: ${name} must be a positive integer`)
+  }
+  return value
 }
 
 /**
@@ -78,9 +91,16 @@ export function readGenericEndpointConfig(
     : undefined
   const imageInput = parseSwitch(clean(env.MINIMAL_AGENT_IMAGE_INPUT))
   const tokenizer = parseTokenizer(clean(env.MINIMAL_AGENT_TOKENIZER))
+  const contextWindow = tokenLimit("MINIMAL_AGENT_CONTEXT_WINDOW", env.MINIMAL_AGENT_CONTEXT_WINDOW)
+  const maxOutputTokens = tokenLimit(
+    "MINIMAL_AGENT_MAX_OUTPUT_TOKENS",
+    env.MINIMAL_AGENT_MAX_OUTPUT_TOKENS,
+  )
   return {
     endpoint,
     format,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(clean(env.MINIMAL_AGENT_PROVIDER_MODEL)
       ? { providerModel: clean(env.MINIMAL_AGENT_PROVIDER_MODEL) }
       : {}),

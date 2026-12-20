@@ -59,6 +59,12 @@ export function noticeDescription(notice: TurnNotice): string {
       const message = notice.message ? ` \u2014 ${notice.message}` : ""
       return `[${label}] The provider's safety layer ended the response${category}${message}. The reply above (if any) is incomplete; rephrasing the request usually gets past a false positive.`
     }
+    case "output_budget_reduced":
+      return `[max_tokens] Shared context reduced the output limit from ${notice.modelMax} to ${notice.maxTokens} tokens.`
+    case "max_tokens_tool_rejected": {
+      const limit = notice.maxTokens === undefined ? "" : ` (${notice.maxTokens} tokens)`
+      return `[max_tokens] Response hit the output limit${limit}. Tool input may be truncated. No tools ran.`
+    }
     case "max_tokens_salvaged":
       return "[max_tokens] Response hit the max_tokens ceiling mid tool-call; salvaged the in-flight call and continuing."
     case "max_tokens_continuing":

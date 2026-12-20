@@ -81,6 +81,8 @@ describe("ad-hoc model estimator", () => {
       "MINIMAL_AGENT_EFFORT_LEVELS",
       "MINIMAL_AGENT_IMAGE_INPUT",
       "MINIMAL_AGENT_TOKENIZER",
+      "MINIMAL_AGENT_CONTEXT_WINDOW",
+      "MINIMAL_AGENT_MAX_OUTPUT_TOKENS",
     ]
     const prev: Record<string, string | undefined> = {}
     for (const k of keys) {
@@ -130,6 +132,32 @@ describe("ad-hoc model estimator", () => {
     MINIMAL_AGENT_ENDPOINT: "http://localhost:1234",
     MINIMAL_AGENT_FORMAT: "mock-surface",
   }
+
+  it("overrides each token limit without changing the codec accounting rule", () => {
+    const defaults = defaultCapabilities()
+    const context = { MINIMAL_AGENT_CONTEXT_WINDOW: " 32768 " }
+    const output = { MINIMAL_AGENT_MAX_OUTPUT_TOKENS: "4096" }
+    for (const overrides of [{}, context, output, { ...context, ...output }]) {
+      const { capabilities } = register({ ...env, ...overrides }, "local-model")
+      expect(capabilities.contextWindow).toBe(
+        "MINIMAL_AGENT_CONTEXT_WINDOW" in overrides ? 32768 : defaults.contextWindow,
+      )
+      expect(capabilities.maxOutputTokens).toBe(
+        "MINIMAL_AGENT_MAX_OUTPUT_TOKENS" in overrides ? 4096 : defaults.maxOutputTokens,
+      )
+      expect(capabilities.outputTokensShareContextWindow).toBe(
+        defaults.outputTokensShareContextWindow,
+      )
+    }
+  })
+
+  it("names the invalid token limit in the config error", () => {
+    for (const key of ["MINIMAL_AGENT_CONTEXT_WINDOW", "MINIMAL_AGENT_MAX_OUTPUT_TOKENS"]) {
+      for (const value of ["0", "-1", "1.5", "1e3", "12x", "9007199254740992"]) {
+        expect(() => readGenericEndpointConfig({ ...env, [key]: value })).toThrow(key)
+      }
+    }
+  })
 
   it("sets the configured family on the model", () => {
     const model = register({ ...env, MINIMAL_AGENT_TOKENIZER: "mistral" }, "local-model")

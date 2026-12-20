@@ -45,6 +45,17 @@ Each value has a CLI flag and a `MINIMAL_AGENT_*` environment variable.
 | `MINIMAL_AGENT_IMAGE_INPUT`                         |                    | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`. Absent: the codec decides. |
 | `MINIMAL_AGENT_TOKENIZER`                           |                    | The tokenizer family for the token estimate. See below.                     |
 
+## Token limits
+
+Set `MINIMAL_AGENT_CONTEXT_WINDOW` for the context size in tokens and
+`MINIMAL_AGENT_MAX_OUTPUT_TOKENS` for the output limit per response.
+Use positive decimal integers. Leave either variable empty or unset to keep
+the codec default. The codec still decides if output shares the context
+window. If it does, input reduces the space available for output.
+
+Use the limits from the server configuration. A request that the server
+accepts does not tell you its maximum input size.
+
 ## Token estimate
 
 The plugin always gives the model a token estimator (from

@@ -53,6 +53,10 @@ export function noticeTitle(notice: TurnNotice): string {
       return "Response refused"
     case "content_filter":
       return "Response blocked by content filter"
+    case "output_budget_reduced":
+      return "Shared context reduced the output limit"
+    case "max_tokens_tool_rejected":
+      return "Output limit reached. No tools ran."
     case "max_tokens_salvaged":
       return "Output limit reached during a tool call"
     case "max_tokens_continuing":
