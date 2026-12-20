@@ -7,7 +7,7 @@ top-level REPLs and projects on the same machine.
 Tools: **`Peers`** (roster + cross-plugin inspection), **`Send`** (note / ping /
 interrupt / broadcast), **`Inbox`** (re-read received messages). Plus an ambient
 footer (`⇆ intercom · N online`, then the title of this session in faint text
-when it has one; a new title shows at once, on the `title.saved` event of the
+when it has one. A new title shows at once, on the `title.saved` event of the
 title plugin), automatic per-turn delivery of received
 messages as a `<ma::agent::intercom-inbox>` block, and **`@`-mention** peer
 autocomplete in the prompt (live highlight + dual representation for the model).
@@ -30,15 +30,15 @@ host hands the plugin via `MINIMAL_AGENT_HOME` (see "Storage path" below):
 
 A session publishes a presence record every 5s (a live-area heartbeat slot)
 carrying its pid + a timestamp. Readers **derive** liveness from heartbeat
-freshness plus a `kill(pid,0)` probe — a session never self-declares "alive" or
+freshness plus a `kill(pid,0)` probe: a session never self-declares "alive" or
 "dead". So a session that dies uncleanly (crash, SIGKILL, a never-fired exit
 hook) is still reported correctly: it stops beating, its age crosses the
 thresholds, and the pid probe confirms it's gone.
 
 | heartbeat age         | pid (same host)       | verdict                                   |
 | --------------------- | --------------------- | ----------------------------------------- |
-| ≤ fresh (20s)         | —                     | `online` (+ self phase: active/idle/busy) |
-| fresh..stale (20–90s) | alive                 | `online` (slow beat)                      |
+| ≤ fresh (20s)         | n/a                   | `online` (+ self phase: active/idle/busy) |
+| fresh..stale (20-90s) | alive                 | `online` (slow beat)                      |
 | fresh..stale          | gone                  | `dead`                                    |
 | fresh..stale          | cross-host (no probe) | `stale`                                   |
 | > stale (90s)         | alive                 | `hung`                                    |
@@ -55,8 +55,8 @@ events.
 - **Content** rides the `turnAttachments` port: a producer renders inbox
   messages past the `seen` cursor as a `<ma::agent::intercom-inbox>` block on the
   first user message each turn (cache-friendly, zero cost when empty, replay-safe
-  via the core `<ma::agent::*>` scrubber). Each message is shown exactly once;
-  the model dedups on envelope `id` for the at-least-once replay window.
+  via the core `<ma::agent::*>` scrubber). Each message is shown exactly once.
+  The model dedups on envelope `id` for the at-least-once replay window.
 - **Wake** rides `prompt.inject`: the heartbeat slot, on seeing a new
   `ping`/`interrupt` past the `woken` cursor, injects one nudge so an idle REPL
   wakes between turns (never mid-response). `note` messages never wake.
@@ -74,10 +74,10 @@ is never re-truncated on render.
 ### Inter-plugin inspection
 
 `Peers inspect` aggregates a peer's state from other plugins' per-session
-sidecars — `<sid>.tasks.jsonl` (tasks), `<sid>.bgjobs.jsonl` (background jobs),
-`<sid>.subagents.jsonl` (fleet) — with tolerant local parsers, plus the host
+sidecars (`<sid>.tasks.jsonl` for tasks, `<sid>.bgjobs.jsonl` for background jobs,
+`<sid>.subagents.jsonl` for the fleet) with tolerant local parsers, plus the host
 `sessions:read` capability for activity + a transcript excerpt. It imports none
-of those plugins; the shared `sessions/` file layout is the contract.
+of those plugins. The shared `sessions/` file layout is the contract.
 
 ### `@`-mention peer autocomplete
 
@@ -127,7 +127,7 @@ top fuzzy score). Ambiguous or unknown `@foo` is left as-is.
 
 | Channel                                             | Role                                                 |
 | --------------------------------------------------- | ---------------------------------------------------- |
-| `editor.buffer.changed`                             | Open / refilter / close menu; emit style spans       |
+| `editor.buffer.changed`                             | Open / refilter / close menu. Emit style spans       |
 | `editor.key` (priority **65**, below slash-menu 70) | Nav / Tab / Enter / Esc                              |
 | `editor.footer.set`                                 | Paint the peer list above the prompt (overlay layer) |
 | `editor.buffer.styles`                              | Live `@token` highlight in the input                 |
@@ -164,22 +164,22 @@ handlers/
 
 `Mailbox` (sub-agents plugin) is intra-fleet: a lead and the workers it spawned,
 scoped to one delegation tree. `Intercom` is peer-to-peer across independent
-top-level sessions. Different scope — both exist; the tool names don't collide.
+top-level sessions. Different scope: both exist, and the tool names don't collide.
 
 ## Storage path (no hardcoded `~/.minimal-agent`)
 
 The plugin never assumes where the agent keeps its data. The host resolves its
 real home once at boot and publishes it as `MINIMAL_AGENT_HOME` into the
 environment every plugin context inherits (`src/agent-paths.ts:publishAgentHomeEnv`).
-`lib/paths.ts` reads that as authoritative; the `homedir()` fallback is only for
+`lib/paths.ts` reads that as authoritative. The `homedir()` fallback is only for
 running this plugin's unit tests outside a host.
 
 ## Config / env
 
 - `MINIMAL_AGENT_INTERCOM_HEARTBEAT_MS` (default 5000)
 - `MINIMAL_AGENT_INTERCOM_FRESH_MS` (20000) / `MINIMAL_AGENT_INTERCOM_STALE_MS` (90000)
-- `MINIMAL_AGENT_INTERCOM_NO_PRESENCE=1` — don't publish or participate
-- `plugins.intercom.enabled=false` in `~/.minimal-agent/config.jsonc` — disable
+- `MINIMAL_AGENT_INTERCOM_NO_PRESENCE=1`: don't publish or participate
+- `plugins.intercom.enabled=false` in `~/.minimal-agent/config.jsonc`: disable
 
 ## Layout
 

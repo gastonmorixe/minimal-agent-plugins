@@ -20,7 +20,7 @@ Text paste refs on the sideband codec (manifest id `paste`).
   not expand. The ref stays, with one `paste.too-large` warning for each
   (sid, id). When the window is not known, there is no limit.
 - The rendered form of each (sid, id) stays in a bounded LRU cache (64 MB
-  and 256 entries; the oldest goes first). The files are immutable, so the
+  and 256 entries. The oldest goes first). The files are immutable, so the
   cache has no invalidation, and a send does not read each past paste again.
 - `neutralize` changes only the sideband sigil. Tags that are not sideband
   tags (for example a `<system>` tag in the paste) go to the model raw, on
@@ -89,7 +89,7 @@ throws, and it reads at most one file for each ref.
 ## What the model sees
 
 The model gets each paste as one `paste` block of the codec. The ref in the
-stored message is self-closing; on the wire it becomes the full block with
+stored message is self-closing. On the wire it becomes the full block with
 the `id`, `bytes`, `lines` and `numbered` attrs, and the body is the paste
 text. The tag describes itself. The codec makes the tag syntax, so this
 README does not show it. For a paste of 40 lines and 1.5 kB, the block has

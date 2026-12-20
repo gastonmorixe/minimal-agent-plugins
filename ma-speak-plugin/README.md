@@ -2,7 +2,7 @@
 
 A [minimal-agent][ma] plugin that lets the model read text aloud to the user
 through a swappable speech backend. The default backend wraps the macOS
-`say` command; the model never learns which engine is behind the tool.
+`say` command. The model never learns which engine is behind the tool.
 
 [ma]: https://github.com/gastonmorixe/minimal-agent-core
 
@@ -10,7 +10,7 @@ Three tools:
 
 | Tool          | Purpose                                                                                           |
 | ------------- | ------------------------------------------------------------------------------------------------- |
-| `Speak`       | Start reading text aloud. Returns a job handle (`s1`) immediately; audio plays in the background. |
+| `Speak`       | Start reading text aloud. Returns a job handle (`s1`) immediately. Audio plays in the background. |
 | `SpeakStatus` | Is speech still playing? Check one job by handle, or list all jobs this session.                  |
 | `SpeakStop`   | Stop speech. One job by handle, or every active job at once.                                      |
 
@@ -128,9 +128,9 @@ Backend I/O contract:
          "enabled": true,
          "backend": "macos-say",
          "macos-say": {
-           "bin": "/usr/bin/say", // optional; default is `say` on PATH
+           "bin": "/usr/bin/say", // optional, default is `say` on PATH
            // "voice" is intentionally NOT set here. See the note below.
-           // "rate": 180           // optional; words per minute
+           // "rate": 180           // optional, words per minute
          },
          "defaults": {
            "maxChars": 8000, // hard cap on a single utterance
@@ -167,7 +167,7 @@ short, engine-free message:
 - "The text could not be spoken." (anything unclassified)
 
 Raw `stderr` from the backend never reaches the model. The model only knows it
-has a tool that speaks; engine identity lives in operator config and this README.
+has a tool that speaks. Engine identity lives in operator config and this README.
 
 ## Tests
 

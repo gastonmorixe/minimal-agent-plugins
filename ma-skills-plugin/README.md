@@ -134,10 +134,147 @@ the `allowed-tools` constraint to use only `git` commands and `Read`.
 The frontmatter parser implements every rule on the spec page including
 the explicit valid + invalid examples:
 
-- `name`: 1–64 chars, `^[a-z0-9]+(-[a-z0-9]+)*$`, no XML tags, must
-  match parent directory name, reserved-word guard for
-  `anthropic`/`claude` (opt-out via `allowReservedNames`).
-- `description`: 1–1024 chars, no XML tags.
+- `name`: 1-64 chars, `^[a-z0-9]+(-[a-z0-9]+)*# ma-skills-plugin
+
+Agent Skills support for [minimal-agent][ma]. Discovers `SKILL.md` packs
+from project / home-shared / user-agent roots and exposes them via
+progressive disclosure (a Level-1 catalog injected into the system
+prompt + a `Skill` tool for on-demand load).
+
+Implements the open [Agent Skills][as] standard.
+
+[ma]: https://github.com/gastonmorixe/minimal-agent-core
+[as]: https://agentskills.io
+
+## What's an Agent Skill?
+
+A folder containing at minimum a `SKILL.md` file with YAML frontmatter
+(`name`, `description`) and a markdown body. Optional siblings:
+
+```
+my-skill/
+├── SKILL.md          # Required: metadata + instructions
+├── scripts/          # Optional: executable code
+├── references/       # Optional: documentation
+├── assets/           # Optional: templates, resources
+└── …                 # Anything else
+```
+
+See the spec for the full grammar: <https://agentskills.io/specification>.
+
+## Install
+
+```bash
+git clone https://github.com/gastonmorixe/minimal-agent-plugins.git
+ln -sfn "$PWD/ma-skills-plugin" <project>/.agents/minimal-agent/plugins/ma-skills-plugin
+```
+
+The monorepo checkout loads it automatically, with no symlink.
+
+Next time you launch minimal-agent, the plugin loader picks it up
+automatically. The startup tree's `tools` row will include
+`✦ Skill`.
+
+## Discovery roots (precedence highest → lowest)
+
+| Tier | Path                       | Scope                                 |
+| ---- | -------------------------- | ------------------------------------- |
+| 1    | `<cwd>/.agents/skills/`    | project, this repo                    |
+| 2    | `<cwd>/.claude/skills/`    | project, Claude Code interop (opt-in) |
+| 3    | `~/.agents/skills/`        | home, shared with other agents        |
+| 4    | `~/.minimal-agent/skills/` | user, agent-specific                  |
+| 5    | extras from config         | lowest                                |
+
+Collisions resolved by skill `name`. Closer-to-user wins.
+The catalog has one heading for each root and one `- name: desc` row for
+each valid skill. A desc is clipped to 120 chars. A cap line shows when
+`maxSkills` hides packs. The catalog has no shadowed and no broken rows.
+`Skill` with `list` shows the shadowed and the broken skills. A SKILL.md
+that fails validation is skipped. The plugin reports it with `ctx.log.warn`
+(core last-warn + file log). `maxSkills` caps only the Level-1 catalog.
+`Skill list` / `info` / `read` still resolve packs past the cap.
+
+## Progressive disclosure
+
+| Spec level          | Mechanism in minimal-agent                                                      |
+| ------------------- | ------------------------------------------------------------------------------- |
+| **L1** Metadata     | `promptFragments` injects `name`+`description`+`scope`+`path` at session start. |
+| **L2** Instructions | `Skill {action: "read", name}` returns the full SKILL.md body.                  |
+| **L3** Resources    | Use `Read` / `Bash` on `scripts/`, `references/`, `assets/`.                    |
+
+## The `Skill` tool
+
+```
+Skill {action: "list"}                 → enumerate everything (JSON + ANSI table)
+Skill {action: "info", name: "<n>"}    → frontmatter only (no body load)
+Skill {action: "read", name: "<n>"}    → full SKILL.md body + sibling trailer
+```
+
+Read responses include a `_truncCtx` so minimal-agent's universal output
+guardrail can clamp pathological `SKILL.md` files cleanly.
+
+## Configuration
+
+User config at `~/.minimal-agent/config.jsonc` under `plugins["ma-skills"]`:
+
+```jsonc
+{
+  "plugins": {
+    "ma-skills": {
+      "enabled": true,
+      "roots": {
+        "project": true,
+        "projectClaudeCode": false, // .claude/skills/ interop
+        "homeShared": true,
+        "userAgent": true
+      },
+      "extraRoots": [],
+      "maxSkills": 64, // Level-1 catalog only. Skill tool is uncapped.
+      "allowReservedNames": false // permit `claude`/`anthropic` in names
+    }
+  }
+}
+```
+
+All keys are optional with the defaults shown. To disable the plugin
+entirely, set `enabled` to `false` (or omit the symlink, since the loader
+only picks up what's there).
+
+## Example skill
+
+```
+~/.minimal-agent/skills/git-tidy/SKILL.md:
+
+---
+name: git-tidy
+description: Bring a messy local git tree back to a clean, reviewable state. Use when the user mentions cleaning up uncommitted changes, squashing WIP commits, or rebasing onto a fresh main.
+license: MIT
+allowed-tools: Bash(git:*) Read
+metadata:
+  author: example
+---
+
+# git-tidy
+
+1. Inspect the state of the tree with `git status -sb` and `git log --oneline -20`.
+2. …
+```
+
+The model sees this skill listed in the catalog at startup. When the
+user asks "clean up my branch", the model calls `Skill {action: "read",
+name: "git-tidy"}`, gets the full body, follows the steps, respecting
+the `allowed-tools` constraint to use only `git` commands and `Read`.
+
+## Spec compliance
+
+The frontmatter parser implements every rule on the spec page including
+the explicit valid + invalid examples:
+
+, no XML tags, must
+match parent directory name, reserved-word guard for
+`anthropic`/`claude` (opt-out via `allowReservedNames`).
+
+- `description`: 1-1024 chars, no XML tags.
 - `license`: free-form string.
 - `compatibility`: ≤500 chars.
 - `metadata`: nested string→string map.

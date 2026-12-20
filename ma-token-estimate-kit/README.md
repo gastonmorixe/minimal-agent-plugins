@@ -87,7 +87,7 @@ Notes:
   cached tokens. The split is by session file. The session families take the
   CJK and other weights from the generic fit.
 - Claude 5.x: the fit uses text content, not request JSON. The net-dbg
-  request JSON gives about 2.5 bytes/token; the text content gives about
+  request JSON gives about 2.5 bytes/token. The text content gives about
   2.3 chars/token.
 - claude-legacy: there is too little local data for a fit. Anthropic
   publishes that the new tokenizer gives about 1.0x to 1.35x more tokens. The
@@ -136,10 +136,10 @@ bun run scripts/token-estimate-calibrate.ts \
   --json <fit.json>
 ```
 
-- `--ref`: optional; the reference corpus JSONL (see
+- `--ref`: optional. The reference corpus JSONL (see
   [Reference corpus](#reference-corpus)).
 - `--sessions`: minimal-agent session files (Claude, Grok and Muse samples).
-- `--net-dbg`: optional; prints the Anthropic request-JSON bytes/token only.
+- `--net-dbg`: optional. Prints the Anthropic request-JSON bytes/token only.
 - `--max-session-samples N`: the limit for each session family (default 1500).
 - `--json FILE`: writes the fitted params.
 

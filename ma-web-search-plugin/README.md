@@ -1,6 +1,6 @@
 # web-search plugin
 
-`WebSearch` tool. Provider-pluggable; ships with Brave as the default.
+`WebSearch` tool. Provider-pluggable, ships with Brave as the default.
 
 ## What it contributes
 
@@ -68,7 +68,7 @@ declare their own env vars in `providers/<name>.ts`.
 1. Create `providers/<name>.ts` exporting `default: Provider`.
 2. Implement `search({ query, type, count, freshness, ... })` returning
    normalized results.
-3. The provider is auto-discovered at load time; users opt in by
+3. The provider is auto-discovered at load time. Users opt in by
    listing `"<name>"` in `plugins["web-search"].providers`.
 
 ## Disabling

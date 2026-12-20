@@ -75,7 +75,7 @@ plugins keeps separate `tsc --lsp` instances. The live-area footer shows
       "enabled": true,
       "type": true, // tsgo or tsc (type errors)
       "format": true, // biome
-      "lint": false, // oxlint (startup-heavy; opt-in)
+      "lint": false, // oxlint (startup-heavy, opt-in)
       "apple": true, // sourcekit-lsp for Swift/Obj-C/C/C++
       "outOfScope": { "enabled": true }, // ad-hoc tsc for files outside tsconfig
       "severityFloor": "warning", // "error" | "warning" | "info"
@@ -213,7 +213,7 @@ adapters/tsc.test.ts                        10 tests (parse, continuation, filte
 adapters/adapters.test.ts                   9 tests (oxlint, biome, lsp shapes)
 ```
 
-The agent owns all rendering; this plugin only supplies data.
+The agent owns all rendering. This plugin only supplies data.
 
 ### Detection registry (ordered)
 
@@ -240,7 +240,7 @@ already detected. This ensures only one type provider is active per project.
 
 When the model writes a file **outside** the project's configured scope (e.g.
 `tsconfig.json` has `"include": ["src", "plugins"]` and the file lands in
-`private/tmp/experiment.ts`), the normal providers return nothing — the LSP or
+`private/tmp/experiment.ts`), the normal providers return nothing: the LSP or
 spawn tool silently ignores the file.
 
 The plugin detects this and runs a lightweight **direct fallback** that checks
@@ -269,13 +269,13 @@ DiagnosticsService.check(path, text)
 | Normal provider            | Out-of-scope fallback          | Notes                                     |
 | -------------------------- | ------------------------------ | ----------------------------------------- |
 | tsgo LSP                   | `tsc --noEmit --strict <file>` | Spawns inline; ~300-500ms                 |
-| tsc spawn                  | `tsc --noEmit --strict <file>` | Already spawn-based; same path            |
+| tsc spawn                  | `tsc --noEmit --strict <file>` | Already spawn-based. Same path            |
 | sourcekit-lsp (Swift)      | None needed                    | Already syntax-checks ad-hoc .swift files |
 | sourcekit-lsp (C/ObjC/C++) | `clang -fsyntax-only <file>`   | Bypasses need for compile_commands.json   |
 | biome                      | None needed                    | Always checks whatever file you pass      |
 | oxlint                     | None needed                    | Same                                      |
 
-Biome and oxlint are "always-scope" tools — they check whatever path you
+Biome and oxlint are "always-scope" tools: they check whatever path you
 hand them and don't have include/exclude concepts tied to project structure.
 They run in Phase 1 and never need a fallback.
 
@@ -326,7 +326,7 @@ intentionally noisy.
 
 The `inScopeForTs()` helper reads the nearest `tsconfig.json` and checks
 the file against `include`/`exclude`/`files` globs. Providers that support
-it expose an optional `inScope(path)` method; the service consults it
+it expose an optional `inScope(path)` method. The service consults it
 before deciding to run the fallback.
 
 For languages without explicit project manifests (loose `.swift` files,

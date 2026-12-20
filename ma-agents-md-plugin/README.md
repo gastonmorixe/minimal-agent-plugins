@@ -72,7 +72,7 @@ Or in `~/.minimal-agent/config.jsonc` (or your relocated agent home):
       "global": true,
       // load <cwd>/AGENTS.md (default true)
       "project": true,
-      // per-file size cap in bytes; oversized files are skipped (default 100000)
+      // per-file size cap in bytes. Oversized files are skipped (default 100000)
       "maxBytes": 100000
     }
   }

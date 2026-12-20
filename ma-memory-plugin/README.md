@@ -47,7 +47,18 @@ bullet id without round-tripping through `MemoryTool list`.
 ## Storage format
 
 Per-bullet markdown line of the form `[<isots>] <body>` for persistent
-scopes; short-term uses an incrementing integer id.
+scopes. Short-term uses an incrementing integer id.
+
+## Summary strategy
+
+`plugins.memory.summary.strategy` selects the summary strategy. The env var `MINIMAL_AGENT_MEMORY_SUMMARY_STRATEGY` overrides it. The value is one slug or a comma list in try order. The default is `off`.
+
+| Slug          | Behavior                                                                        |
+| ------------- | ------------------------------------------------------------------------------- |
+| `off`         | No new summary is made.                                                         |
+| `inline-turn` | Runs only in the REPL. At idle, the job injects a turn that writes the summary. |
+| `cold-fork`   | Forks the session to write the summary. Limited by `fork.perDay`.               |
+| `side-call`   | Runs a separate model call to write the summary.                                |
 
 ## Summary fork cap
 

@@ -97,7 +97,7 @@ from the new marker.
   the server reason `messages_changed`: no diagnostic when the turn wrote
   at most 10% of its prompt (read + write). That is the normal cost of the
   removal. It is still a break: the event has the cause
-  `thinking_older_entry` and `actionable: false`. A larger write is `prefix_changed`, "thinking removal; the read
+  `thinking_older_entry` and `actionable: false`. A larger write is `prefix_changed`, "thinking removal. The read
   stays on an older entry": each turn reads the same old entry and writes
   the rest again.
 - A request without a fingerprint (for a host event with no hashes), or a

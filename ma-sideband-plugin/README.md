@@ -13,7 +13,7 @@ Required plugin. Provides the sideband codec `xml-ma-v1` (`sideband.codec`).
   `kinds` limits the kinds. A well-formed start part ends at its own `>`: a `>` in a quoted
   value does not end it. Linear time. Core calls it with `sideband.strip(text, { lenient: true })`.
 - `parse` with `legacyText: true` also reads the old bracket notices (`\n\n[note: ...]`,
-  `\n\n[truncated: ...]`). A notice ends at its closing `]` on the same line; an unclosed
+  `\n\n[truncated: ...]`). A notice ends at its closing `]` on the same line. An unclosed
   notice is not a notice and does not hide a later one. `parse` is linear time, also for
   many unclosed start parts of different kinds.
 - `leadingNode` gives the node at the first non-space character, also a start part only
@@ -44,9 +44,9 @@ The scanner holds an unfinished opener up to 1024 chars and an unfinished body u
 Scanner option `strictV1` (`lib/scanner-strict.ts`): the grammar of the old core
 TagScanner. The core stream (`PluginStream`) sets it, so its events do not change.
 Only the exact `<ma::emit::NAME` opener and its exact `</ma::emit::NAME>` end part make
-a node; the kind is NAME as written; attributes need no space between them, can hold
+a node. The kind is NAME as written. Attributes need no space between them, can hold
 `<`, the last duplicate wins, and `\c` gives `c`; no open-part hold limit.
-`lib/scanner.core-parity.test.ts` pins it against the core cases; the describe
+`lib/scanner.core-parity.test.ts` pins it against the core cases. The describe
 "default grammar" pins the result with no `strictV1`.
 
 The module is pure: no exec, no file reads, relative and `@minimal-agent/core/plugin-api/*` imports only.

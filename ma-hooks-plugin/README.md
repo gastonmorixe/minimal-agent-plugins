@@ -78,7 +78,7 @@ strings only. Claude hooks are always `after`: a `position` key in Claude
 config is ignored and logged at debug. The trust hash covers only the config
 position: a config `before` is part of the hash, so a change to `before`
 needs a new trust, and an explicit `after` hashes the same as no position. A
-hook's JSON output may still choose `before` at run time; the spec allows
+hook's JSON output may still choose `before` at run time. The spec allows
 this, and it does not change the hash. `/hooks list` shows
 `position before` in the matcher line, and shows nothing for `after`.
 

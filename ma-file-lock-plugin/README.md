@@ -41,8 +41,8 @@ Four actions, all addressed by file path:
 
 - `list` (show all locks under cwd)
 - `inspect path="/abs/path"` (one lock by path)
-- `clear-stale` (prune dead/expired locks; safe)
-- `clear path="/abs/path"` (force-remove a lock; UNSAFE)
+- `clear-stale` (prune dead/expired locks, safe)
+- `clear path="/abs/path"` (force-remove a lock, UNSAFE)
 
 The `LockStatus` description tells the model when to reach for each action.
 

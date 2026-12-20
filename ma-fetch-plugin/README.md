@@ -71,7 +71,7 @@ The handler spawns `<plugin>/backends/<backend>.ts` with these env vars:
 
 Backend output:
 
-- **stdout** → the eval value for `eval_mode: "value"`, otherwise page content; becomes `tool_result.content`
+- **stdout** → the eval value for `eval_mode: "value"`, otherwise page content. Becomes `tool_result.content`
 - **stderr** → diagnostics (shown to the user on errors)
 - **exit code** → 0 on success, non-zero on failure
 
@@ -162,7 +162,7 @@ Backend output:
 
 ## Persistent sessions
 
-`Fetch` is stateless by default — every call gets a fresh cookie jar
+`Fetch` is stateless by default: every call gets a fresh cookie jar
 and an empty `localStorage`. Pass `session: "<name>"` (the model) to
 keep both alive across calls, and the second call comes back logged in.
 
@@ -187,13 +187,13 @@ before it reaches the backend.
 **Backend support.** The Rust-side persistence lives in
 [obscura's `--storage-dir`](https://github.com/h4ckf0r0day/obscura)
 (requires obscura ≥ v0.1.6). Backends that don't recognise
-`MA_FETCH_STORAGE_DIR` ignore it; the plugin doesn't fail.
+`MA_FETCH_STORAGE_DIR` ignore it. The plugin doesn't fail.
 
 ### Persistent worker
 
 Rendered Obscura calls lazily start one parent-bound `obscura-worker` process
 and reuse it for later calls. The model still sees only the generic `Fetch`
-tool; the engine name and private protocol are not part of the tool contract.
+tool. The engine name and private protocol are not part of the tool contract.
 Calls are serialized because Obscura keeps one live V8 isolate at a time.
 Named sessions remain resident in a bounded LRU pool and flush cookies plus
 `localStorage` after every request and during close, eviction, idle exit, or
@@ -203,7 +203,7 @@ The one-shot backend remains the compatibility path for `original`, non-Obscura
 backends, disabled persistence, and `eval_mode: "value"`. The worker loads the
 first configured WebExtension, matching the one-shot CLI's current behavior.
 Worker startup or protocol skew falls back only before a fetch is
-dispatched; a dispatched request is never replayed automatically.
+dispatched. A dispatched request is never replayed automatically.
 
 The transcript footer may show `worker pid: N` for operator visibility. Model
 content remains backend-agnostic. The process exits after its idle timeout and
@@ -248,7 +248,7 @@ of one call was about 330 MB, but one heavy page used 2.3 to 2.5 GB.
   worker shutdown delay.
 - `storageRoot` (`string`, default `~/.minimal-agent/sessions/fetch`).
   Where session subdirectories live. Tilde is expanded. Absolute paths
-  only — relative paths are silently rejected.
+  only. Relative paths are silently rejected.
 - `defaults.session` (`string | null`, default `null`). Applied when
   the model omits `session`. Same regex as the per-call field. The
   model can opt out for one call by passing `session: ""`.
@@ -256,7 +256,7 @@ of one call was about 330 MB, but one heavy page used 2.3 to 2.5 GB.
 **Threat model**:
 
 - Cookies and `localStorage` land in plaintext JSON. Sites stash auth
-  tokens in both. The directory inherits your `umask` — treat it the
+  tokens in both. The directory inherits your `umask`: treat it the
   way you'd treat a Chrome profile dir.
 - No cross-process / cross-instance locking. Two agent processes that
   use the same session at the same time can race. In one agent, a call
@@ -288,7 +288,7 @@ directory for the ref id.
 
 This path is **deliberately never put in any tool output**: a model told
 about a readable file will try to read it. The model only ever gets the
-opaque id; the mapping from id to path lives here, in operator docs.
+opaque id. The mapping from id to path lives here, in operator docs.
 Traces are best-effort (a logging failure never masks the original
 fetch error) and are not auto-pruned, so wipe `ma-fetch-traces/`
 whenever you like.

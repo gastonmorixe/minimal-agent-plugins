@@ -10,7 +10,7 @@ window.
 ◈ fleet 3f2a · ◐ 2 · ✔ 1 · ✘ 0 · Σctx 61.3k · out 2.8k
    ◑ A1  explorer   1m12  Bash: rg -n "parseArgs" src (0m04) · 9 tools · ctx 30.9k · out 812
    ◐ A2  worker     0m31  ✎ The fix moves the guard into… · 4 tools ✘1 · ctx 22.4k · out 340
-   ✔ A3  reviewer   done  No blocking issues; 2 nits in… → AgentResult A3
+   ✔ A3  reviewer   done  No blocking issues, 2 nits in… → AgentResult A3
 ```
 
 Disable the whole plugin with `MINIMAL_AGENT_DISABLE_SUBAGENTS=1`.
@@ -118,7 +118,7 @@ and gives a grace of `DEFAULT_GRACE_SEC` (60 s):
   `AgentResult` says when it is clipped. The digest between turns tells the
   lead to read it with `SubAgentsAgentResult` before it re-spawns the work. A
   linked task is canceled, with the reason
-  `<limit text> (final message salvaged; read it with SubAgentsAgentResult)`.
+  `<limit text> (final message salvaged. Read it with SubAgentsAgentResult)`.
 - Known gap: the store is written before the SIGTERM goes out. If the lead
   dies between the two, the next lead continues the grace and sends only the
   SIGKILL at its end, so the worker gets no wrap-up turn.
@@ -358,7 +358,7 @@ The lead sets these for each worker. Do not set them by hand:
 `MINIMAL_AGENT_SUBAGENT_DEPTH`, `MINIMAL_AGENT_SUBAGENT_LEAD`,
 `MINIMAL_AGENT_SUBAGENT_ID`, `MINIMAL_AGENT_SUBAGENT_RESULT_PATH`,
 `MINIMAL_AGENT_LEAD_PID`, `MINIMAL_AGENT_SUBAGENT_ROLE` (the agent type, or
-`""` for an inline task; always set, so a parent role does not leak) and
+`""` for an inline task, always set, so a parent role does not leak) and
 `MINIMAL_AGENT_SUBAGENT_SID` (the child session id, the same value as
 `--session-id`). `extraEnv` cannot change the role, the sid or the lead pid.
 It also pins `MINIMAL_AGENT_MODEL`,

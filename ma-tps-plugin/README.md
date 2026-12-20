@@ -11,14 +11,14 @@ provider's stream passes through. This plugin subscribes to that channel,
 feeds each delta into a sliding window (last 10s), and reports
 tokens-in-window / window-span as the rate.
 
-- **Genuinely live.** The signal advances DURING generation — unlike
+- **Genuinely live.** The signal advances DURING generation, unlike
   session-token counters, which fold once per API call and can only ever
   produce stale per-call averages.
 - **Sustained rate, not bursts.** Windowed math keeps clustered samples
   from spiking the number.
 - **Inline placement.** The readout sits right after the status line's last
   segment (sid/name) with a normal two-space gap. No forced re-renders: the
-  slot refreshes hourly by timer; each delta event triggers an immediate,
+  slot refreshes hourly by timer. Each delta event triggers an immediate,
   cheap tail update via `refreshOn`.
 - **Hides when the stream ends.** The host emits `llm.outputEnd` once
   the generation stream tears down (before tool IO). The readout clears
@@ -28,8 +28,8 @@ tokens-in-window / window-span as the rate.
 
 - **Requires a companion footer plugin (quota-status).** The host drops
   footer tails when there are no other footer lines, so standalone TPS
-  renders nowhere by design — the whole point is sharing the quota line.
-  Tails always ride the bottom-most footer line; without quota-status that
+  renders nowhere by design: the whole point is sharing the quota line.
+  Tails always ride the bottom-most footer line. Without quota-status that
   may be a different line (e.g. the intercom roster), which still renders
   but not on the status line.
 
@@ -37,11 +37,11 @@ tokens-in-window / window-span as the rate.
 
 Pure plugin plus two small additive host seams:
 
-- `core/src/llm/transport/stream-delta.ts` — batched accumulator that
+- `core/src/llm/transport/stream-delta.ts`: batched accumulator that
   converts streamed text/thinking deltas into approximate token counts and
   emits `llm.outputDelta` on the plugin bus (250ms/50-token batches).
 - `plugin-api/src/utils/footer-tail.ts` + `LiveAreaHandlerContext.setFooterTail`
-  — keyed multi-writer tail registry; the scheduler appends the tail inline
+  keyed multi-writer tail registry. The scheduler appends the tail inline
   after the LAST footer line so concurrent plugins never clobber each other.
   Legacy `setDecorationSuffix` behavior is byte-identical when no tails
   exist (pinned by test).

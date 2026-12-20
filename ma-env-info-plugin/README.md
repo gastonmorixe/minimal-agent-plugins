@@ -35,7 +35,7 @@ snapshot) must survive `--no-system-session-context` /
 ## Format
 
 INI-style `key=value` lines, one per attribute, emitted as plain text
-(no code fence). Keys are stable; new attributes append to the end.
+(no code fence). Keys are stable. New attributes append to the end.
 
 ## Agent identity fields
 
@@ -44,8 +44,8 @@ The snapshot includes the agent-process identity via the
 `agentContextToEnv` (see `src/plugins/agent-context.ts`):
 
 - `session_id` ← `MINIMAL_AGENT_SESSION_ID` (UUID v4, per-process)
-- `pid` ← `MINIMAL_AGENT_PID` (agent's Bun process id;
-  falls back to `$PPID` when run outside the agent)
+- `pid` ← `MINIMAL_AGENT_PID` (agent's Bun process id.
+  Falls back to `$PPID` when run outside the agent)
 - `version` ← `MINIMAL_AGENT_VERSION` (agent semver)
 
 ## Disabling

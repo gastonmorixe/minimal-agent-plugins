@@ -161,6 +161,7 @@ Use this only for trusted tasks. See [Specialists](./ma-sub-agents-plugin/README
 | [`ma-quota-status-plugin/`](./ma-quota-status-plugin) | `quota-status` | The quota line in the footer. |
 | [`ma-tps-plugin/`](./ma-tps-plugin) | `tps` | Tokens per second, on the quota line. |
 | [`ma-header-template-plugin/`](./ma-header-template-plugin) | `header-template` | A custom start header from a `%%name%%` template (`--header-format`). |
+| [`ma-title-plugin/`](./ma-title-plugin) | `title` | Makes a short title for a session from its first prompt, and saves it in the session index. On by default in the interactive REPL only. |
 
 ### Host modes
 
@@ -273,7 +274,7 @@ compiled binary.
 
 ## Related repositories
 
-- Monorepo (records which commits of the five repos go together): [minimal-agent](https://github.com/gastonmorixe/minimal-agent)
+- Monorepo (records which commits of the six submodules go together): [minimal-agent](https://github.com/gastonmorixe/minimal-agent)
 - Engine: [minimal-agent-core](https://github.com/gastonmorixe/minimal-agent-core)
 - Terminal client: [minimal-agent-cli](https://github.com/gastonmorixe/minimal-agent-cli)
 - Web host: [minimal-agent-web](https://github.com/gastonmorixe/minimal-agent-web)
@@ -281,7 +282,7 @@ compiled binary.
 
 ## License
 
-Copyright (c) 2025–2026 Gaston Morixe. All rights reserved.
+Copyright (c) 2025-2026 Gaston Morixe. All rights reserved.
 
 This software is proprietary and confidential. No license is granted to use,
 copy, modify, merge, publish, distribute, sublicense, or sell copies of the

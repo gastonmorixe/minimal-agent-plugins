@@ -70,7 +70,7 @@ adapts on the next turn.
 Three channels (the `Mode` tool description tells the model about them):
 
 1. **`<ma::mode-active id="..." since="..." />`** trailing on every
-   `tool_result` content. The freshest signal; the model sees it
+   `tool_result` content. The freshest signal. The model sees it
    on every tool round.
 2. **`<ma::mode-change from="..." to="..." at="..." />`** on the
    next user message after a toggle. Announces a transition.

@@ -30,10 +30,10 @@ slash command plus a footer overlay. Same data + renderer as the top-level
 
 ## Provenance marks
 
-- `[R]` real — summed from the billed `usage` saved on each assistant turn.
-- `[E]` estimated — no saved usage; tokens estimated from transcript text via
+- `[R]` real: summed from the billed `usage` saved on each assistant turn.
+- `[E]` estimated: no saved usage. Tokens estimated from transcript text via
   the model's tokenizer ratio. Cost is omitted (we don't bill estimates).
-- `[~]` mixed — some turns real, some estimated (common for sessions that
+- `[~]` mixed: some turns real, some estimated (common for sessions that
   predate usage persistence but have recent real turns).
 
 ## How it works
@@ -44,7 +44,7 @@ history and model metadata. The renderer is the shared
 overlay and the `usage` CLI command without importing host UI modules. This
 plugin is the thin interactive shell: a `commands[]` entry that opens the
 overlay, an `editor.key` hook that drives period switching, and a
-process-singleton (`lib/state.ts`) shared between them — the same pattern as the
+process-singleton (`lib/state.ts`) shared between them: the same pattern as the
 `config` and `slash-menu` plugins.
 
 The command is registered through the host command registry, so it also shows

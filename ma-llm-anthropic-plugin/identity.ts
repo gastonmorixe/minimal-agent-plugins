@@ -46,7 +46,7 @@
  */
 
 import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
@@ -291,15 +291,29 @@ export function getOwnDeviceId(pathArg?: string): string {
     id = fresh
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-      // Exclusive create ("wx"): two processes racing on first use cannot both
-      // write. The loser gets EEXIST and adopts the winner's id.
-      writeFileSync(path, `${JSON.stringify({ deviceId: fresh }, null, 2)}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      })
+      // Publish the id with link(2): it fails with EEXIST when the target
+      // exists and never replaces it. The file is complete before the link,
+      // so a peer that reads it never sees a partial write.
+      const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+      try {
+        writeFileSync(tmp, `${JSON.stringify({ deviceId: fresh }, null, 2)}\n`, {
+          mode: 0o600,
+          flag: "wx",
+        })
+        linkSync(tmp, path)
+      } finally {
+        try {
+          unlinkSync(tmp)
+        } catch {
+          // the temp file is already gone
+        }
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
-        id = readDeviceIdFile(path) ?? fresh
+        // A peer published first. Re-read the target so every process returns
+        // the winner's id. A peer that just linked has a complete file, but
+        // retry briefly in case the read fails for a transient reason.
+        id = readDeviceIdFile(path) ?? readDeviceIdFileRetry(path) ?? fresh
       }
       // Any other error: best effort persistence; the id stays stable for
       // this process through the cache below.
@@ -307,6 +321,16 @@ export function getOwnDeviceId(pathArg?: string): string {
   }
   ownDeviceIdCache = { path, id }
   return id
+}
+
+/** Read `path` again after a short pause, for a peer's just-published file. */
+function readDeviceIdFileRetry(path: string): string | undefined {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const id = readDeviceIdFile(path)
+    if (id) return id
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+  }
+  return undefined
 }
 
 /** The valid 64-hex `deviceId` in `path`, or undefined (missing / malformed). */

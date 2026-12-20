@@ -64,11 +64,11 @@ per line, order = display order.
 | action         | required                                                  | optional                                            |
 | -------------- | --------------------------------------------------------- | --------------------------------------------------- |
 | `add`          | `title`                                                   | `parent`, `after`, `status`                         |
-| `add_many`     | `tasks[]` (preferred; aliases `items[]`, flat `titles[]`) | `parent` (with flat `titles` only)                  |
-| `replace_plan` | `tasks[]` (preferred; aliases `items[]`, flat `titles[]`) |                                                     |
+| `add_many`     | `tasks[]` (preferred. Aliases `items[]`, flat `titles[]`) | `parent` (with flat `titles` only)                  |
+| `replace_plan` | `tasks[]` (preferred. Aliases `items[]`, flat `titles[]`) |                                                     |
 | `update`       | `id`, `title`                                             |                                                     |
 | `status`       | `id`, `status`                                            | `reason` (for canceled)                             |
-| `start`        | `id`                                                      | `parallel` (compat no-op; start always accumulates) |
+| `start`        | `id`                                                      | `parallel` (compat no-op. Start always accumulates) |
 | `done`         | `id`                                                      |                                                     |
 | `remove`       | `id`                                                      |                                                     |
 | `reorder`      | `order[]` (ids)                                           |                                                     |

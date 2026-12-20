@@ -58,7 +58,7 @@ Three feeds keep the row up-to-date:
    the cache hasn't been freshened in the last `refreshMs/2` window.
 
 The handler renders via `renderQuotaFooter` (`./ui/render.ts`), a pure
-renderer fed provider-neutral `QuotaWindow[]` data — it never sees raw
+renderer fed provider-neutral `QuotaWindow[]` data: it never sees raw
 provider rate-limit headers.
 
 ## Auto-skip of the startup row
@@ -107,18 +107,18 @@ The segments and their order are declarative in
 ```jsonc
 {
   "statusBar": {
-    // default order shown; reorder or omit ids to taste
+    // default order shown. Reorder or omit ids to taste
     "segments": ["quota", "context", "model", "sid"]
   }
 }
 ```
 
-- `quota` — the provider's plan/rate-limit windows (Anthropic: 5h, 7d).
-- `context` — the session context-usage bar (`contextSize / contextWindow`).
-- `model` — the `<provider-model>:<effort>` tag (e.g. `anth-4.8:high`), or the bare model tag when effort is unset (e.g. `cur-auto`).
-- `sid` — the short session-id anchor.
+- `quota`: the provider's plan/rate-limit windows (Anthropic: 5h, 7d).
+- `context`: the session context-usage bar (`contextSize / contextWindow`).
+- `model`: the `<provider-model>:<effort>` tag (e.g. `anth-4.8:high`), or the bare model tag when effort is unset (e.g. `cur-auto`).
+- `sid`: the short session-id anchor.
 
-Omit an id to hide it; reorder freely. Unknown ids are ignored and an
+Omit an id to hide it. Reorder freely. Unknown ids are ignored and an
 empty/all-invalid list falls back to the default order, so a typo never
 blanks the footer. A listed segment with no data for the active provider
 (e.g. `quota` on a provider that reports none) renders nothing.

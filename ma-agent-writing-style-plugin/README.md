@@ -54,7 +54,7 @@ role from the manifest shape, and a plugin with only a `prompt` (no
 `tuis`/`modes`/`emit` tags) composes as a `<ma::sys::behavior>` mandate:
 a first-class instruction in the system prompt, not documentation about a
 plugin. (Earlier versions shipped a no-op `lib/prompt-fragment.ts` stub to
-satisfy a now-removed validator gate; it is no longer needed.)
+satisfy a now-removed validator gate. It is no longer needed.)
 
 ## Why
 
@@ -74,6 +74,6 @@ This plugin codifies the suppression rules as a system-prompt fragment so every 
 
 ## License
 
-Copyright (c) 2025–2026 Gaston Morixe. All rights reserved.
+Copyright (c) 2025-2026 Gaston Morixe. All rights reserved.
 
 Proprietary. See the repository [LICENSE](../LICENSE).

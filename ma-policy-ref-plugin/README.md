@@ -2,8 +2,8 @@
 
 Fixture plugin that proves the LifecyclePort / HookBus seams:
 
-- **`tool.willInvoke`** — deny Bash `rm -rf /`
-- **`message.willSend`** — redact `sk-…` tokens before network send
+- **`tool.willInvoke`**: deny Bash `rm -rf /`
+- **`message.willSend`**: redact `sk-…` tokens before network send
 
 **Disabled by default** (`manifest.enabled: false`). Enable for a run:
 
@@ -11,4 +11,4 @@ Fixture plugin that proves the LifecyclePort / HookBus seams:
 bun run start -- --enable-plugin policy-ref
 ```
 
-Not intended as production security policy — use it to verify deny/rewrite wiring.
+Not intended as production security policy: use it to verify deny/rewrite wiring.

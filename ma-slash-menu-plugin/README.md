@@ -110,7 +110,7 @@ bun run bin/preview.ts    # see every canonical visual state
 Items carry a category:
 
 - `act`: the host's REGISTERED slash commands, read live from
-  `ctx.listCommands()`. These are NOT hardcoded — the menu lists exactly the
+  `ctx.listCommands()`. These are NOT hardcoded: the menu lists exactly the
   commands that actually dispatch (e.g. `/config`, `/loop`, `/schedule`), so
   selecting one always does something. Any plugin that registers a
   `headless.commands[]` entry shows up here automatically.
@@ -129,9 +129,9 @@ Each skill row carries an approximate token count of its SKILL.md body
 | range   | color      | meaning                    |
 | ------- | ---------- | -------------------------- |
 | `< 1k`  | dim lime   | trivial, load freely       |
-| `1–3k`  | faintWhite | normal                     |
-| `3–8k`  | gold       | notable, worth considering |
-| `8–20k` | dim red    | heavy, pick deliberately   |
+| `1-3k`  | faintWhite | normal                     |
+| `3-8k`  | gold       | notable, worth considering |
+| `8-20k` | dim red    | heavy, pick deliberately   |
 | `> 20k` | bold red   | very heavy                 |
 
 On the `$` (forced) menu, the footer adds a `cost: ~Nk of ~Mk ctx`
@@ -213,7 +213,7 @@ The manifest has no `promptFragments` entry and there is no
 ## Core hooks required
 
 To wire this into minimal-agent's REPL, four hooks need to land. Each
-is roughly 50–150 LoC + tests. Together they unlock more than just
+is roughly 50-150 LoC + tests. Together they unlock more than just
 ma-slash-menu (e.g. `@`-mentions, inline file picker, completion popups).
 
 ### 1. Editor overlay channel
@@ -333,6 +333,6 @@ menu open if the bus isn't wired).
 
 ## License
 
-Copyright (c) 2025–2026 Gaston Morixe. All rights reserved.
+Copyright (c) 2025-2026 Gaston Morixe. All rights reserved.
 
 Proprietary. See the repository [LICENSE](../LICENSE).

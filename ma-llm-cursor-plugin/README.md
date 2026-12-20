@@ -7,13 +7,13 @@ This plugin speaks Connect RPC + protobuf (`application/connect+proto`) to
 `MA_CURSOR_AGENT_ENDPOINT`), with AiService unary RPCs on `api2.cursor.sh`.
 The plugin fetches parameterized `AvailableModels` (`use_model_parameters=true`,
 including **hidden** + long-context models for registry completeness). Live
-`--list-models` still omits `is_hidden` parents; the offline static catalog and
+`--list-models` still omits `is_hidden` parents. The offline static catalog and
 live registrar keep them so Run ids resolve. Host ids are namespaced
 (`cursor-grok-4.6`, `cursor-grok-4.6-high`); parent API names (`grok-4.6`) are
 also registered as Cursor-scoped ids so `--provider cursor --model grok-4.6`
 resolves. AgentService/Run headers match
 Cursor Agent CLI (no IDE checksum). Run `RequestedModel` prefers exploded
-legacy SKUs; see
+legacy SKUs. See
 [`docs/agent-run-too-many-computers-postmortem.md`](docs/agent-run-too-many-computers-postmortem.md)
 before changing encode or headers.
 
@@ -23,7 +23,7 @@ MA tools are **not** sent as Cursor built-ins (`grepToolCall`, `shellToolCall`, 
 ## Quick start
 
 ```bash
-# OAuth (browser login) or API key — stored in ~/.minimal-agent/auth.jsonc
+# OAuth (browser login) or API key: stored in ~/.minimal-agent/auth.jsonc
 minimal-agent provider cursor login
 
 ma --provider cursor --model cursor-auto
@@ -74,8 +74,8 @@ The quota-status bar uses the same `month` / `ondemand` windows as Grok.
 2026-08-17: live chat failed with Connect `not_found: Error` and
 `resource_exhausted: Error` while official `cursor-agent` worked. The failure
 was **IDE fingerprint headers** (`x-cursor-checksum`, `x-client-key`,
-`x-session-id`, …) that Cursor Agent CLI does not send on AgentService — not
-“too many CLI windows”, and not “parent `grok-4.6` is an illegal Run id”.
+`x-session-id`, …) that Cursor Agent CLI does not send on AgentService. The
+error was not "too many CLI windows", and not "parent `grok-4.6` is an illegal Run id".
 
 Full timeline, reverse-engineering notes, PATH trap (`agent` in fish is Grok
 CLI), and the current header/encode contract:
@@ -117,7 +117,7 @@ unable to correct arguments such as Read's `path` instead of `file_path`, Task's
 Details and regression coverage:
 [`docs/tool-discovery-schema-postmortem.md`](docs/tool-discovery-schema-postmortem.md).
 
-### Per-turn flow (with bidi — default)
+### Per-turn flow (with bidi, default)
 
 ```mermaid
 sequenceDiagram
@@ -142,12 +142,12 @@ When the session has tools enabled (and `MA_CURSOR_BIDI` is not `0`):
 3. Cursor sends `exec_server_message` with `mcp_args` when it wants a tool run.
 4. MA yields `tool_use`, executes the tool, then on the **next** `run()` call writes
    `exec_client_message` with `mcp_result` on the **same** stream (session stored by `sessionId`).
-5. Cursor continues on that stream — no second POST with folded history for tool rounds.
+5. Cursor continues on that stream: no second POST with folded history for tool rounds.
 
 Text-only / `toolChoice: none` sessions also use bidi by default so the client
 can answer KV and MCP-state requests. `MA_CURSOR_BIDI=0` selects the unary fallback.
 
-### Per-turn flow (unary fallback — `MA_CURSOR_BIDI=0`)
+### Per-turn flow (unary fallback, `MA_CURSOR_BIDI=0`)
 
 ```mermaid
 sequenceDiagram
@@ -165,12 +165,12 @@ sequenceDiagram
 
 In plain terms:
 
-1. **One HTTP request per agent loop step** — MA opens a stream, reads the model output, then closes it.
+1. **One HTTP request per agent loop step**: MA opens a stream, reads the model output, then closes it.
 2. If the model asks for a tool, we translate that to MA's normal `tool_use` events and end the stream with `stopReason: tool_use`.
-3. **MA executes the tool** (same as Anthropic/OpenAI) — not Cursor's built-in grep/shell.
+3. **MA executes the tool** (same as Anthropic/OpenAI), not Cursor's built-in grep/shell.
 4. On the **next** step, MA sends a **new** request with updated conversation (user + assistant + tool result).
 
-So tool execution is owned by the harness. Cursor is the model backend; MA is the tool runtime.
+So tool execution is owned by the harness. Cursor is the model backend. MA is the tool runtime.
 
 ### Bidi tool-result write (implemented)
 
@@ -178,10 +178,10 @@ So tool execution is owned by the harness. Cursor is the model backend; MA is th
 
 |              | Cursor IDE                       | minimal-agent (tools enabled)                 |
 | ------------ | -------------------------------- | --------------------------------------------- |
-| Connection   | Long-lived h2 stream             | Same — `connect/bidi-stream.ts`               |
+| Connection   | Long-lived h2 stream             | Same: `connect/bidi-stream.ts`                |
 | Tool request | `exec_server_message.mcp_args`   | Decoded → canonical `tool_use`                |
 | Tool result  | `exec_client_message.mcp_result` | Written on same stream after MA runs the tool |
-| Disable      | —                                | `MA_CURSOR_BIDI=0` forces unary fallback      |
+| Disable      | n/a                              | `MA_CURSOR_BIDI=0` forces unary fallback      |
 
 Disable bidi with `MA_CURSOR_BIDI=0` to revert to one POST per agent loop step (history folded into each request).
 
@@ -201,7 +201,7 @@ the original binary Connect response stream, including tool and KV frames.
 Both bidi and unary paths permit response capture. Logging remains disabled
 unless the host starts with `MINIMAL_AGENT_NET_DBG=1`; restart existing processes
 to load a changed setting or plugin. The request capture contains the initial
-Run body; later bidi client writes are not included in that file.
+Run body. Later bidi client writes are not included in that file.
 
 ### Conversation identity (plugin vs CLI)
 
@@ -213,7 +213,7 @@ Run body; later bidi client writes are not included in that file.
 
 The official CLI resume path reconstructs typed `ConversationState` from a persisted blob graph (`ConversationStateStructure` + turn blobs). This plugin does **not** claim that semantics yet. Bidi tool rounds continue on the open stream without re-POSTing folded history.
 
-## Architecture — bidi tool execution in detail
+## Architecture: bidi tool execution in detail
 
 This section documents the internal architecture of the bidi tool loop, including
 the protobuf decode/encode pipeline, session management, and the canonical event
@@ -309,7 +309,7 @@ runCursorBidi()                          # bidi-run.ts
 ```
 
 Sessions are keyed by `sessionId` in `cursor-bidi-session.ts`. The translator
-(`CursorBidiEnvelopeTranslator`) is **stateful** — it holds the envelope generator
+(`CursorBidiEnvelopeTranslator`) is **stateful**: it holds the envelope generator
 and pending exec state across pause/resume cycles within the same user turn.
 
 ### Native exec result encoding
@@ -332,10 +332,10 @@ result oneof.
 ## Bugs fixed (2026-07-29)
 
 This section documents the chain of bugs discovered and fixed while getting
-bidi MCP tools working end-to-end. Each bug masked the next; all were required
+bidi MCP tools working end-to-end. Each bug masked the next. All were required
 for tools to function.
 
-### Bug 1: Protobuf map decode — overwriting instead of merging
+### Bug 1: Protobuf map decode, overwriting instead of merging
 
 **Symptom:** `input` object was `{}` or contained only the last key.
 

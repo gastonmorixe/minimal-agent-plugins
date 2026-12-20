@@ -3,7 +3,7 @@
 First-class **Grok / xAI** provider for [minimal-agent](https://github.com/gastonmorixe/minimal-agent-core).
 
 Designed against the host architecture (not a Wafer-only copy): dual wire surfaces
-like OpenAI, device-code OAuth like OpenAI’s device strategy, session quotas like
+like OpenAI, device-code OAuth like OpenAI's device strategy, session quotas like
 HuggingFace/OpenRouter, and a surface codec for generic-endpoint reuse.
 
 ## Architecture fit
@@ -22,8 +22,8 @@ HuggingFace/OpenRouter, and a surface codec for generic-endpoint reuse.
 ## Models
 
 Live sources (reconciled 2026-08-21): authenticated subscription
-`cli-chat-proxy` `/v1/models` + `/models-v2` (grok-4.6 and grok-4.5 listed;
-other SKUs still serve inference on `/v1/responses` even though unlisted) and
+`cli-chat-proxy` `/v1/models` + `/models-v2` (grok-4.6 and grok-4.5 listed.
+Other SKUs still serve inference on `/v1/responses` even though unlisted) and
 `api.x.ai/v1/models` (full text catalog + price micros).
 
 Special note on `grok-build` (`grok-build-0.1`): This is a purpose-built agentic coding model
@@ -32,18 +32,18 @@ tool use, and multi-step development workflows. It is the original model behind 
 
 | Local id                  | Wire id                        | Surface       | Context | Vision | Notes                                                                                                |
 | ------------------------- | ------------------------------ | ------------- | ------- | ------ | ---------------------------------------------------------------------------------------------------- |
-| `grok-4.6` (default)      | `grok-4.6`                     | **Responses** | 500k    | yes    | Flagship; efforts low/medium/high/**xhigh**                                                          |
+| `grok-4.6` (default)      | `grok-4.6`                     | **Responses** | 500k    | yes    | Flagship. Efforts low/medium/high/**xhigh**                                                          |
 | `grok-4.6-chat`           | `grok-4.6`                     | Chat          | 500k    | yes    | Same SKU, chat surface                                                                               |
-| `grok-4.5`                | `grok-4.5`                     | **Responses** | 500k    | yes    | Flagship; efforts low/medium/**high**                                                                |
+| `grok-4.5`                | `grok-4.5`                     | **Responses** | 500k    | yes    | Flagship. Efforts low/medium/**high**                                                                |
 | `grok-4.5-chat`           | `grok-4.5`                     | Chat          | 500k    | yes    | Same SKU, chat surface                                                                               |
-| `grok-4.3`                | `grok-4.3`                     | Responses     | 1M      | yes    | Still on api.x.ai; not in grok CLI baked catalog                                                     |
+| `grok-4.3`                | `grok-4.3`                     | Responses     | 1M      | yes    | Still on api.x.ai. Not in grok CLI baked catalog                                                     |
 | `grok-build`              | `grok-build-0.1`               | Responses     | 256k    | yes    | Agentic coding SKU on api.x.ai (May 2026). Not in grok CLI baked catalog. Aliases: `grok-code-fast*` |
 | `grok-4.20-reasoning`     | `grok-4.20-0309-reasoning`     | Responses     | 1M      | yes    |                                                                                                      |
 | `grok-4.20-non-reasoning` | `grok-4.20-0309-non-reasoning` | Responses     | 1M      | yes    | No effort knob                                                                                       |
 | `grok-4.20-multi-agent`   | `grok-4.20-multi-agent-0309`   | Responses     | 1M      | yes    | Effort = agent count                                                                                 |
 
-Pricing (under 200k prompt): grok-4.6 **$2 / $0.50 cached / $6** per 1M;
-grok-4.5 **$2 / $0.30 cached / $6** per 1M. Both double at ≥200k.
+Pricing (under 200k prompt): grok-4.6 **$2 / $0.50 cached / $6** per 1M.
+Grok-4.5 **$2 / $0.30 cached / $6** per 1M. Both double at ≥200k.
 Prompt-cache accounting is **subset** (OpenAI/xAI): `cached_tokens ⊆ input_tokens`.
 
 ## Auth
@@ -74,7 +74,7 @@ bag (best-effort) from:
 
 JWT claims still fill `userId` / `principalId` / `teamId` / `jwtTier`. If profile
 fetches fail on refresh, prior email/plan fields are kept. xAI rotates refresh
-tokens — the new `refreshToken` is always written when returned.
+tokens: the new `refreshToken` is always written when returned.
 
 ## Quotas (status bar)
 
@@ -82,7 +82,7 @@ tokens — the new `refreshToken` is always written when returned.
   but **not** shown on the status bar (xAI often reports remaining==limit, so
   both bars sit at 0%)
 - `week` from `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
-  (`config.creditUsagePercent`, weekly unified billing; OAuth / session only)
+  (`config.creditUsagePercent`, weekly unified billing. OAuth / session only)
 - `month` from `GET https://cli-chat-proxy.grok.com/v1/billing` (OAuth / session only), when `monthlyLimit > 0`
 - `ondemand` from the same `/billing` payload when `onDemandCap > 0`
 - Session token usage accumulation for cost estimates
@@ -92,18 +92,18 @@ response (so we do not re-probe every turn) but omit the `month` bar.
 
 ### How monthly billing is populated
 
-1. **`primeSessionInfo` (boot)** — uses the host’s `authKind` + `credentialName`
+1. **`primeSessionInfo` (boot)**: uses the host's `authKind` + `credentialName`
    (so `--credential-name grok-oauth-3` hits that auth.jsonc entry, not the
    first `grok-oauth`). Falls back to env API key only for api-key sessions.
    For OAuth, hits `/v1/billing` + `/v1/billing?format=credits` (and
    `/v1/models-v2` for rate-limit headers).
-2. **Adapter (OAuth turns)** — if a billing cache is stale/empty after a
+2. **Adapter (OAuth turns)**: if a billing cache is stale/empty after a
    successful response, fire-and-forget refresh.
-3. **`fetchSessionInfo`** — cache-only; merges `week` / `month` / `ondemand`
+3. **`fetchSessionInfo`**: cache-only. Merges `week` / `month` / `ondemand`
    into neutral `QuotaWindow`s for the status bar (`rpm`/`tpm` stay off).
 
 API-key sessions (console keys on `api.x.ai`) do **not** get `week` / `month`
-windows — those endpoints only exist on cli-chat-proxy.
+windows: those endpoints only exist on cli-chat-proxy.
 
 ## Client headers (cli-chat-proxy)
 
@@ -111,7 +111,7 @@ OAuth requests must carry client identity or the proxy answers HTTP 426:
 
 | Header                                 | Value                                            |
 | -------------------------------------- | ------------------------------------------------ |
-| `x-grok-client-version`                | `1.0.30` (installed grok CLI; must be ≥ 0.1.202) |
+| `x-grok-client-version`                | `1.0.30` (installed grok CLI, must be ≥ 0.1.202) |
 | `x-grok-client-identifier`             | `grok-shell`                                     |
 | `X-XAI-Token-Auth`                     | `xai-grok-cli`                                   |
 | `x-grok-model-override`                | requested model id                               |

@@ -50,12 +50,12 @@ It paints + reads input purely over the shared bus:
 | channel                | direction     | use                                                                                      |
 | ---------------------- | ------------- | ---------------------------------------------------------------------------------------- |
 | `editor.overlay.open`  | plugin → host | take MODAL ownership: hide prompt + cursor, block submit, route every key here           |
-| `editor.overlay.close` | plugin → host | release ownership; restore the prompt                                                    |
+| `editor.overlay.close` | plugin → host | release ownership. Restore the prompt                                                    |
 | `editor.footer.set`    | plugin → host | paint / clear the overlay band                                                           |
 | `editor.key` (hook)    | host → plugin | ALL keystrokes while owned: nav, printables (as single-char keys), Backspace, Enter, Esc |
 
 Because `/config` takes modal ownership, the prompt is hidden and the field
-edit draft lives entirely in the FSM (`phase.draft`) — it never shares the
+edit draft lives entirely in the FSM (`phase.draft`): it never shares the
 editor's prompt buffer. That sharing was the old bug where the typed value
 showed up in BOTH the prompt and the field. The host's ask-user modal uses the
 same key-capture + prompt-suppression recipe; `editor.overlay.*` exposes it to
@@ -68,7 +68,7 @@ ma-config-plugin/
 ├── manifest.json            # headless: /config command + editor.key hook. ui: setup
 ├── ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 ├── handlers/                # imperative shell (binds host ctx → pure core)
-│   ├── cmd_config.ts        #   /config — opens the modal overlay (or headless)
+│   ├── cmd_config.ts        #   /config: opens the modal overlay (or headless)
 │   ├── on_key.ts            #   editor.key → FSM nav/edit (incl. printables + Backspace)
 │   └── wiring.ts            #   the ONLY node:fs / node:path / env access
 └── lib/                     # pure functional core (host-free, fully tested)
@@ -87,7 +87,7 @@ ma-config-plugin/
     └── palette.ts           #   style facade over the style slots + plugin-api term-width
 ```
 
-The `lib/` core has **zero** host imports — it talks only in plain data, so
+The `lib/` core has **zero** host imports: it talks only in plain data, so
 every piece is unit-testable in isolation. The handlers are the thin shell
 that maps host context to the core and applies the resulting effects.
 

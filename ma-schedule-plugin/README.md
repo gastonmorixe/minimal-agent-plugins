@@ -10,18 +10,18 @@ Run prompts on a schedule. A minimal-agent port of Claude Code's
 - **Tools** the model uses from natural language ("remind me at 3pm", "every 5
   minutes check the deploy"): `CronCreate`, `CronList`, `CronDelete`, and
   `CronReschedule`. `CronReschedule` moves the next fire of a task: give
-  `every` (a new steady cadence; the task then runs on the dynamic pace) or
-  `nextAtMs` (a single-use fire time; the task then re-arms with its existing
+  `every` (a new steady cadence. The task then runs on the dynamic pace) or
+  `nextAtMs` (a single-use fire time. The task then re-arms with its existing
   cadence, so a cron task goes back to its cron).
 - **Commands** the user types: `/loop [interval] [prompt]` and
   `/schedule "<cron>" <prompt>` / `/schedule list` / `/schedule cancel <id>`.
 - **A 1-second heartbeat** (a live-area slot) that checks the store each tick and,
   for every due task, emits `prompt.inject` on the plugin bus. The host's REPL
-  turns that into a prompt that runs BETWEEN turns — never mid-response.
+  turns that into a prompt that runs BETWEEN turns, never mid-response.
 
 The live-area footer row is colored and width-aware. It leads with the soonest
 task (a bold `⧗` glyph + its short id + countdown) and then lists the other task
-ids, as many as fit, with a `+K` overflow marker; on a narrow terminal it
+ids, as many as fit, with a `+K` overflow marker. On a narrow terminal it
 degrades to `⧗ next in 26s · N tasks`, then `⧗ N tasks`, then just `⧗`. The
 glyph is gold normally and turns lime when the soonest task is imminent (due
 within a minute):
@@ -51,12 +51,12 @@ The plugin imports nothing from the harness at runtime. It interacts only throug
 the context the host provides (`ctx.agent`, `ctx.env`, `ctx.emit`) and three host
 ports added for it:
 
-- `prompt.inject` — a bus channel the REPL listens on to enqueue a prompt.
+- `prompt.inject`: a bus channel the REPL listens on to enqueue a prompt.
 - `headless.commands[]`: the manifest command registry + dispatch (so `/loop` works).
 - `ctx.emit` on the live-area slot (`ui.liveAreaSlots`): lets the heartbeat fan out onto the bus.
 
 The cron engine, interval parser, store, and scheduler are a pure functional core
-(`lib/`), heavily unit-tested; the handlers are a thin imperative shell.
+(`lib/`), heavily unit-tested. The handlers are a thin imperative shell.
 
 ## Storage
 
@@ -66,9 +66,9 @@ queue / tasks / scratch files), so they survive a clean exit and are restored on
 
 ## Semantics
 
-- 5-field cron in LOCAL time (`*`, ranges, `*/steps`, lists; vixie dom/dow OR).
+- 5-field cron in LOCAL time (`*`, ranges, `*/steps`, lists. Vixie dom/dow OR).
 - `every` intervals (`5m`, `2h`, `1d`, `every 2 hours`) round to a clean cron
-  cadence; odd intervals like `7m`/`90m` are rounded and the tool says so.
+  cadence. Odd intervals like `7m`/`90m` are rounded and the tool says so.
 - One-shots delete themselves after firing. Recurring tasks expire after 7 days.
 - Max 50 tasks per session. No catch-up for fires missed while busy or offline.
 

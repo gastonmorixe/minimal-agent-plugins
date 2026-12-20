@@ -78,7 +78,7 @@ the command actually run, its live state, and the exact follow-up calls:
   ╭ ▶ BackgroundRun  j13 ● running · 0s · pid 4823 · 20:17:37
   │
   │ $ bun run build && ./install.sh && ./run-tvos.sh
-  │ “Build + install + run tvOS on real Apple TV”
+  │ "Build + install + run tvOS on real Apple TV"
   │ ● running · 0s · pid 4823 · times out in 10m
   │ cwd ~/src/app
   │ log ~/.minimal-agent/sessions/<sid>.bgjobs/j13.log

@@ -39,7 +39,7 @@ IPC is HTTP-over-unix-socket, mirroring `ma-chrome-cdp-plugin`, so the bun clien
 
 ## Requirements
 
-- macOS 14+ (ScreenCaptureKit floor; built/tested on macOS 26).
+- macOS 14+ (ScreenCaptureKit floor, built/tested on macOS 26).
 - `swiftc` (Xcode or the Command Line Tools) and `bun`. `build` needs nothing more.
 - Signing is off by default. The linker gives the binary an ad-hoc signature, the
   same on a dev Mac and on CI. `build` never reads the keychain for an identity.
@@ -201,14 +201,14 @@ is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
 This controls the real machine, unsandboxed. Built-in guardrails (defaults on):
 
 - **Kill switch** - `cud disable` (or `CUD_DISABLED=1`) makes the daemon refuse all
-  mutating actions; reads still work. `cud enable` clears it. The tool error names
+  mutating actions. Reads still work. `cud enable` clears it. The tool error names
   the switch that is on (the env var or the flag file), so a user with no `cud`
   can clear it.
 - **Coordinate clamp** - mouse ops are clamped to the union of display bounds.
 - **Rate limit** - mutating actions are capped (~20/s).
 - **Audit log** - every mutating action is appended (JSONL) to
   `~/Library/Logs/ma-computer-use/actions.log`; typed text is redacted.
-- **Secure input** - typing into a password field is blocked by macOS; the tool
+- **Secure input** - typing into a password field is blocked by macOS. The tool
   reports a warning instead of failing silently.
 
 ## Notarization (optional, for distribution)
@@ -239,7 +239,7 @@ What it needs (kept OUT of this repo, never committed):
 - A **Developer ID Application** signing identity in the login keychain.
 - An **App Store Connect API key** (`.p8`) + key id + issuer id, referenced by a
   `notary-credentials.env` file. The script's default path points at a private,
-  gitignored directory outside the repo; override by passing a second argument:
+  gitignored directory outside the repo. Override by passing a second argument:
   `bash native/sign-and-notarize.sh native/build/ComputerUseHelper.app /path/to/notary-credentials.env`.
 
 `notary-credentials.env` format:

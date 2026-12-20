@@ -35,7 +35,7 @@ hard-coded ANSI codes.
 
 The inline tag works correctly when a `<ma::emit::diff>` opens in one streamed
 chunk and closes in another. That's the scanner's tail-retention
-behavior, owned by the agent's plugin streaming layer; this plugin
+behavior, owned by the agent's plugin streaming layer. This plugin
 just receives the assembled tag body.
 
 ## Disabling

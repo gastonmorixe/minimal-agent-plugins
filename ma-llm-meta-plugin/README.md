@@ -16,7 +16,7 @@ If you have Muse Code Everyday / High / Power:
 
 ```bash
 minimal-agent provider meta login
-# opens Meta device sign-in; enter the shown code
+# opens Meta device sign-in. Enter the shown code
 ```
 
 Flow (same shape as Muse CLI):
@@ -29,7 +29,7 @@ Runtime auth uses the **minted API key** as Bearer on `api.meta.ai`, not the raw
 
 ### Model API key (pay-as-you-go)
 
-1. Create a key at [dev.meta.ai](https://dev.meta.ai/) (US preview; payment method required).
+1. Create a key at [dev.meta.ai](https://dev.meta.ai/) (US preview, payment method required).
 2. Login:
 
 ```bash
@@ -89,7 +89,7 @@ Chat: `reasoning_effort`. Responses: `reasoning.effort` (+ optional
 Reasoning tokens count against `max_output_tokens` / `max_tokens` and billed output.
 `logprobs` unsupported (400).
 
-Audio understanding on 1.3 is currently degraded; prefer `muse-voice-transcribe-1.0`
+Audio understanding on 1.3 is currently degraded. Prefer `muse-voice-transcribe-1.0`
 or 1.2 for ASR (this plugin keeps `modalities.audio: false`).
 
 ## Context / encrypted reasoning replay
