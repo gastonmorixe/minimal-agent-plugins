@@ -654,6 +654,28 @@ describe("fetchAntigravitySessionInfo background refresh", () => {
   })
 })
 
+test("a late response cannot replace the quota of a new credential", async () => {
+  process.env.MINIMAL_AGENT_HOME = makeAuthHome([
+    oauthEntry("A", { accessToken: "one", project: "p" }),
+    oauthEntry("B", { accessToken: "two", project: "p" }),
+  ])
+  const a = { modelId: "m", credentialName: "A" }
+  const b = { modelId: "m", credentialName: "B" }
+  const slow = primeAntigravitySessionInfo({
+    ...a,
+    networkClient: fakeNetwork([], { delayMs: 30 }),
+  })
+  await primeAntigravitySessionInfo({
+    ...b,
+    networkClient: fakeNetwork([], { quotaBodies: [quotaBody(0.5)] }),
+  })
+  await slow
+  expect(fetchAntigravitySessionInfo(b)?.quota?.windows[0]?.utilization).toBe(0.5)
+  expect(fetchAntigravitySessionInfo(a)?.quota?.windows[0]?.utilization).toBe(0.25)
+  await primeAntigravitySessionInfo({ modelId: "m", credentialName: "missing" })
+  expect(fetchAntigravitySessionInfo()).toBeUndefined()
+})
+
 describe("primeAntigravitySessionInfo with explicit auth", () => {
   test("uses the OAuth token of the auth argument and reads no store", async () => {
     process.env.MINIMAL_AGENT_HOME = join(tmpdir(), "agy-missing-dir-does-not-exist")

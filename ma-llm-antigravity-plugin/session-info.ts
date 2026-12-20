@@ -43,21 +43,20 @@ import { ANTIGRAVITY_CREDENTIAL_NAME, ANTIGRAVITY_SERVICE_ID } from "./wire-cons
 /** Accumulated usage of this process. */
 let sessionUsage: { inputTokens: number; outputTokens: number; at: number } | null = null
 
-/** Cached plan quota. */
-let quotaCache: { at: number; info: ProviderSessionInfo } | null = null
+/** Each account owns its snapshot, pending request and retry timer. */
+interface QuotaState {
+  ctx: ProviderSessionContext
+  cache?: { at: number; info: ProviderSessionInfo }
+  pending?: Promise<void>
+  lastAttempt: number
+}
 
-/** Single-flight guard for concurrent cold-start probes. */
-let inFlightPrime: Promise<void> | null = null
+const accounts = new Map<string, QuotaState>()
+let activeKey = ""
 
-/** Start time of the last probe that ran. Throttles background re-primes. */
-let lastPrimeAttemptAt = 0
-
-/**
- * The context of the last prime, without its abort signal. A background
- * re-prime uses it, so it selects the same stored credential as the boot prime.
- * `null` until a prime runs: then a read stays cache-only.
- */
-let rememberedPrimeCtx: ProviderSessionContext | null = null
+function quotaKey(ctx: ProviderSessionContext): string {
+  return JSON.stringify([ctx.authKind ?? "oauth", ctx.credentialName ?? null])
+}
 
 /** Cache lifetime of the quota probe. */
 const QUOTA_TTL_MS = 60_000
@@ -97,10 +96,8 @@ export function getAntigravitySessionUsage(): typeof sessionUsage {
 /** Reset the accumulated usage. Tests call this between cases. */
 export function clearAntigravitySessionUsage(): void {
   sessionUsage = null
-  quotaCache = null
-  inFlightPrime = null
-  lastPrimeAttemptAt = 0
-  rememberedPrimeCtx = null
+  accounts.clear()
+  activeKey = ""
 }
 
 /** Resolve the host auth store path. */
@@ -204,7 +201,7 @@ export function antigravitySessionInfoFromQuota(
  * older than {@link QUOTA_TTL_MS}, or when the reset time of a window is past.
  * A past reset means the shown utilization is wrong, whatever the cache age.
  */
-function quotaIsFresh(now: number): boolean {
+function quotaIsFresh(quotaCache: QuotaState["cache"], now: number): boolean {
   if (!quotaCache) return false
   if (now - quotaCache.at >= QUOTA_TTL_MS) return false
   const windows = quotaCache.info.quota?.windows ?? []
@@ -217,18 +214,12 @@ function quotaIsFresh(now: number): boolean {
  * the last probe started less than {@link QUOTA_TTL_MS} before. The throttle
  * stops a failing backend from getting a request on each redraw.
  */
-function maybeRefreshInBackground(ctx: ProviderSessionContext | undefined, now: number): void {
-  if (!rememberedPrimeCtx || inFlightPrime) return
-  if (ctx?.signal?.aborted) return
-  if (quotaIsFresh(now)) return
-  if (now - lastPrimeAttemptAt < QUOTA_TTL_MS) return
-  // The slot abort signal is not given to the probe: the slot timeout would
-  // cancel it. The probe keeps its own PRIME_TIMEOUT_MS bound.
-  const next: ProviderSessionContext = {
-    ...rememberedPrimeCtx,
-    ...(ctx?.networkClient ? { networkClient: ctx.networkClient } : {}),
-  }
-  void primeAntigravitySessionInfo(next).catch(() => undefined)
+function maybeRefreshInBackground(state: QuotaState, ctx?: ProviderSessionContext): void {
+  const now = Date.now()
+  if (state.pending || ctx?.signal?.aborted || quotaIsFresh(state.cache, now)) return
+  if (now - state.lastAttempt < QUOTA_TTL_MS) return
+  // A refresh must not change the active account or reuse a slot timeout.
+  void probe(state, { ...state.ctx, networkClient: ctx?.networkClient ?? state.ctx.networkClient })
 }
 
 /**
@@ -238,8 +229,11 @@ function maybeRefreshInBackground(ctx: ProviderSessionContext | undefined, now: 
 export function fetchAntigravitySessionInfo(
   ctx?: ProviderSessionContext,
 ): ProviderSessionInfo | undefined {
-  maybeRefreshInBackground(ctx, Date.now())
-  return quotaCache?.info
+  const key = ctx?.credentialName !== undefined || ctx?.authKind ? quotaKey(ctx) : activeKey
+  const state = accounts.get(key)
+  if (!state) return undefined
+  maybeRefreshInBackground(state, ctx)
+  return state.cache?.info
 }
 
 /**
@@ -253,12 +247,23 @@ export async function primeAntigravitySessionInfo(
 ): Promise<void> {
   if (ctx.signal?.aborted) return
   const { signal: _callerSignal, ...reusable } = ctx
-  rememberedPrimeCtx = reusable
-  const now = Date.now()
-  if (quotaIsFresh(now)) return
-  if (inFlightPrime) return inFlightPrime
+  activeKey = quotaKey(ctx)
+  const state: QuotaState = accounts.get(activeKey) ?? { ctx: reusable, lastAttempt: 0 }
+  state.ctx = reusable
+  accounts.set(activeKey, state)
+  return probe(state, ctx, auth)
+}
 
-  lastPrimeAttemptAt = now
+async function probe(
+  state: QuotaState,
+  ctx: ProviderSessionContext,
+  auth?: ProviderAuth,
+): Promise<void> {
+  const now = Date.now()
+  if (quotaIsFresh(state.cache, now)) return
+  if (state.pending) return state.pending
+
+  state.lastAttempt = now
   const run = (async () => {
     const networkClient = (ctx.networkClient as NetworkClient | undefined) ?? fetchNetworkClient
     const signal = primeSignal(ctx.signal)
@@ -272,16 +277,16 @@ export async function primeAntigravitySessionInfo(
         signal,
         nowMs: now,
       })
-      quotaCache = { at: Date.now(), info: antigravitySessionInfoFromQuota(response) }
+      state.cache = { at: Date.now(), info: antigravitySessionInfoFromQuota(response) }
     } catch {
       // A quota probe never breaks a session.
     }
   })()
 
-  inFlightPrime = run
+  state.pending = run
   try {
     await run
   } finally {
-    if (inFlightPrime === run) inFlightPrime = null
+    delete state.pending
   }
 }

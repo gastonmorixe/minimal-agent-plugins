@@ -84,7 +84,7 @@ export interface ProviderSessionInfo {
 export interface SessionInfoReadApi {
   providerInfo(
     modelId: string,
-    opts?: { signal?: AbortSignal; providerId?: string },
+    opts?: { signal?: AbortSignal; providerId?: string; credentialName?: string },
   ): Promise<ProviderSessionInfo>
   tokens(): SessionTokens
 }

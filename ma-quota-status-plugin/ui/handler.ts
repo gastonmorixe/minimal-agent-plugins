@@ -177,7 +177,9 @@ export default async function handle(ctx: LiveAreaHandlerContext): Promise<strin
   const sessionInfo = ctx.host?.sessionInfo
   if (!sessionInfo) return null
   const providerId = currentProviderId()
+  const credentialName = process.env.MINIMAL_AGENT_CREDENTIAL_NAME
   const info = await sessionInfo.providerInfo(currentModelId(), {
+    ...(credentialName ? { credentialName } : {}),
     signal: ctx.abort,
     ...(providerId ? { providerId } : {}),
   })

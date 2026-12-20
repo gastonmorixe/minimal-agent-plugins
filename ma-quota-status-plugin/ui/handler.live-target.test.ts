@@ -14,7 +14,27 @@ import { afterEach, describe, expect, it } from "bun:test"
 import handle from "./handler.ts"
 import type { LiveAreaHandlerContext } from "./host-types.ts"
 
-const KEYS = ["MINIMAL_AGENT_MODEL", "MINIMAL_AGENT_PROVIDER", "MINIMAL_AGENT_EFFORT"] as const
+const KEYS = [
+  "MINIMAL_AGENT_MODEL",
+  "MINIMAL_AGENT_PROVIDER",
+  "MINIMAL_AGENT_EFFORT",
+  "MINIMAL_AGENT_CREDENTIAL_NAME",
+] as const
+
+it("reads the credential on each draw", async () => {
+  const ctx = context([])
+  const seen: unknown[] = []
+  const api = ctx.host!.sessionInfo!
+  api.providerInfo = async (_, opts) => {
+    seen.push(opts)
+    return {}
+  }
+  for (const credentialName of ["first", "second"]) {
+    process.env.MINIMAL_AGENT_CREDENTIAL_NAME = credentialName
+    await handle(ctx)
+    expect(seen.at(-1)).toMatchObject({ credentialName })
+  }
+})
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
 afterEach(() => {
   for (const k of KEYS) {
