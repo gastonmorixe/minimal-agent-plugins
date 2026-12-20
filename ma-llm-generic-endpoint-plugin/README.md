@@ -1,9 +1,35 @@
 # ma-llm-generic-endpoint-plugin
 
 Generic endpoint provider for minimal-agent. It sends requests to any URL in
-a registered wire surface format (today: `openai-chat-completions`), for
-example a local runtime (LM Studio, vLLM, MLX) or a custom proxy. It has no
-static model catalog: the model comes from `--model`.
+a registered wire surface format (built-in: `openai-chat-delta`, plus host
+surfaces such as `openai-chat-completions`), for example a delta proxy, a
+local runtime (LM Studio, vLLM, MLX), or a custom endpoint. It has no static
+model catalog: the model comes from `--model`.
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the plugin, retry loop,
+delta session state, and SSE reader architecture.
+
+## Built-in `openai-chat-delta` surface
+
+`bootstrapGenericEndpoint` registers `openAIChatDeltaCodec` under surface id
+`openai-chat-delta` (default path `/v1/delta/chat/completions`). It speaks the
+delta-proxy envelope (`canon: 1`), sending only the conversation tail after the
+server's committed prefix and deduplicating uploaded `data:` images by decoded
+SHA-256 hash.
+
+Use the CLI `--proxy-speedup-*` flags to route traffic through a delta proxy
+with isolated auth and `openai-chat-delta` as the default surface:
+
+```sh
+minimal-agent \
+  --proxy-speedup-endpoint https://delta-proxy.example.com \
+  --proxy-speedup-key "$DELTA_PROXY_KEY" \
+  --model gpt-4o
+```
+
+Override the surface id with `--proxy-speedup-surface <id>` (or
+`MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE`), or invoke the generic endpoint flags
+directly with `--provider generic-endpoint --format openai-chat-delta`.
 
 ## Config
 

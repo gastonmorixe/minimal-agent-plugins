@@ -1,0 +1,240 @@
+# Generic Endpoint Plugin and `openai-chat-delta` Architecture
+
+`ma-llm-generic-endpoint-plugin` implements the `generic-endpoint` provider plugin (`shortCode: "gen"`). It decouples provider wiring from wire serialization by delegating request building, validation, error classification, and stream translation to a registered `SurfaceCodec`. The plugin registers one built-in codec, `openAIChatDeltaCodec` (`surfaceId: "openai-chat-delta"`), for delta-proxy endpoints, and works with any other codec registered in `SurfaceCodecRegistry` (for example `openai-chat-completions`).
+
+Source of truth files:
+
+1. `adapter.ts` (`bootstrapGenericEndpoint`, `genericEndpointAdapter`, `registerGenericEndpointAdHocModel`, `genericEndpointEstimator`)
+2. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `DeltaSessionState`, `buildDeltaEnvelope`, `commitDeltaTurn`, `markDeltaDirty`)
+3. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, EOF `delta.done` capture)
+4. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
+5. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
+
+## Plugin and `SurfaceCodec` Architecture
+
+```text
+      ┌──────────────────────────────────────────────────────────────────────────────────┐
+      │ bootstrapGenericEndpoint(ctx)  [adapter.ts]                                      │
+      │   ctx.surfaceCodecs.register(openAIChatDeltaCodec)                               │
+      │   ctx.providers.register(genericEndpointAdapter)                                 │
+      └──────────────────────────────────────────────────────────────────────────────────┘
+                                                |
+                                                v
+      ┌──────────────────────────────────────────────────────────────────────────────────┐
+      │ genericEndpointAdapter.run(req, model, ctx)  [adapter.ts]                        │
+      │   selectedCodec(): lookup MINIMAL_AGENT_FORMAT in SurfaceCodecRegistry           │
+      │   codec.buildRequest(buildInput) -> SurfaceRequest (no 'llm-stream' policyTag)   │
+      └──────────────────────────────────────────────────────────────────────────────────┘
+                                                |
+                                                v
+          409 / 422     ┌──────────────────────────────────────────────┐  err / pass
+         ┌──────────────┤ RetryableSurfaceCodec Loop (0..2 retries)    ├──────────────┐
+         │              │   ctx.networkClient.request(request)         │              │
+         │         ┌───>│   attempt = 0 .. MAX_INLINE_RETRIES (2)      │              │
+         │         │    └──────────────────────────────────────────────┘              │
+         │  retry  │                            |                                     │
+         │         │                            |                                     │
+         v         │                            |                                     v
+┌──────────────────┴─────────────────┐          |         ┌────────────────────────────────────┐
+│ onRetryableError (409 / 422)       │          |         │ Fail / Non-Retryable / Throw       │
+│ attempt < MAX_INLINE_RETRIES (2)   │          | 200 OK  │ finally (!handedToStream):         │
+│ returns nextRequest -> continue    │          |         │ onRequestFailed -> markDeltaDirty  │
+└────────────────────────────────────┘          |         └────────────────────────────────────┘
+                                                |
+                                                v
+  ┌──────────────────────────────────────────────────────────────────────────────────────────┐
+  │ handedToStream = true -> openAIChatDeltaCodec.translateStream  [delta-codec.ts]          │
+  │   parseDeltaSse(body, contentEncoding, onDeltaDone)  [delta-sse.ts]                      │
+  │   2-byte gzip magic sniff (0x1f 0x8b), CRLF/LF framing, reads past [DONE] to EOF         │
+  └──────────────────────────────────────────────────────────────────────────────────────────┘
+                                                │
+                       ┌────────────────────────┴────────────────────────┐
+                       v                                                 v
+┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
+│ translateOpenAIChatStream(observedChunks)  │    │ delta.done Captured After [DONE]           │
+│   tracks streamedText + streamedToolIds    │    │   commitDeltaTurn -> update session state  │
+│   yields CanonicalEvent stream to host     │    │   missing / abort -> markDeltaDirty        │
+└────────────────────────────────────────────┘    └────────────────────────────────────────────┘
+```
+
+### Bootstrap, Endpoint Normalization, and Ad-Hoc Models
+
+1. `bootstrapGenericEndpoint(ctx)` returns early when `ctx.models` or `ctx.providers` is absent. Otherwise it captures `ctx.models` and `ctx.surfaceCodecs`, registers `openAIChatDeltaCodec` in `ctx.surfaceCodecs`, and registers `genericEndpointAdapter` in `ctx.providers`.
+2. `selectedCodec()` reads `MINIMAL_AGENT_FORMAT` (falling back to `MINIMAL_AGENT_SURFACE`) through `readGenericEndpointConfig()` and looks up that id in `SurfaceCodecRegistry`. An unknown format throws with the sorted list of registered surface ids.
+3. `selectedEndpoint(codec)` reads `MINIMAL_AGENT_ENDPOINT` and delegates to `codec.normalizeEndpoint` when defined, else `normalizeEndpoint(endpoint, codec.defaultPath)`. `normalizeEndpoint` strips trailing slashes and appends `defaultPath` unless the URL already ends with it.
+4. `registerGenericEndpointAdHocModel(modelId)` creates an ad-hoc model entry using `codec.defaultCapabilities ?? defaultCapabilities()` narrowed by `genericImageOnlyCaps` (`input-formats.ts`). Only image modalities (`image/jpeg`, `image/png`, `image/gif`, `image/webp`) are allowed. PDF, audio, and video stay disabled. `genericMediaLimits` applies core default sizes (5 MB per item, 32 MB per request, 100 items, 8000 px).
+5. When `MINIMAL_AGENT_EFFORT_LEVELS` is set, ad-hoc registration advertises that ladder with the last entry as `default` so startup validation accepts `--effort <level>`. Token estimation uses `genericEndpointEstimator` in strict precedence order: `MINIMAL_AGENT_TOKENIZER`, model id family, provider model id family, `codec.estimateTokens`, then `generic`. Pricing defaults to `codec.defaultPricing ?? PRICING_GENERIC_ENDPOINT` (zero rates).
+
+### `genericEndpointAdapter` and `RetryableSurfaceCodec`
+
+`RetryableSurfaceCodec` is a plugin-local interface in `delta-codec.ts` that extends core's `SurfaceCodec` with two optional lifecycle hooks:
+
+1. `onRetryableError(ctx: SurfaceRetryContext)`: inspects a non-2xx `{ status, body, response, input, attempt }` and returns a replacement `SurfaceRequest` (or a promise of one) to retry inline, or `undefined` to stop retrying.
+2. `onRequestFailed({ input })`: releases per-turn state when a request throws or terminates with a non-retryable error before stream handoff.
+
+`genericEndpointAdapter.run(req, model, ctx)` executes the request with a bounded inline retry loop (`MAX_INLINE_RETRIES = 2`, allowing up to 3 total wire attempts: `attempt` 0, 1, and 2):
+
+1. Calls `codec.buildRequest(buildInput)` once before the loop.
+2. Tracks `let handedToStream = false` across a `try / finally` block. If execution leaves `try` before stream handoff for any reason (network error, body read failure, abort, non-retryable HTTP error, missing response body, or early generator return), `finally` invokes `codec.onRequestFailed?.({ input: buildInput })`.
+3. On a non-2xx response, reads `response.text()`. When `attempt < MAX_INLINE_RETRIES` and `codec.onRetryableError` returns a new `SurfaceRequest`, replaces `request` and continues the loop.
+4. When retries stop, classifies the error through `codec.classifyError?.(status, text)` (falling back to `tagUpstreamError` with `classifyUpstreamError({ httpStatus })`), attaches `retryAfterMs` parsed from the `retry-after` header when absent, and throws, which triggers `codec.onRequestFailed` in `finally`.
+5. On a `200 OK` response with a non-null `response.body`, invokes `codec.onResponseHeaders?.(response.headers)`, sets `handedToStream = true`, and delegates to `yield* codec.translateStream(...)`. After handoff, `translateStream`'s own `finally` owns session cleanup.
+
+### Omitting `"llm-stream"` from `policyTags`
+
+`openAIChatDeltaCodec` builds each `SurfaceRequest` with `label: "generic.openai.chat.delta"`, `method: "POST"`, and no `policyTags`. Omitting `"llm-stream"` is required for core's `bindPrimaryStreamRequest` lifecycle wrapper:
+
+1. `bindPrimaryStreamRequest` reserves the first non-side-probe `POST` before headers arrive so upload activity displays immediately.
+2. When headers arrive, core calls `isStreamingResponse(input, contentType)`. If `policyTags` contains `"llm-stream"`, `isStreamingResponse` returns `true` unconditionally, locking `primaryId` onto a JSON `409` or `422` error response and preventing inline retries from claiming the stream watchdog and activity handle.
+3. Without `"llm-stream"`, `isStreamingResponse` inspects the response `content-type` (`text/event-stream`, NDJSON, or `application/connect+`). A JSON `409` or `422` response returns `false`, freeing `reservedId` and detaching activity so the inline retry's `200 OK` SSE stream claims `primaryId` and drives `onHeaders` and `onBodyChunk`.
+
+## `openAIChatDeltaCodec` Wire Surface
+
+| Property                             | Value                                                            |
+| ------------------------------------ | ---------------------------------------------------------------- |
+| `surfaceId` (`DELTA_SURFACE_ID`)     | `"openai-chat-delta"`                                            |
+| `displayName`                        | `"OpenAI Chat Completions (Delta Proxy)"`                        |
+| `defaultPath` (`DELTA_DEFAULT_PATH`) | `"/v1/delta/chat/completions"`                                   |
+| `defaultTags`                        | `["generic-endpoint", "openai-chat-delta", "openai-compatible"]` |
+| `defaultPricing`                     | `PRICING_GENERIC_ENDPOINT` (all rates `0`)                       |
+| Request `label`                      | `"generic.openai.chat.delta"`                                    |
+| Wire `canon` version                 | `1`                                                              |
+| Wire `replace_from`                  | `null`                                                           |
+
+### `DELTA_DEFAULT_CAPABILITIES` and `validateDeltaRequest`
+
+Because the delta proxy forwards to arbitrary upstream models whose exact parameter support varies, `DELTA_DEFAULT_CAPABILITIES` enables broad defaults so standard user config never fails startup checks:
+
+| Capability Field                    | Default Value                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `contextWindow` / `maxOutputTokens` | `1_000_000` / `64_000` (`outputTokensShareContextWindow: true`)                                  |
+| `thinking`                          | `adaptive: true`, `extended: false`, `visible: true`, `interleaved: false`                       |
+| `effort`                            | `levels: ["low", "medium", "high"]`, `default: "medium"`                                         |
+| Sampling flags                      | `acceptsTemperature`, `acceptsTopP`, `acceptsSeed`, `acceptsStopSequences`: all `true`           |
+| `caching`                           | `explicit: false`, `automatic: true`, `ttls: []`, `minPrefixTokens: 0`, `reportsCacheHits: true` |
+| `tools`                             | `userDefined`, `parallel`, `fineGrainedStreaming`, `toolChoice`: all `true`                      |
+| Conversation / output               | `midConversationSystem: true`, `structuredOutputs: true`                                         |
+| `modalities`                        | `image: true`, `audio: false`, `pdf: false`, `video: false`                                      |
+
+`validateDeltaRequest(req, model)` performs structural validation only:
+
+1. Passes thinking, effort, and sampling knobs through without rejecting upstream-specific combinations.
+2. Rejects `req.previousResponseId` with a `CapabilityViolation("serverSideHistory", ...)` when `model.capabilities.serverSideHistory` is false.
+3. Checks messages with `modalityViolations(req.messages, caps, model.id)`. If every error has `capability === "modalities"`, returns `{ ok: false, errors, degrade: { ...req, messages: stripUnsupportedModalities(...) } }` so the host can strip unsupported parts automatically.
+
+### Canonical Hashing, Base64 Normalization, and Media References
+
+The client mirrors the proxy's canonicalization rules byte for byte so local prefix checks stay aligned with the server:
+
+1. `canonicalJson(v)`: serializes arrays in order and objects with sorted keys, omits keys whose value is `undefined`, emits `null` for non-property `undefined`, and adds no whitespace.
+2. `parseDataImageUrl(url)`: requires a `data:` prefix and a `;base64,` separator. Extracts `mediaType` and normalizes the payload via `normalizeBase64`, which removes all whitespace (`/\s+/g`) and pads with `=` to a multiple of 4 to match Rust `STANDARD.decode`. Computes `sha256` as bare 64-character lowercase hex over the decoded image bytes (`sha256Base64`).
+3. `hashableMessage(msg)`: deep-clones the message and replaces each `image_url` content part that holds a `data:` URL with `{ type: "image", sha256 }`.
+4. `prefixHash(messages)` and `messageFingerprint(msg)`: compute `sha256Hex(canonicalJson(...))` over `messages.map(hashableMessage)` or one `hashableMessage(msg)` respectively.
+5. `collectMedia(messages, alreadySent?)`: scans only the outgoing tail slice (`messages.slice(matched.prefixLen)`), extracts `{ sha256, media_type, data_b64 }` entries for `data:` `image_url` parts, and skips any hash already in `alreadySent` (`state.sentMedia`) or already collected in the same turn.
+6. `toRefMessages(messages)`: deep-clones the outgoing tail slice and rewrites each `data:` `image_url` part to `{ type: "image_ref", sha256 }` or `{ type: "image_ref", sha256, detail }` when `image_url.detail` is defined. Non-`data:` image URLs pass through unchanged.
+
+`buildDeltaEnvelope` calls `buildOpenAIChatBody(req, model)` first, matches the prefix, extracts tail media and ref messages, and returns the `DeltaEnvelope` with `canon: 1`, `session_id`, `turn_id`, `prefix_hash`, `prefix_len`, `replace_from: null`, `messages` (tail), `media`, remaining chat body fields, `model`, and `stream: true`.
+
+## Delta Session State and Multi-Turn Flow
+
+```text
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ TURN 1 (Cold Session: no committed prefix)                                                   │
+  │   Client messages : [sys, u1(imgA)]     -> matchPrefix => prefix_len=0, prefix_hash=''       │
+  │   Wire envelope   : prefix_len=0, messages=[sys, u1(image_ref:imgA)], media=[imgA]           │
+  │   Proxy response  : streams a1 chunks -> [DONE] -> delta.done(prefix_len=3, hash=H3)         │
+  │   commitDeltaTurn : serverPrefixLen=3, hash=H3, sentFingerprints=[fp(sys), fp(u1)],          │
+  │                     expectedAssistantText/ToolCallIds, sentMedia={imgA}, checkpoints={3:H3}  │
+  └──────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                  |
+                                                  v
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ TURN 2 (Prefix Hit + Media Deduplication)                                                    │
+  │   Client messages : [sys, u1(imgA), a1, u2(imgA)]                                            │
+  │   matchPrefix     : [0..2) == sentFingerprints AND a1 passes matchesAppendedAssistant        │
+  │                     => matched prefix_len=3, prefix_hash=H3                                  │
+  │   Wire envelope   : prefix_len=3, messages=[u2(image_ref:imgA)], media=[] (imgA deduped)     │
+  │   Proxy response  : appends u2, a2 -> [DONE] -> delta.done(prefix_len=5, hash=H5)            │
+  │   commitDeltaTurn : serverPrefixLen=5, hash=H5, checkpoints={3:H3, 5:H5} (max 32)            │
+  └──────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                  │
+               ┌──────────────────────────────────┼──────────────────────────────────┐
+               v                                  v                                  v
+┌────────────────────────────┐  ┌──────────────────────────────────┐  ┌────────────────────────────┐
+│ TURN 3A: Normal / Rewind   │  │ TURN 3B: 409 / 422 Recovery      │  │ TURN 3C: Concurrent :fork: │
+│ ------------------------   │  │ ---------------------------      │  │ -------------------------- │
+│ Append [u3]:               │  │ 422 media_missing:               │  │ Trigger:                   │
+│   prefix_len=5, send [u3]  │  │   attempt 0: clear sentMedia,    │  │   existing.inFlight = true │
+│                            │  │     keep prefix, resend tail     │  │                            │
+│ Rewind to len 3:           │  │   attempt 1: reset, full resend  │  │ Wire session id:           │
+│   scan checkpoints desc    │  │                                  │  │   <sid>:fork:<turnId>      │
+│   reuse 3->H3 if [0..3)    │  │ 409 session_unknown /            │  │                            │
+│   matches sentFingerprints │  │     prefix_mismatch:             │  │ Isolation guarantees:      │
+│                            │  │   reset state -> prefix_len=0    │  │   forceFull: true          │
+│ History edited earlier:    │  │                                  │  │   holdsInFlightLock: false │
+│   fallback prefix_len=0    │  │ 409 turn_in_flight:              │  │   skips commitDeltaTurn &  │
+│   clear stale checkpoints  │  │   sleep 150ms, retry once (<1)   │  │   dirty-mark on primary    │
+└────────────────────────────┘  └──────────────────────────────────┘  └────────────────────────────┘
+```
+
+### `DeltaSessionState` Fields and Invariants
+
+Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `resolveSessionId(req, ctx.sessionId)` (`ctx.sessionId.trim()` > `req.metadata?.sessionId?.trim()` > `"default"`). Per-request in-flight metadata lives in a `WeakMap<CanonicalRequest, PendingDeltaTurn>`.
+
+| Field                   | Type                    | Role                                                                                                                  |
+| ----------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `serverPrefixHash`      | `string`                | Server `prefix_hash` returned in the last `delta.done`.                                                               |
+| `serverPrefixLen`       | `number`                | Server `prefix_len` returned in the last `delta.done`.                                                                |
+| `sentFingerprints`      | `string[]`              | Local `messageFingerprint` values of `reqMessages[0..L)` sent on the last committed turn.                             |
+| `expectedAssistantText` | `string \| undefined`   | Concatenated `delta.content` observed during the last turn, checked on the appended assistant turn.                   |
+| `expectedToolCallIds`   | `string[] \| undefined` | Observed `delta.tool_calls` ids sorted by `index` (fallback `call_${index}`), checked on the appended assistant turn. |
+| `sentMedia`             | `Set<string>`           | Decoded-byte sha256 hashes confirmed uploaded to this session.                                                        |
+| `inFlight`              | `boolean`               | `true` while a primary turn holds the session lock.                                                                   |
+| `dirty`                 | `boolean`               | `true` after stream error, abort, missing `delta.done`, or request failure. Forces `prefix_len: 0` on the next turn.  |
+| `checkpoints`           | `Map<number, string>`   | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                     |
+
+### Prefix Matching, Assistant Verification, and Rewind Checkpoints
+
+`matchPrefix(messages, state)` resolves `{ prefixLen, prefixHash }` in four steps:
+
+1. If `state` is absent, `state.dirty` is `true`, or `state.serverPrefixLen <= 0`, returns `{ prefixLen: 0, prefixHash: "" }`.
+2. Checks the current head: if `messages.length >= state.serverPrefixLen`, `sentLen <= messages.length`, and every message in `messages[0..sentLen)` matches `state.sentFingerprints`, accepts either:
+   a. Exact length match (`serverPrefixLen === sentLen`), or
+   b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact `tool_calls[].id` list equality against `expectedToolCallIds`, and exact text equality against `expectedAssistantText`.
+3. If head matching fails (for example after a conversation rewind), sorts `state.checkpoints` by `cpLen` descending and picks the longest `cpLen` where `0 < cpLen <= messages.length`, `cpLen <= sentLen`, and `messages[0..cpLen)` matches `state.sentFingerprints`.
+4. Otherwise falls back to `{ prefixLen: 0, prefixHash: "" }` (full resend).
+
+On `commitDeltaTurn`, when `matchedPrefixLen === 0`, all stale checkpoints are cleared before inserting `done.prefix_len -> done.prefix_hash`. When `matchedPrefixLen > 0`, checkpoints with `key > matchedPrefixLen` (abandoned future branches) are pruned. `checkpoints` evicts oldest entries when size exceeds `MAX_CHECKPOINTS_PER_SESSION` (`32`).
+
+### Session LRU Eviction and Concurrent `:fork:` Isolation
+
+1. **Session LRU cap (`MAX_DELTA_SESSIONS = 256`):** `setSessionState` deletes and re-inserts `sessionId` to refresh recency. When `sessions.size > 256`, it first evicts the oldest non-`inFlight` sessions (never the current `sessionId`). If all remaining sessions are `inFlight`, it falls back to evicting the oldest non-current session.
+2. **Concurrent live fork isolation:** When `buildRequest` finds `existing?.inFlight === true` (for example a background side request sharing the same session id while a primary turn streams), it builds an isolated request with `wireSessionId = "${sessionId}:fork:${turnId}"`, `isFork: true`, `state: undefined`, `holdsInFlightLock: false`, and `envelopeOpts: { forceFull: true }`. Fork requests never lock, commit, reset, or mark dirty the primary session's `DeltaSessionState`.
+
+## Retry Allowlist (`onRetryableError`)
+
+`conflictCode(status, body)` extracts `parsed?.error?.code ?? parsed?.error?.type ?? "http_${status}"` from the JSON response body. `openAIChatDeltaCodec.onRetryableError` allows inline retries strictly for the four delta-proxy conflicts below (bounded by `MAX_INLINE_RETRIES = 2` in `adapter.ts`):
+
+|                HTTP Status | Error Code        | Condition       | Action Taken                                                                                                                                          |
+| -------------------------: | ----------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+|                      `409` | `turn_in_flight`  | `attempt < 1`   | Waits `TURN_IN_FLIGHT_RETRY_MS` (`150` ms) via abort-aware `sleepWithSignal`, then rebuilds with current prefix state. Gives up on `attempt >= 1`.    |
+|                      `422` | `media_missing`   | `attempt === 0` | Tail-first recovery: clears `state.sentMedia` while preserving the matched prefix, then rebuilds with `{ forceFull: false, forceResendMedia: true }`. |
+|                      `422` | `media_missing`   | `attempt === 1` | Full recovery: calls `resetSessionPrefixAndMedia(state)` on non-fork sessions, then rebuilds with `{ forceFull: true, forceResendMedia: true }`.      |
+|                      `409` | `session_unknown` | `attempt < 2`   | Calls `resetSessionPrefixAndMedia(state)` on non-fork sessions, then rebuilds with `{ forceFull: true, forceResendMedia: true }`.                     |
+|                      `409` | `prefix_mismatch` | `attempt < 2`   | Calls `resetSessionPrefixAndMedia(state)` on non-fork sessions, then rebuilds with `{ forceFull: true, forceResendMedia: true }`.                     |
+| Any other `422` or non-2xx | Any other code    | Always          | Returns `undefined` immediately (no inline retry). Passes through to `onRequestFailed` and `classifyError`.                                           |
+
+Because non-delta `422` responses (such as upstream schema or parameter validation errors without `code: "media_missing"`) are not in the allowlist, they never trigger redundant retries or wipe session prefix state.
+
+## Streaming SSE Reader (`parseDeltaSse` in `delta-sse.ts`)
+
+Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta proxy appends its `delta.done` frame after `data: [DONE]`, so `delta-sse.ts` implements a dedicated EOF reader:
+
+1. **Encoding enforcement and 2-byte gzip magic sniff:** Calls core's `assertDecodableEncoding(contentEncoding)` first. For empty or `identity` encoding, reads `body.getReader()` directly. For `gzip`, `openPlaintextReader` buffers initial chunks until at least 2 bytes arrive (handling a 1-byte first chunk), then checks for the gzip magic header `0x1f 0x8b` (`looksGzipped`):
+   a. If magic matches, wraps buffered bytes and the remaining reader in `replayStream(head, source)` and pipes through `DecompressionStream("gzip")`.
+   b. If magic does not match (for example when the HTTP transport already decoded gzip), replays the raw plaintext bytes without double-inflating.
+   c. If reading fails during sniffing, cancels `source` and releases its lock before rethrowing.
+2. **CRLF/LF line framing and buffer cap:** Decodes chunks with `TextDecoder({ stream: true })`, enforces `MAX_SSE_BUFFER_LENGTH` (5 MiB, throwing `stream_error` on overflow), splits on `\n`, strips optional trailing `\r`, and processes lines starting with `data:`. Flushes any remaining decoder bytes and parses a final unterminated line at EOF.
+3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. All other parsed JSON objects yield as `OpenAIChatChunk` into `observedChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
+4. **Early-exit cancellation:** Tracks `let eof = false`, set only when `reader.read()` returns `{ done: true }`. In `finally`, if `!eof` (consumer break, abort, or error), calls `await reader.cancel()` (which propagates to the underlying stream through `replayStream.cancel`) and always calls `reader.releaseLock()`.
+5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `observedChunks()` accumulates `streamedText` and `streamedToolIds` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.

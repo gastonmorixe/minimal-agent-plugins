@@ -28,11 +28,12 @@ import type {
   ProviderSetupContext,
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type {
+  SurfaceBuildRequestInput,
   SurfaceCodec,
   SurfaceCodecRegistry,
 } from "@minimal-agent/core/plugin-api/llm/surface-codec"
 import type { TokenEstimator } from "@minimal-agent/core/plugin-api/llm/token-estimate"
-import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
+import type { NetworkClient, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 
 import {
   estimatorForFamily,
@@ -41,11 +42,17 @@ import {
 } from "../ma-token-estimate-kit/src/index.ts"
 
 import { normalizeEndpoint, readGenericEndpointConfig } from "./config.ts"
+import {
+  openAIChatDeltaCodec,
+  type RetryableSurfaceCodec,
+  type SurfaceRequest,
+} from "./delta-codec.ts"
 import { genericImageOnlyCaps, genericMediaLimits } from "./input-formats.ts"
 import type { ModelEntry, ProviderAdapter, ValidationResult } from "./lib/host-types.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
 const PROVIDER_ID = "generic-endpoint"
+const MAX_INLINE_RETRIES = 2
 
 let capturedModels: ModelRegistrar | undefined
 let capturedCodecs: SurfaceCodecRegistry | undefined
@@ -92,40 +99,72 @@ export const genericEndpointAdapter: ProviderAdapter = {
     model: ModelEntry,
     ctx: RunContext,
   ): AsyncIterable<CanonicalEvent> {
-    const codec = selectedCodec()
+    const codec = selectedCodec() as RetryableSurfaceCodec
     const endpoint = selectedEndpoint(codec)
     const networkClient = ctx.networkClient as NetworkClient | undefined
     if (!networkClient) throw new Error("generic-endpoint: missing ctx.networkClient")
 
-    const request = codec.buildRequest({ req, model, auth: ctx.auth, endpoint, ctx })
-    ctx.debug?.header(`${request.method} ${request.url}`)
-    ctx.debug?.kv("provider", PROVIDER_ID)
-    ctx.debug?.kv("surface", codec.surfaceId)
-    ctx.debug?.kv("model", model.vendorIds?.firstParty ?? req.modelId)
-    ctx.debug?.headers(request.headers ?? {})
-    if (request.body) ctx.debug?.body(request.body)
+    const buildInput: SurfaceBuildRequestInput = { req, model, auth: ctx.auth, endpoint, ctx }
+    let request: SurfaceRequest = codec.buildRequest(buildInput)
+    let response: NetworkResponse | undefined
+    let handedToStream = false
 
-    const response = await networkClient.request(request)
-    if (!response.ok) {
-      const text = await response.text()
-      // The codec maps its wire errors to a class; without a codec mapping
-      // the status alone classifies. Retry-After is read here because the
-      // codec only sees the status and the body.
-      const err: Error & ErrorClassFields =
-        codec.classifyError?.(response.status, text) ??
-        tagUpstreamError(
-          new Error(`Generic endpoint ${response.status}: ${text}`),
-          classifyUpstreamError({ httpStatus: response.status }),
-        )
-      const retryAfterMs = parseRetryAfterMs(response.headers?.get("retry-after"))
-      if (retryAfterMs !== undefined && err.retryAfterMs === undefined) {
-        err.retryAfterMs = retryAfterMs
+    try {
+      for (let attempt = 0; attempt <= MAX_INLINE_RETRIES; attempt++) {
+        ctx.debug?.header(`${request.method} ${request.url}`)
+        ctx.debug?.kv("provider", PROVIDER_ID)
+        ctx.debug?.kv("surface", codec.surfaceId)
+        ctx.debug?.kv("model", model.vendorIds?.firstParty ?? req.modelId)
+        ctx.debug?.headers(request.headers ?? {})
+        if (request.body) ctx.debug?.body(request.body)
+
+        response = await networkClient.request(request)
+
+        if (response.ok) break
+
+        const text = await response.text()
+        if (attempt < MAX_INLINE_RETRIES && codec.onRetryableError) {
+          const nextRequest = await codec.onRetryableError({
+            status: response.status,
+            body: text,
+            response,
+            input: buildInput,
+            attempt,
+          })
+          if (nextRequest) {
+            request = nextRequest
+            continue
+          }
+        }
+
+        // The codec maps its wire errors to a class; without a codec mapping
+        // the status alone classifies. Retry-After is read here because the
+        // codec only sees the status and the body.
+        const err: Error & ErrorClassFields =
+          codec.classifyError?.(response.status, text) ??
+          tagUpstreamError(
+            new Error(`Generic endpoint ${response.status}: ${text}`),
+            classifyUpstreamError({ httpStatus: response.status }),
+          )
+        const retryAfterMs = parseRetryAfterMs(response.headers?.get("retry-after"))
+        if (retryAfterMs !== undefined && err.retryAfterMs === undefined) {
+          err.retryAfterMs = retryAfterMs
+        }
+        throw err
       }
-      throw err
+
+      if (!response || !response.ok) {
+        throw new Error("generic-endpoint: request failed without a response")
+      }
+      codec.onResponseHeaders?.(response.headers)
+      if (!response.body) {
+        throw new Error("generic-endpoint: empty response body")
+      }
+      handedToStream = true
+      yield* codec.translateStream({ body: response.body, response, req, model, ctx })
+    } finally {
+      if (!handedToStream) codec.onRequestFailed?.({ input: buildInput })
     }
-    codec.onResponseHeaders?.(response.headers)
-    if (!response.body) throw new Error("generic-endpoint: empty response body")
-    yield* codec.translateStream({ body: response.body, response, req, model, ctx })
   },
 }
 
@@ -215,6 +254,7 @@ export function bootstrapGenericEndpoint(ctx?: ProviderSetupContext): void {
   if (!ctx?.models || !ctx.providers) return
   capturedModels = ctx.models
   capturedCodecs = ctx.surfaceCodecs
+  ctx.surfaceCodecs?.register(openAIChatDeltaCodec)
   ctx.providers.register(genericEndpointAdapter)
 }
 

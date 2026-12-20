@@ -62,6 +62,24 @@ export const STARTUP_PROFILE_FLAG = "--startup-profile"
  */
 export const SUBAGENT_DISABLED_PLUGINS: readonly string[] = ["intercom"]
 
+/**
+ * Generic-endpoint and proxy-speedup env keys scrubbed when a worker runs on a
+ * provider other than `generic-endpoint`, so a lead configured for a local
+ * proxy cannot leak endpoint/proxy overrides into a non-generic worker.
+ */
+export const GENERIC_ENDPOINT_SCRUB_ENV_KEYS: readonly string[] = [
+  "MINIMAL_AGENT_ENDPOINT",
+  "MINIMAL_AGENT_FORMAT",
+  "MINIMAL_AGENT_API_KEY",
+  "MINIMAL_AGENT_AUTH_TYPE",
+  "MINIMAL_AGENT_AUTH_HEADER",
+  "MINIMAL_AGENT_PROVIDER_MODEL",
+  "MINIMAL_AGENT_EFFORT_LEVELS",
+  "MINIMAL_AGENT_PROXY_SPEEDUP_ENDPOINT",
+  "MINIMAL_AGENT_PROXY_SPEEDUP_KEY",
+  "MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE",
+]
+
 /** A validated request to launch one worker. */
 export interface SpawnInput {
   /** How to invoke the agent, e.g. `["minimal-agent"]` or `["bun","run","…/src/index.ts"]`. Injected, never hardcoded. */
@@ -297,6 +315,11 @@ export function buildSpawnPlan(input: SpawnInput): Result<SpawnPlan> {
   const scrubEffort =
     input.scrubInheritedEffort === true ||
     (input.scrubInheritedEffort !== false && effort.length === 0)
+  const provider = input.provider?.trim() ?? ""
+  const scrubGenericEndpointEnv = provider.length > 0 && provider !== "generic-endpoint"
+  const scrubbedGenericEnv: Record<string, string> = scrubGenericEndpointEnv
+    ? Object.fromEntries(GENERIC_ENDPOINT_SCRUB_ENV_KEYS.map((key) => [key, ""]))
+    : {}
   const env: Record<string, string> = {
     [ENV_DEPTH]: String(input.depth),
     [ENV_LEAD]: input.leadSid,
@@ -329,9 +352,10 @@ export function buildSpawnPlan(input: SpawnInput): Result<SpawnPlan> {
     ...(input.model.trim().length > 0
       ? { MINIMAL_AGENT_MODEL: input.model.trim() }
       : { MINIMAL_AGENT_MODEL: "" }),
-    ...(input.provider && input.provider.trim().length > 0
-      ? { MINIMAL_AGENT_PROVIDER: input.provider.trim() }
+    ...(provider.length > 0
+      ? { MINIMAL_AGENT_PROVIDER: provider }
       : { MINIMAL_AGENT_PROVIDER: "" }),
+    ...scrubbedGenericEnv,
     ...(effort.length > 0
       ? { MINIMAL_AGENT_EFFORT: effort }
       : scrubEffort

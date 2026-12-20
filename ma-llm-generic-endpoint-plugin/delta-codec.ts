@@ -1,0 +1,859 @@
+/**
+ * Delta-proxy surface codec (`openai-chat-delta`).
+ *
+ * Speaks the delta envelope of `minimal-agent-delta-proxy`:
+ * `POST /v1/delta/chat/completions`. The client keeps the conversation and
+ * sends only the tail after the server's committed prefix. The proxy rebuilds
+ * the full OpenAI Chat body and forwards it upstream.
+ *
+ * Contract (verified against `minimal-agent-delta-proxy/src/main.rs`):
+ * - `prefix_hash` is bare 64-char lowercase hex of the canonical JSON of the
+ *   stored messages `[0..prefix_len)`. An image part hashes by its sha256.
+ * - `media[].sha256` is bare hex of the decoded image bytes.
+ * - `delta.done` arrives AFTER `data: [DONE]`, so the SSE reader reads to EOF
+ *   to capture it.
+ * - 409 `session_unknown` / `prefix_mismatch` / `turn_in_flight`, 422
+ *   `media_missing`.
+ *
+ * @module llm/providers/generic-endpoint/delta-codec
+ */
+
+import { createHash, randomUUID } from "node:crypto"
+
+import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
+import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
+import {
+  type Capabilities,
+  defaultCapabilities,
+} from "@minimal-agent/core/plugin-api/llm/capabilities"
+import {
+  CapabilityViolation,
+  classifyUpstreamError,
+  tagUpstreamError,
+} from "@minimal-agent/core/plugin-api/llm/errors"
+import {
+  modalityViolations,
+  stripUnsupportedModalities,
+} from "@minimal-agent/core/plugin-api/llm/modality-check"
+import {
+  buildOpenAIChatBody,
+  buildOpenAIHeaders,
+  type OpenAIChatChunk,
+  type OpenAIChatRequestBody,
+  translateOpenAIChatStream,
+} from "@minimal-agent/core/plugin-api/llm/openai-chat"
+import type { ProviderValidationResult } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
+import type {
+  SurfaceBuildRequestInput,
+  SurfaceCodec,
+  SurfaceTranslateInput,
+} from "@minimal-agent/core/plugin-api/llm/surface-codec"
+import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
+import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
+
+import { parseDeltaSse } from "./delta-sse.ts"
+import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
+
+/** Surface id of the delta envelope. */
+export const DELTA_SURFACE_ID = "openai-chat-delta"
+
+/** Default path of the delta envelope. */
+export const DELTA_DEFAULT_PATH = "/v1/delta/chat/completions"
+
+/** Maximum number of per-session states kept in memory (LRU eviction). */
+export const MAX_DELTA_SESSIONS = 256
+
+const MAX_CHECKPOINTS_PER_SESSION = 32
+const TURN_IN_FLIGHT_RETRY_MS = 150
+const BASE_CAPABILITIES = defaultCapabilities()
+
+/**
+ * Default capabilities advertised for ad-hoc `openai-chat-delta` models.
+ *
+ * The proxy forwards to an upstream model whose exact knobs vary, so the
+ * defaults enable image input, parallel tools, adaptive/visible thinking, and
+ * standard effort levels so user config defaults never fail validation.
+ */
+export const DELTA_DEFAULT_CAPABILITIES: Capabilities = {
+  ...BASE_CAPABILITIES,
+  contextWindow: 1_000_000,
+  maxOutputTokens: 64_000,
+  outputTokensShareContextWindow: true,
+  thinking: {
+    adaptive: true,
+    extended: false,
+    visible: true,
+    interleaved: false,
+  },
+  effort: {
+    levels: ["low", "medium", "high"],
+    default: "medium",
+  },
+  acceptsTemperature: true,
+  acceptsTopP: true,
+  acceptsSeed: true,
+  acceptsStopSequences: true,
+  caching: {
+    explicit: false,
+    automatic: true,
+    ttls: [],
+    minPrefixTokens: 0,
+    reportsCacheHits: true,
+  },
+  tools: {
+    ...BASE_CAPABILITIES.tools,
+    userDefined: true,
+    parallel: true,
+    fineGrainedStreaming: true,
+    toolChoice: true,
+  },
+  midConversationSystem: true,
+  structuredOutputs: true,
+  modalities: {
+    image: true,
+    audio: false,
+    pdf: false,
+    video: false,
+  },
+}
+
+/** Outbound request built by a surface codec. */
+export type SurfaceRequest = NetworkRequestInput
+
+/** Context handed to {@link RetryableSurfaceCodec.onRetryableError}. */
+export interface SurfaceRetryContext {
+  status: number
+  body: string
+  response: NetworkResponse
+  input: SurfaceBuildRequestInput
+  attempt: number
+}
+
+/** Plugin-local extension of {@link SurfaceCodec} supporting inline retries and failure cleanup. */
+export interface RetryableSurfaceCodec extends SurfaceCodec {
+  /** Optionally rebuild a request after a retryable non-2xx response (for example 409 / 422). */
+  onRetryableError?(
+    ctx: SurfaceRetryContext,
+  ): SurfaceRequest | Promise<SurfaceRequest | undefined> | undefined
+  /** Release per-turn state when a request throws or terminates with a non-retryable error. */
+  onRequestFailed?(ctx: { input: SurfaceBuildRequestInput }): void
+}
+
+/** One media entry of the envelope. */
+export interface DeltaMedia {
+  sha256: string
+  media_type: string
+  data_b64: string
+}
+
+/** The delta envelope body. */
+export interface DeltaEnvelope {
+  canon: 1
+  session_id: string
+  turn_id: string
+  prefix_hash: string
+  prefix_len: number
+  replace_from: null
+  messages: unknown[]
+  media: DeltaMedia[]
+  model: string
+  stream: true
+  [key: string]: unknown
+}
+
+/** The `delta.done` event the proxy appends after the upstream stream. */
+export interface DeltaDone {
+  type: "delta.done"
+  turn_id: string
+  prefix_hash: string
+  prefix_len: number
+  usage?: unknown
+}
+
+/** Per-session state of the client: the server's committed prefix and uploaded media. */
+export interface DeltaSessionState {
+  /** Server `prefix_hash` from the last `delta.done`. */
+  serverPrefixHash: string
+  /** Server `prefix_len` from the last `delta.done`. */
+  serverPrefixLen: number
+  /** Fingerprints of client `reqMessages[0..L)` sent on the last committed turn. */
+  sentFingerprints: string[]
+  /** Streamed assistant text observed during the last turn, for mismatch detection. */
+  expectedAssistantText?: string
+  /** Streamed assistant tool call ids observed during the last turn, for mismatch detection. */
+  expectedToolCallIds?: string[]
+  /** Media sha256 hashes confirmed uploaded to this session. */
+  sentMedia: Set<string>
+  /** True while a turn is currently in flight for this session. */
+  inFlight: boolean
+  /** True after a stream error, abort, or missing `delta.done`: force a full resend next turn. */
+  dirty: boolean
+  /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
+  checkpoints: Map<number, string>
+}
+
+/** Options for {@link buildDeltaEnvelope}. */
+export interface BuildDeltaEnvelopeOptions {
+  /** Force a full resend (`prefix_len = 0`) and upload all media. */
+  forceFull?: boolean
+  /** Force re-uploading all media in the outgoing tail even if present in `sentMedia`. */
+  forceResendMedia?: boolean
+}
+
+/** Options for {@link commitDeltaTurn}. */
+export interface CommitDeltaTurnOptions {
+  /** Media hashes uploaded on this turn, added to `sentMedia` on commit. */
+  uploadedMediaHashes?: readonly string[]
+  /** Prefix length sent on this turn (`0` clears stale checkpoints). */
+  matchedPrefixLen?: number
+  /** Streamed assistant text observed during `translateStream`. */
+  expectedAssistantText?: string
+  /** Streamed assistant tool call ids observed during `translateStream`. */
+  expectedToolCallIds?: string[]
+}
+
+interface PendingDeltaTurn {
+  sessionId: string
+  wireSessionId: string
+  isFork: boolean
+  turnId: string
+  fullMessages: unknown[]
+  matchedPrefixLen: number
+  uploadedMediaHashes: string[]
+  holdsInFlightLock: boolean
+}
+
+const sessions = new Map<string, DeltaSessionState>()
+const pendingTurns = new WeakMap<CanonicalRequest, PendingDeltaTurn>()
+
+function createEmptySessionState(): DeltaSessionState {
+  return {
+    serverPrefixHash: "",
+    serverPrefixLen: 0,
+    sentFingerprints: [],
+    sentMedia: new Set<string>(),
+    inFlight: false,
+    dirty: false,
+    checkpoints: new Map<number, string>(),
+  }
+}
+
+function setSessionState(sessionId: string, state: DeltaSessionState): void {
+  sessions.delete(sessionId)
+  sessions.set(sessionId, state)
+  if (sessions.size <= MAX_DELTA_SESSIONS) return
+  for (const [key, entry] of sessions.entries()) {
+    if (sessions.size <= MAX_DELTA_SESSIONS) break
+    if (!entry.inFlight && key !== sessionId) {
+      sessions.delete(key)
+    }
+  }
+  while (sessions.size > MAX_DELTA_SESSIONS) {
+    const oldest = sessions.keys().next().value
+    if (oldest === undefined || oldest === sessionId) break
+    sessions.delete(oldest)
+  }
+}
+
+function resetSessionPrefixAndMedia(state: DeltaSessionState): void {
+  state.serverPrefixHash = ""
+  state.serverPrefixLen = 0
+  state.sentFingerprints = []
+  state.expectedAssistantText = undefined
+  state.expectedToolCallIds = undefined
+  state.sentMedia.clear()
+  state.checkpoints.clear()
+  state.dirty = true
+}
+
+/** Clear all client session state. For tests. */
+export function clearDeltaSessions(): void {
+  sessions.clear()
+}
+
+/** Get the client state of a session, if any. */
+export function getDeltaSession(sessionId: string): DeltaSessionState | undefined {
+  return sessions.get(sessionId)
+}
+
+/** Canonical JSON: sorted object keys, skipping `undefined`, no whitespace. Mirrors the proxy. */
+export function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>
+    const keys = Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`
+  }
+  return JSON.stringify(v ?? null)
+}
+
+/** sha256 hex of a UTF-8 string. */
+export function sha256Hex(input: string): string {
+  return createHash("sha256").update(input, "utf8").digest("hex")
+}
+
+/** sha256 hex of decoded base64 bytes. */
+export function sha256Base64(b64: string): string {
+  return createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex")
+}
+
+interface ParsedDataImage {
+  mediaType: string
+  dataB64: string
+  sha256: string
+}
+
+/** Strip whitespace and pad to a multiple of 4, like Rust `STANDARD.decode`. */
+function normalizeBase64(raw: string): string {
+  const clean = raw.replace(/\s+/g, "")
+  const rem = clean.length % 4
+  return rem === 0 ? clean : clean + "=".repeat(4 - rem)
+}
+
+function parseDataImageUrl(url: string | undefined): ParsedDataImage | undefined {
+  if (!url?.startsWith("data:")) return undefined
+  const comma = url.indexOf(";base64,")
+  if (comma < 0) return undefined
+  const mediaType = url.slice(5, comma)
+  const dataB64 = normalizeBase64(url.slice(comma + 8))
+  if (dataB64.length === 0) return undefined
+  return { mediaType, dataB64, sha256: sha256Base64(dataB64) }
+}
+
+/** A message in the hashable form: `data:` image URLs become `{ type: "image", sha256 }`. */
+function hashableMessage(msg: unknown): unknown {
+  const m = structuredClone(msg) as Record<string, unknown>
+  const content = m.content
+  if (Array.isArray(content)) {
+    for (let i = 0; i < content.length; i++) {
+      const part = content[i] as { type?: string; image_url?: { url?: string } }
+      if (part?.type !== "image_url") continue
+      const parsed = parseDataImageUrl(part.image_url?.url)
+      if (parsed) {
+        content[i] = { type: "image", sha256: parsed.sha256 }
+      }
+    }
+  }
+  return m
+}
+
+/** Prefix hash of messages `[0..len)`: bare 64-char hex, like the proxy. */
+export function prefixHash(messages: readonly unknown[]): string {
+  return sha256Hex(canonicalJson(messages.map(hashableMessage)))
+}
+
+/** Fingerprint of one client message, to check the server prefix locally. */
+export function messageFingerprint(msg: unknown): string {
+  return sha256Hex(canonicalJson(hashableMessage(msg)))
+}
+
+/** Extract data-URL images from a message slice, skipping hashes already sent. */
+function collectMedia(
+  messages: readonly unknown[],
+  alreadySent?: ReadonlySet<string>,
+): DeltaMedia[] {
+  const out: DeltaMedia[] = []
+  const seen = new Set<string>()
+  for (const msg of messages) {
+    const content = (msg as { content?: unknown }).content
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      const p = part as { type?: string; image_url?: { url?: string } }
+      if (p?.type !== "image_url") continue
+      const parsed = parseDataImageUrl(p.image_url?.url)
+      if (!parsed) continue
+      if (alreadySent?.has(parsed.sha256) || seen.has(parsed.sha256)) continue
+      seen.add(parsed.sha256)
+      out.push({
+        sha256: parsed.sha256,
+        media_type: parsed.mediaType,
+        data_b64: parsed.dataB64,
+      })
+    }
+  }
+  return out
+}
+
+/** Replace data-URL image parts with `image_ref` parts, preserving optional `detail`. */
+function toRefMessages(messages: readonly unknown[]): unknown[] {
+  return messages.map((msg) => {
+    const m = structuredClone(msg) as Record<string, unknown>
+    const content = m.content
+    if (Array.isArray(content)) {
+      for (let i = 0; i < content.length; i++) {
+        const part = content[i] as {
+          type?: string
+          image_url?: { url?: string; detail?: string }
+        }
+        if (part?.type !== "image_url") continue
+        const parsed = parseDataImageUrl(part.image_url?.url)
+        if (!parsed) continue
+        const detail = part.image_url?.detail
+        content[i] =
+          detail !== undefined
+            ? { type: "image_ref", sha256: parsed.sha256, detail }
+            : { type: "image_ref", sha256: parsed.sha256 }
+      }
+    }
+    return m
+  })
+}
+
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (Array.isArray(content)) {
+    let out = ""
+    for (const part of content) {
+      const p = part as { type?: string; text?: unknown }
+      if (p?.type === "text" && typeof p.text === "string") out += p.text
+    }
+    return out
+  }
+  return ""
+}
+
+function extractToolCallIds(msg: Record<string, unknown>): string[] {
+  const tcs = msg.tool_calls
+  if (!Array.isArray(tcs)) return []
+  const ids: string[] = []
+  for (const tc of tcs) {
+    const id = (tc as { id?: unknown })?.id
+    if (typeof id === "string") ids.push(id)
+  }
+  return ids
+}
+
+function matchesAppendedAssistant(msg: unknown, state: DeltaSessionState): boolean {
+  if (msg === null || typeof msg !== "object") return false
+  const m = msg as Record<string, unknown>
+  if (m.role !== "assistant") return false
+  if (state.expectedToolCallIds !== undefined) {
+    const actualIds = extractToolCallIds(m)
+    if (actualIds.length !== state.expectedToolCallIds.length) return false
+    for (let i = 0; i < actualIds.length; i++) {
+      if (actualIds[i] !== state.expectedToolCallIds[i]) return false
+    }
+  }
+  if (state.expectedAssistantText !== undefined) {
+    const actualText = extractMessageText(m.content)
+    if (actualText !== state.expectedAssistantText) return false
+  }
+  return true
+}
+
+function matchPrefix(
+  messages: readonly unknown[],
+  state: DeltaSessionState | undefined,
+): { prefixLen: number; prefixHash: string } {
+  if (!state || state.dirty || state.serverPrefixLen <= 0) {
+    return { prefixLen: 0, prefixHash: "" }
+  }
+  const sentLen = state.sentFingerprints.length
+  if (messages.length >= state.serverPrefixLen && sentLen <= messages.length) {
+    const sentMatch = messages
+      .slice(0, sentLen)
+      .every((m, i) => messageFingerprint(m) === state.sentFingerprints[i])
+    if (sentMatch) {
+      if (state.serverPrefixLen === sentLen) {
+        return { prefixLen: state.serverPrefixLen, prefixHash: state.serverPrefixHash }
+      }
+      if (
+        state.serverPrefixLen === sentLen + 1 &&
+        matchesAppendedAssistant(messages[sentLen], state)
+      ) {
+        return { prefixLen: state.serverPrefixLen, prefixHash: state.serverPrefixHash }
+      }
+    }
+  }
+  if (state.checkpoints.size > 0) {
+    const sorted = [...state.checkpoints.entries()].sort((a, b) => b[0] - a[0])
+    for (const [cpLen, cpHash] of sorted) {
+      if (cpLen <= 0 || cpLen > messages.length || cpLen > sentLen) continue
+      const ok = messages
+        .slice(0, cpLen)
+        .every((m, i) => messageFingerprint(m) === state.sentFingerprints[i])
+      if (ok) {
+        return { prefixLen: cpLen, prefixHash: cpHash }
+      }
+    }
+  }
+  return { prefixLen: 0, prefixHash: "" }
+}
+
+/** Build the delta envelope for one turn, collecting media only from the outgoing tail. */
+export function buildDeltaEnvelope(
+  body: OpenAIChatRequestBody,
+  sessionId: string,
+  turnId: string,
+  state: DeltaSessionState | undefined,
+  opts: BuildDeltaEnvelopeOptions = {},
+): DeltaEnvelope {
+  const messages = body.messages as unknown[]
+  const matched = opts.forceFull ? { prefixLen: 0, prefixHash: "" } : matchPrefix(messages, state)
+  const outgoingSlice = messages.slice(matched.prefixLen)
+  const alreadySent = opts.forceFull || opts.forceResendMedia ? undefined : state?.sentMedia
+  const media = collectMedia(outgoingSlice, alreadySent)
+  const tail = toRefMessages(outgoingSlice)
+  const { messages: _m, model, ...rest } = body
+  return {
+    canon: 1,
+    session_id: sessionId,
+    turn_id: turnId,
+    prefix_hash: matched.prefixHash,
+    prefix_len: matched.prefixLen,
+    replace_from: null,
+    messages: tail,
+    media,
+    ...rest,
+    model,
+    stream: true,
+  }
+}
+
+/** Read the error code of a 409 / 422 body. */
+export function conflictCode(status: number, body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { error?: { code?: string; type?: string } }
+    return parsed?.error?.code ?? parsed?.error?.type ?? `http_${status}`
+  } catch {
+    return `http_${status}`
+  }
+}
+
+/** True when the status is a delta conflict the adapter can retry inline. */
+export function isDeltaConflict(status: number): boolean {
+  return status === 409 || status === 422
+}
+
+/** Update the session state after a successful turn. */
+export function commitDeltaTurn(
+  sessionId: string,
+  messages: readonly unknown[],
+  done: DeltaDone | undefined,
+  opts: CommitDeltaTurnOptions = {},
+): void {
+  const prev = sessions.get(sessionId)
+  if (!done) {
+    if (prev) {
+      prev.dirty = true
+      prev.inFlight = false
+    }
+    return
+  }
+  const sentFingerprints = messages.map(messageFingerprint)
+  const sentMedia = prev ? new Set(prev.sentMedia) : new Set<string>()
+  for (const hash of opts.uploadedMediaHashes ?? []) sentMedia.add(hash)
+
+  const checkpoints = prev ? new Map(prev.checkpoints) : new Map<number, string>()
+  if (opts.matchedPrefixLen === 0) {
+    checkpoints.clear()
+  } else if (opts.matchedPrefixLen !== undefined) {
+    for (const key of [...checkpoints.keys()]) {
+      if (key > opts.matchedPrefixLen) checkpoints.delete(key)
+    }
+  }
+  checkpoints.set(done.prefix_len, done.prefix_hash)
+  while (checkpoints.size > MAX_CHECKPOINTS_PER_SESSION) {
+    const oldest = checkpoints.keys().next().value
+    if (oldest === undefined) break
+    checkpoints.delete(oldest)
+  }
+
+  setSessionState(sessionId, {
+    serverPrefixHash: done.prefix_hash,
+    serverPrefixLen: done.prefix_len,
+    sentFingerprints,
+    expectedAssistantText: opts.expectedAssistantText,
+    expectedToolCallIds: opts.expectedToolCallIds,
+    sentMedia,
+    inFlight: false,
+    dirty: false,
+    checkpoints,
+  })
+}
+
+/** Mark a session dirty and clear its in-flight flag: the next turn resends the full history. */
+export function markDeltaDirty(sessionId: string): void {
+  const s = sessions.get(sessionId)
+  if (!s) return
+  s.dirty = true
+  s.inFlight = false
+}
+
+function resolveSessionId(req: CanonicalRequest, ctxSessionId: string): string {
+  const fromCtx = ctxSessionId.trim()
+  if (fromCtx.length > 0) return fromCtx
+  const fromMeta = req.metadata?.sessionId?.trim()
+  if (fromMeta && fromMeta.length > 0) return fromMeta
+  return "default"
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+/**
+ * Structural request validation for the delta surface.
+ *
+ * Accepts arbitrary thinking, effort, and sampling config because the proxy
+ * routes to varying upstream models; gates only `previousResponseId` and
+ * unsupported multimodal inputs (with automatic degrade).
+ */
+export function validateDeltaRequest(
+  req: CanonicalRequest,
+  model: ModelView,
+): ProviderValidationResult {
+  const errors: CapabilityViolation[] = []
+  const caps = model.capabilities
+
+  if (req.previousResponseId && !caps.serverSideHistory) {
+    errors.push(
+      new CapabilityViolation(
+        "serverSideHistory",
+        `model ${model.id} (Delta surface) does not accept previousResponseId; send messages[]`,
+      ),
+    )
+  }
+
+  errors.push(...modalityViolations(req.messages, caps, model.id))
+
+  if (errors.length === 0) return { ok: true, errors }
+
+  const allModality = errors.every((e) => e.capability === "modalities")
+  if (allModality) {
+    const cleaned = stripUnsupportedModalities(req.messages, caps, model.id)
+    return { ok: false, errors, degrade: { ...req, messages: cleaned } }
+  }
+
+  return { ok: false, errors }
+}
+
+function buildSurfaceRequest(
+  input: SurfaceBuildRequestInput,
+  opts: {
+    wireSessionId: string
+    isFork: boolean
+    sessionId: string
+    state: DeltaSessionState | undefined
+    holdsInFlightLock: boolean
+    turnId?: string
+    envelopeOpts?: BuildDeltaEnvelopeOptions
+  },
+): SurfaceRequest {
+  const { req, model, auth, endpoint } = input
+  const chatBody = buildOpenAIChatBody(req, model)
+  const turnId = opts.turnId ?? randomUUID()
+  const envelope = buildDeltaEnvelope(
+    chatBody,
+    opts.wireSessionId,
+    turnId,
+    opts.isFork ? undefined : opts.state,
+    opts.envelopeOpts,
+  )
+  const serialized = JSON.stringify(envelope)
+
+  if (!opts.isFork && opts.state && opts.holdsInFlightLock) {
+    opts.state.inFlight = true
+  }
+
+  pendingTurns.set(req, {
+    sessionId: opts.sessionId,
+    wireSessionId: opts.wireSessionId,
+    isFork: opts.isFork,
+    turnId,
+    fullMessages: chatBody.messages as unknown[],
+    matchedPrefixLen: envelope.prefix_len,
+    uploadedMediaHashes: envelope.media.map((m) => m.sha256),
+    holdsInFlightLock: opts.holdsInFlightLock,
+  })
+
+  return {
+    label: "generic.openai.chat.delta",
+    method: "POST",
+    url: endpoint,
+    headers: buildOpenAIHeaders({ auth }),
+    body: serialized,
+    signal: req.signal,
+  }
+}
+
+/** Surface codec for `openai-chat-delta` (delta-proxy wire protocol). */
+export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
+  surfaceId: DELTA_SURFACE_ID,
+  displayName: "OpenAI Chat Completions (Delta Proxy)",
+  defaultPath: DELTA_DEFAULT_PATH,
+  defaultCapabilities: DELTA_DEFAULT_CAPABILITIES,
+  defaultPricing: PRICING_GENERIC_ENDPOINT,
+  defaultTags: ["generic-endpoint", DELTA_SURFACE_ID, "openai-compatible"],
+
+  validate: validateDeltaRequest,
+
+  buildRequest(input: SurfaceBuildRequestInput): SurfaceRequest {
+    const sessionId = resolveSessionId(input.req, input.ctx.sessionId)
+    const existing = sessions.get(sessionId)
+
+    if (existing?.inFlight) {
+      const turnId = randomUUID()
+      return buildSurfaceRequest(input, {
+        sessionId,
+        wireSessionId: `${sessionId}:fork:${turnId}`,
+        isFork: true,
+        state: undefined,
+        holdsInFlightLock: false,
+        turnId,
+        envelopeOpts: { forceFull: true },
+      })
+    }
+
+    const state = existing ?? createEmptySessionState()
+    setSessionState(sessionId, state)
+    return buildSurfaceRequest(input, {
+      sessionId,
+      wireSessionId: sessionId,
+      isFork: false,
+      state,
+      holdsInFlightLock: true,
+    })
+  },
+
+  async onRetryableError({ status, body, input, attempt }): Promise<SurfaceRequest | undefined> {
+    const code = conflictCode(status, body)
+    const isProxyConflict =
+      (status === 409 &&
+        (code === "session_unknown" || code === "prefix_mismatch" || code === "turn_in_flight")) ||
+      (status === 422 && code === "media_missing")
+    if (!isProxyConflict) return undefined
+    const pending = pendingTurns.get(input.req)
+    const sessionId = pending?.sessionId ?? resolveSessionId(input.req, input.ctx.sessionId)
+    const isFork = pending?.isFork ?? false
+    const wireSessionId = pending?.wireSessionId ?? sessionId
+    const state = isFork ? undefined : sessions.get(sessionId)
+
+    if (status === 409 && code === "turn_in_flight") {
+      if (attempt >= 1) return undefined
+      await sleepWithSignal(TURN_IN_FLIGHT_RETRY_MS, input.req.signal)
+      return buildSurfaceRequest(input, {
+        sessionId,
+        wireSessionId,
+        isFork,
+        state,
+        holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
+      })
+    }
+
+    if (status === 422 && code === "media_missing" && attempt === 0) {
+      // Keep the valid prefix; only re-upload the media of the outgoing tail.
+      state?.sentMedia.clear()
+      return buildSurfaceRequest(input, {
+        sessionId,
+        wireSessionId,
+        isFork,
+        state,
+        holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
+        envelopeOpts: { forceFull: false, forceResendMedia: true },
+      })
+    }
+
+    if (!isFork && state) {
+      resetSessionPrefixAndMedia(state)
+    }
+
+    return buildSurfaceRequest(input, {
+      sessionId,
+      wireSessionId,
+      isFork,
+      state,
+      holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
+      envelopeOpts: { forceFull: true, forceResendMedia: true },
+    })
+  },
+
+  onRequestFailed({ input }): void {
+    const pending = pendingTurns.get(input.req)
+    if (pending && !pending.isFork && pending.holdsInFlightLock) {
+      markDeltaDirty(pending.sessionId)
+    }
+    pendingTurns.delete(input.req)
+  },
+
+  async *translateStream(input: SurfaceTranslateInput): AsyncIterable<CanonicalEvent> {
+    const { body, response, req, model, ctx } = input
+    const pending = pendingTurns.get(req)
+    const sessionId = pending?.sessionId ?? resolveSessionId(req, ctx.sessionId)
+    const isFork = pending?.isFork ?? false
+    let deltaDone: DeltaDone | undefined
+    let streamedText = ""
+    const streamedToolIds = new Map<number, string>()
+    let committed = false
+
+    async function* observedChunks(): AsyncIterable<OpenAIChatChunk> {
+      const encoding = response.headers?.get("content-encoding")
+      for await (const chunk of parseDeltaSse(body, encoding, (done) => {
+        deltaDone = done
+      })) {
+        const delta = chunk.choices?.[0]?.delta
+        if (typeof delta?.content === "string") {
+          streamedText += delta.content
+        }
+        if (Array.isArray(delta?.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            if (typeof tc.id === "string" && tc.id.length > 0 && !streamedToolIds.has(tc.index)) {
+              streamedToolIds.set(tc.index, tc.id)
+            }
+          }
+        }
+        yield chunk
+      }
+    }
+
+    try {
+      yield* translateOpenAIChatStream(observedChunks())
+      if (!isFork) {
+        if (deltaDone) {
+          const fullMessages =
+            pending?.fullMessages ?? (buildOpenAIChatBody(req, model).messages as unknown[])
+          const expectedToolCallIds = [...streamedToolIds.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([index, id]) => id || `call_${index}`)
+          commitDeltaTurn(sessionId, fullMessages, deltaDone, {
+            uploadedMediaHashes: pending?.uploadedMediaHashes,
+            matchedPrefixLen: pending?.matchedPrefixLen,
+            expectedAssistantText: streamedText,
+            expectedToolCallIds,
+          })
+          committed = true
+        } else {
+          markDeltaDirty(sessionId)
+        }
+      }
+    } finally {
+      if (!isFork && !committed) {
+        markDeltaDirty(sessionId)
+      }
+      pendingTurns.delete(req)
+    }
+  },
+
+  classifyError(status: number, body: string) {
+    const upstreamCode = conflictCode(status, body)
+    return tagUpstreamError(
+      new Error(`Delta proxy ${status}: ${body}`),
+      classifyUpstreamError({ httpStatus: status, upstreamCode }),
+    )
+  },
+}

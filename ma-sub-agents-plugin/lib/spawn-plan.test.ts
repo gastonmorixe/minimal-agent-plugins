@@ -15,6 +15,7 @@ import {
   ENV_LEAD_PID,
   ENV_ROLE,
   ENV_SID,
+  GENERIC_ENDPOINT_SCRUB_ENV_KEYS,
   mergeDisabledPlugins,
   type SpawnInput,
   STARTUP_PROFILE_FLAG,
@@ -567,5 +568,46 @@ describe("wrap-up tools env (MAJ-1)", () => {
         .map((t) => t.charAt(0).toUpperCase() + t.slice(1))
         .join("")
     expect(`${prefix}${tool?.name}`).toBe(REPORT_RESULT_TOOL)
+  })
+})
+
+describe("generic-endpoint / proxy-speedup env scrubbing (H3)", () => {
+  it("scrubs all generic-endpoint and proxy-speedup env vars for non-generic providers", () => {
+    const r = buildSpawnPlan(input({ model: "gpt-5", provider: "openai" }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(GENERIC_ENDPOINT_SCRUB_ENV_KEYS).toEqual([
+      "MINIMAL_AGENT_ENDPOINT",
+      "MINIMAL_AGENT_FORMAT",
+      "MINIMAL_AGENT_API_KEY",
+      "MINIMAL_AGENT_AUTH_TYPE",
+      "MINIMAL_AGENT_AUTH_HEADER",
+      "MINIMAL_AGENT_PROVIDER_MODEL",
+      "MINIMAL_AGENT_EFFORT_LEVELS",
+      "MINIMAL_AGENT_PROXY_SPEEDUP_ENDPOINT",
+      "MINIMAL_AGENT_PROXY_SPEEDUP_KEY",
+      "MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE",
+    ])
+    for (const key of GENERIC_ENDPOINT_SCRUB_ENV_KEYS) {
+      expect(r.value.env[key]).toBe("")
+    }
+  })
+
+  it("keeps generic-endpoint and proxy-speedup env vars when provider is generic-endpoint", () => {
+    const r = buildSpawnPlan(input({ model: "local-delta", provider: "generic-endpoint" }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    for (const key of GENERIC_ENDPOINT_SCRUB_ENV_KEYS) {
+      expect(r.value.env[key]).toBeUndefined()
+    }
+  })
+
+  it("does not scrub generic-endpoint env vars when provider is omitted", () => {
+    const r = buildSpawnPlan(input({ provider: undefined }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    for (const key of GENERIC_ENDPOINT_SCRUB_ENV_KEYS) {
+      expect(r.value.env[key]).toBeUndefined()
+    }
   })
 })
