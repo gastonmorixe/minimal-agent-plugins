@@ -6,6 +6,10 @@ describe("candidateDtapPaths", () => {
   test("joins every known subpath under home and ends in DevToolsActivePort", () => {
     const paths = candidateDtapPaths("/Users/me")
     expect(paths.length).toBe(PROFILE_SUBPATHS.length)
+    expect(paths).toContain(
+      "/Users/me/Library/Application Support/Google/Chrome/DevToolsActivePort",
+    )
+    expect(paths).toContain("/Users/me/.config/google-chrome/DevToolsActivePort")
     expect(paths[0]).toBe("/Users/me/Library/Application Support/Chromium/DevToolsActivePort")
     expect(paths.every((p) => p.endsWith("/DevToolsActivePort"))).toBe(true)
   })

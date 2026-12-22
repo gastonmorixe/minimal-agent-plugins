@@ -50,11 +50,12 @@
  * @module bin/cdp-server
  */
 
-import { readFileSync, statSync, unlinkSync } from "node:fs"
+import { statSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 
 import { socketAnswers } from "../lib/client.ts"
 import { CdpConnection, ConnectionClosedError } from "../lib/connection.ts"
+import { discoverBrowser } from "../lib/discovery.ts"
 import { dispatch } from "../lib/dispatch.ts"
 import {
   DEFAULT_DENY_COOLDOWN_MS,
@@ -68,8 +69,6 @@ import {
   shouldIdleExit,
   sweepLeases,
 } from "../lib/lifetime.ts"
-import { resolveDtapPath } from "../lib/profile.ts"
-import { browserWsUrl, parseDevToolsActivePort } from "../lib/protocol.ts"
 import { isRoute, validateBody } from "../lib/routes.ts"
 import { acquireLockWait } from "../lib/spawn-lock.ts"
 
@@ -89,11 +88,9 @@ function log(msg: string): void {
   console.log(`[cdp-server] ${msg}`)
 }
 
-// Chrome's browser WebSocket URL, resolved once at the start of `main`.
-let wsUrl: string
-
-// The current connection. Replaced only by {@link ensureConnected}, on demand.
-let conn: CdpConnection
+// Ping can inspect this disconnected instance before the first discovery.
+let wsUrl = ""
+let conn = freshConnection()
 
 // The connect attempt in flight, shared by every request that waits for it.
 let connecting: Promise<void> | undefined
@@ -129,11 +126,12 @@ function ensureConnected(): Promise<void> {
   if (conn?.connected) return Promise.resolve()
   if (connecting) return connecting
   if (Date.now() < deniedUntil) return Promise.reject(new DeniedError(DENIED_MSG))
-  const c = freshConnection()
-  conn = c
-  connecting = c
-    .connect()
-    .then(async () => {
+  connecting = discoverBrowser(PORT, homedir(), process.env.CDP_DTAP)
+    .then(async (url) => {
+      wsUrl = url
+      const c = freshConnection()
+      conn = c
+      await c.connect()
       // Turn on browser-level download events up front so /downloads works.
       await c
         .send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true })
@@ -159,9 +157,7 @@ const DENIED_MSG =
   "Ask the user, then retry"
 
 /**
- * Start the daemon: resolve Chrome's WebSocket from `DevToolsActivePort`,
- * bind the unix socket (or step aside for a live daemon), connect once, then
- * serve the HTTP API.
+ * Bind the unix socket and serve the API without contacting Chrome.
  *
  * @param _argv - Arguments after the script (unused, config is env-only).
  * @returns `undefined` once listening (keep the process alive), 0 when another
@@ -178,11 +174,6 @@ export async function main(_argv: string[] = []): Promise<number | undefined> {
 }
 
 async function serve(): Promise<number | undefined> {
-  const dtapPath = resolveDtapPath({ home: homedir(), override: process.env.CDP_DTAP })
-  const { wsPath } = parseDevToolsActivePort(readFileSync(dtapPath, "utf8"))
-  wsUrl = browserWsUrl(PORT, wsPath)
-  conn = freshConnection()
-
   // Bind first, under a lock, so two daemons started at once cannot both
   // unlink+bind. The loser sees a live daemon and steps aside.
   const release = await acquireLockWait(`${SOCK}.bind.lock`)

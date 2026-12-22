@@ -21,9 +21,14 @@ macOS:
 This plugin fixes both:
 
 - A long-lived **daemon** (`bin/cdp-server.ts`) connects to Chrome's
-  browser-level websocket **once** (one allow prompt, ever) and stays connected.
-- It reads the websocket URL straight from the profile's **`DevToolsActivePort`**
-  file, sidestepping the blocked `/json` endpoints.
+  browser-level websocket on demand. `ping` works without Chrome. Concurrent
+  requests share discovery and connection. After a disconnect, the next real
+  request repeats discovery. The daemon never replays a failed command.
+- For fixed-port headless Chrome, it checks `http://127.0.0.1:9222/json/version`
+  (port from `CDP_PORT`, 1 second, 64 KiB, no redirects). It accepts only a
+  local browser websocket on that port. If discovery fails, it reads the
+  browser path from a known profile's `DevToolsActivePort`. Set `CDP_DTAP`
+  to use only that file and skip HTTP discovery. `CDP_PORT` still sets the port.
 - It serves a tiny HTTP API over a **unix domain socket** (`/tmp/cdp.sock`).
   Unix sockets are filesystem objects, not "network", so callers never trip
   Local Network privacy. After the daemon starts, everything is silent.

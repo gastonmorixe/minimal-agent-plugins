@@ -8,6 +8,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `14:51:57 -0500` ChromeCDP now finds headless Chrome on a fixed port and falls back to `DevToolsActivePort`. After a disconnect, the daemon reconnects on the next request without repeating the failed command.
+
 - 2026-12-12: **Task TUI spacing** (`ma-tasks-plugin`). Removed the extra
   leading spaces from `renderTopLevelRowBody`, `renderSubtaskRowBody`, the
   empty list hint, and the footer in `lib/render.ts`. Each body row and

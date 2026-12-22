@@ -39,6 +39,7 @@ function sleep(ms: number): Promise<void> {
 let chromeMode: "approve" | "deny" | "pend" = "approve"
 /** Count of upgrade requests seen, that is, of dialogs raised. */
 let chromeUpgrades = 0
+let browserPath = "/devtools/browser/fake"
 let pendingUpgrades: Array<() => void> = []
 const chromeSockets = new Set<{ close(code?: number, reason?: string): void }>()
 
@@ -54,17 +55,19 @@ function dropChromeSockets(): void {
 
 /** A fake Chrome: answers every CDP command with an empty result. */
 function startFakeChrome(): ReturnType<typeof Bun.serve> {
+  browserPath = "/devtools/browser/fake"
   const srv = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req, server) {
       if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
         chromeUpgrades++
+        if (new URL(req.url).pathname !== browserPath) return new Response(null, { status: 404 })
         if (chromeMode === "deny") return new Response("denied", { status: 403 })
         if (chromeMode === "pend") await new Promise<void>((r) => pendingUpgrades.push(r))
       }
       if (server.upgrade(req)) return undefined
-      return Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/fake" })
+      return Response.json({ webSocketDebuggerUrl: `ws://127.0.0.1:${server.port}${browserPath}` })
     },
     websocket: {
       open(ws) {
@@ -294,6 +297,30 @@ describe("cdp-server lifetime", () => {
     await sleep(500)
     expect(chromeUpgrades).toBe(0)
   }, 15_000)
+
+  test("ping works without a profile and the next request repeats discovery", async () => {
+    lease(process.pid)
+    const missing = `${dtap}.missing`
+    spawnDaemon({ CDP_DTAP: missing })
+    expect(await waitFor(async () => (await ping())?.ok === true, 3000)).toBe(true)
+    expect((await post("targets")).status).toBe(503)
+    expect(chromeUpgrades).toBe(0)
+    writeFileSync(missing, "9222\n/devtools/browser/fake\n")
+    expect((await post("targets")).status).toBe(200)
+    expect(chromeUpgrades).toBe(1)
+  })
+
+  test("daemon discovers a new browser ID after disconnect", async () => {
+    lease(process.pid)
+    spawnDaemon({ CDP_DTAP: "", HOME: dir })
+    expect(await waitFor(async () => (await ping())?.ok === true, 3000)).toBe(true)
+    expect((await post("targets")).status).toBe(200)
+    dropChromeSockets()
+    browserPath = "/devtools/browser/restarted"
+    expect(await waitFor(async () => (await ping())?.connected === false, 2000)).toBe(true)
+    expect((await post("targets")).status).toBe(200)
+    expect(chromeUpgrades).toBe(2)
+  }, 10_000)
 
   test("connection dropped (sleep/wake): no background reconnect", async () => {
     lease(process.pid)
