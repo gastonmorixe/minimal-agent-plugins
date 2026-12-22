@@ -51,27 +51,33 @@ directly with `--provider generic-endpoint --format openai-chat-delta`.
 Each value has a CLI flag and a `MINIMAL_AGENT_*` environment variable.
 `config.ts` (`readGenericEndpointConfig`) reads the variables.
 
-| Variable                                            | Flag               | Value                                                                       |
-| --------------------------------------------------- | ------------------ | --------------------------------------------------------------------------- |
-| `MINIMAL_AGENT_ENDPOINT`                            | `--endpoint`       | The endpoint URL. Necessary.                                                |
-| `MINIMAL_AGENT_FORMAT` (or `MINIMAL_AGENT_SURFACE`) | `--format`         | The wire surface id. Necessary.                                             |
-| `MINIMAL_AGENT_PROVIDER_MODEL`                      | `--provider-model` | The model id on the wire, when it is not the `--model` id.                  |
-| `MINIMAL_AGENT_EFFORT_LEVELS`                       | `--effort-levels`  | A comma list of effort levels, for example `low,medium,high`.               |
-| `MINIMAL_AGENT_IMAGE_INPUT`                         |                    | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`. Absent: the codec decides. |
-| `MINIMAL_AGENT_TOKENIZER`                           |                    | The tokenizer family for the token estimate. See below.                     |
-| `MINIMAL_AGENT_PROXY_KEY`                           |                    | The delta proxy key, sent as `X-Delta-Proxy-Key`. The CLI sets it.          |
-| `MINIMAL_AGENT_PROXY_UPSTREAM`                      |                    | The delta proxy upstream, sent as `X-Delta-Upstream`. The CLI sets it.      |
+| Variable                                            | Flag                  | Value                                                                       |
+| --------------------------------------------------- | --------------------- | --------------------------------------------------------------------------- |
+| `MINIMAL_AGENT_ENDPOINT`                            | `--endpoint`          | The endpoint URL. Necessary.                                                |
+| `MINIMAL_AGENT_FORMAT` (or `MINIMAL_AGENT_SURFACE`) | `--format`            | The wire surface id. Necessary.                                             |
+| `MINIMAL_AGENT_PROVIDER_MODEL`                      | `--provider-model`    | The model id on the wire, when it is not the `--model` id.                  |
+| `MINIMAL_AGENT_EFFORT_LEVELS`                       | `--effort-levels`     | A comma list of effort levels, for example `low,medium,high`.               |
+| `MINIMAL_AGENT_CONTEXT_WINDOW`                      | `--context-window`    | Context window size in tokens (positive integer).                           |
+| `MINIMAL_AGENT_MAX_OUTPUT_TOKENS`                   | `--max-output-tokens` | Max output tokens per response (positive integer).                          |
+| `MINIMAL_AGENT_IMAGE_INPUT`                         |                       | `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`. Absent: the codec decides. |
+| `MINIMAL_AGENT_TOKENIZER`                           |                       | The tokenizer family for the token estimate. See below.                     |
+| `MINIMAL_AGENT_PROXY_KEY`                           |                       | The delta proxy key, sent as `X-Delta-Proxy-Key`. The CLI sets it.          |
+| `MINIMAL_AGENT_PROXY_UPSTREAM`                      |                       | The delta proxy upstream, sent as `X-Delta-Upstream`. The CLI sets it.      |
 
 ## Token limits
 
-Set `MINIMAL_AGENT_CONTEXT_WINDOW` for the context size in tokens and
-`MINIMAL_AGENT_MAX_OUTPUT_TOKENS` for the output limit per response.
-Use positive decimal integers. Leave either variable empty or unset to keep
-the codec default. The codec still decides if output shares the context
-window. If it does, input reduces the space available for output.
+Set `--context-window` (`MINIMAL_AGENT_CONTEXT_WINDOW`) for the context size in
+tokens and `--max-output-tokens` (`MINIMAL_AGENT_MAX_OUTPUT_TOKENS`) for the
+output limit per response. Use positive decimal integers.
 
-Use the limits from the server configuration. A request that the server
-accepts does not tell you its maximum input size.
+When either limit is omitted, the startup probe queries the endpoint's
+`/models` route (best-effort, 2 s timeout, using the same auth headers) and
+adopts server-reported `context_length` / `max_context_length` /
+`max_model_len` and `max_output_tokens` / `max_completion_tokens` values.
+Explicit flags or env vars always win over probed values, and any limit not
+reported falls back to the codec default. The codec still decides if output
+shares the context window. If it does, input reduces the space available for
+output.
 
 ## Token estimate
 

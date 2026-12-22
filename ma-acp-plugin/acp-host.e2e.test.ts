@@ -139,6 +139,7 @@ function startMockModel(script: MockScript = {}) {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
+      if (req.method !== "POST") return new Response("Not Found", { status: 404 })
       const body = JSON.parse(await req.text()) as Json
       bodies.push(body)
       if (rateLimitedModel !== undefined && body.model === rateLimitedModel) {

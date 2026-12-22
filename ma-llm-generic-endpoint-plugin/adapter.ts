@@ -26,6 +26,7 @@ import type {
   ModelRegistrar,
   ProviderPlugin,
   ProviderSetupContext,
+  ProviderStartupContext,
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type {
   SurfaceBuildRequestInput,
@@ -54,6 +55,7 @@ import {
 } from "./delta-codec.ts"
 import { genericImageOnlyCaps, genericMediaLimits } from "./input-formats.ts"
 import type { ModelEntry, ProviderAdapter, ValidationResult } from "./lib/host-types.ts"
+import { fetchGenericEndpointModelLimits, type ProbedModelLimits } from "./models-probe.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
 const PROVIDER_ID = "generic-endpoint"
@@ -225,15 +227,22 @@ export function genericEndpointEstimator(
  * so startup effort validation accepts `--effort <level>`; effort is otherwise
  * pass-through and validated by the server.
  */
-export function registerGenericEndpointAdHocModel(modelId: string): void {
+export function registerGenericEndpointAdHocModel(
+  modelId: string,
+  probedLimits?: ProbedModelLimits,
+): void {
   if (!capturedModels) return
   const codec = selectedCodec()
   const { providerModel, effortLevels, imageInput, tokenizer, contextWindow, maxOutputTokens } =
     readGenericEndpointConfig()
+  const effectiveContextWindow = contextWindow ?? probedLimits?.contextWindow
+  const effectiveMaxOutputTokens = maxOutputTokens ?? probedLimits?.maxOutputTokens
   const baseCaps = {
     ...genericImageOnlyCaps(codec.defaultCapabilities ?? defaultCapabilities(), imageInput),
-    ...(contextWindow !== undefined ? { contextWindow } : {}),
-    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(effectiveContextWindow !== undefined ? { contextWindow: effectiveContextWindow } : {}),
+    ...(effectiveMaxOutputTokens !== undefined
+      ? { maxOutputTokens: effectiveMaxOutputTokens }
+      : {}),
   }
   // When the user declares an effort ladder (--effort-levels), advertise it so
   // startup effort validation accepts `--effort <level>`. The codec defaults
@@ -283,10 +292,46 @@ export function bootstrapGenericEndpoint(ctx?: ProviderSetupContext): void {
   ctx.providers.register(genericEndpointAdapter)
 }
 
+/**
+ * Startup probe: query `/models` on the configured generic endpoint to learn
+ * server-reported `contextWindow` and `maxOutputTokens` when the user did not
+ * set them explicitly. Best-effort and non-throwing: failures keep the codec
+ * defaults in place.
+ */
+export function probeGenericEndpointModel(ctx: ProviderStartupContext): void {
+  if (!capturedModels) return
+  let config: ReturnType<typeof readGenericEndpointConfig>
+  let codec: SurfaceCodec
+  let endpoint: string
+  try {
+    config = readGenericEndpointConfig()
+    codec = selectedCodec()
+    endpoint = selectedEndpoint(codec)
+  } catch {
+    return
+  }
+  if (config.contextWindow !== undefined && config.maxOutputTokens !== undefined) return
+  void fetchGenericEndpointModelLimits({
+    normalizedEndpoint: endpoint,
+    auth: ctx.auth,
+    modelId: ctx.modelId,
+    ...(config.providerModel ? { providerModel: config.providerModel } : {}),
+    ...(config.proxy ? { proxy: config.proxy } : {}),
+  })
+    .then((limits) => {
+      if (!limits || !capturedModels) return
+      registerGenericEndpointAdHocModel(ctx.modelId, limits)
+    })
+    .catch(() => {
+      // Best-effort; codec defaults stay in place.
+    })
+}
+
 export const genericEndpointProviderPlugin: ProviderPlugin = {
   id: PROVIDER_ID,
   displayName: "Generic Endpoint",
   shortCode: "gen",
   register: bootstrapGenericEndpoint,
   registerAdHocModel: registerGenericEndpointAdHocModel,
+  onStartupProbe: probeGenericEndpointModel,
 }

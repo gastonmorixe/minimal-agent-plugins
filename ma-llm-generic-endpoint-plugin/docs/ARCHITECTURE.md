@@ -4,11 +4,12 @@
 
 Source of truth files:
 
-1. `adapter.ts` (`bootstrapGenericEndpoint`, `genericEndpointAdapter`, `registerGenericEndpointAdHocModel`, `genericEndpointEstimator`)
-2. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `DeltaSessionState`, `buildDeltaEnvelope`, `commitDeltaTurn`, `markDeltaDirty`)
-3. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, EOF `delta.done` capture)
-4. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
-5. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
+1. `adapter.ts` (`bootstrapGenericEndpoint`, `genericEndpointAdapter`, `registerGenericEndpointAdHocModel`, `probeGenericEndpointModel`, `genericEndpointEstimator`)
+2. `models-probe.ts` (`modelsEndpointFor`, `buildModelsProbeHeaders`, `extractModelLimits`, `fetchGenericEndpointModelLimits`)
+3. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `DeltaSessionState`, `buildDeltaEnvelope`, `commitDeltaTurn`, `markDeltaDirty`)
+4. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, EOF `delta.done` capture)
+5. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
+6. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
 
 ## Plugin and `SurfaceCodec` Architecture
 
