@@ -60,6 +60,10 @@ mkdir -p .agents/minimal-agent/plugins
 ln -sfn /path/to/minimal-agent-plugins/ma-fetch-plugin .agents/minimal-agent/plugins/ma-fetch-plugin
 ```
 
+The CLI asks before it loads project plugins, and asks again after a change
+in their files. For work on a linked plugin, `--trust-project-plugins` skips
+the question for one run.
+
 The CLI does not read `~/.agents/plugins/` or `<cwd>/.agents/plugins/`. It
 prints a warning when one of them holds plugin packages.
 
