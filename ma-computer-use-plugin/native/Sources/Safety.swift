@@ -8,20 +8,16 @@ final class Safety {
     static let shared = Safety()
 
     private let lock = NSLock()
+    private let logLock = NSLock()
+    private let isoFormatter = ISO8601DateFormatter()
     private var recentActionTimes: [Date] = []
     private let rateLimit = 20  // mutating actions per second
     private let actionLogPath: String
     private let disabledFlagPath: String
 
     init() {
-        let logsDir = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Logs/ma-computer-use")
-        actionLogPath = ProcessInfo.processInfo.environment["CUD_ACTION_LOG"]
-            ?? (logsDir as NSString).appendingPathComponent("actions.log")
-        let supportDir = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Application Support/ma-computer-use")
-        disabledFlagPath = ProcessInfo.processInfo.environment["CUD_DISABLED_FLAG"]
-            ?? (supportDir as NSString).appendingPathComponent("disabled")
+        actionLogPath = Paths.actionLogPath()
+        disabledFlagPath = Paths.disabledFlagPath()
     }
 
     /// True when mutating actions are globally disabled (env or flag file).
@@ -73,8 +69,10 @@ final class Safety {
 
     /// Append a JSONL audit record. Typed text is redacted by default.
     func log(route: String, body: [String: Any], status: Int) {
+        logLock.lock()
+        defer { logLock.unlock() }
         var record: [String: Any] = [
-            "ts": ISO8601DateFormatter().string(from: Date()),
+            "ts": isoFormatter.string(from: Date()),
             "route": route,
             "status": status,
         ]

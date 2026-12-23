@@ -30,8 +30,8 @@ enum TargetsService {
     // MARK: - Shareable content
 
     @available(macOS 14.0, *)
-    static func shareableContent(onScreenOnly: Bool) throws -> SCShareableContent {
-        try Bridge.wait("the window list") { done in
+    static func shareableContent(onScreenOnly: Bool, timeout: TimeInterval = Bridge.defaultTimeout) throws -> SCShareableContent {
+        try Bridge.wait("the window list", timeout: timeout) { done in
             SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: onScreenOnly) { content, error in
                 done(content, error)
             }
@@ -92,13 +92,13 @@ enum TargetsService {
     /// in both lists. No size filter. Pass `cg` to use a Core Graphics list
     /// that the caller already read.
     @available(macOS 14.0, *)
-    static func windows(content: SCShareableContent, onScreenOnly: Bool, cg: [CGInfo]? = nil) -> [TargetWindow] {
+    static func windows(content: SCShareableContent, onScreenOnly: Bool, cg: [CGInfo]? = nil, excludePid: Int32? = nil) -> [TargetWindow] {
         var byId: [UInt32: SCWindow] = [:]
         for w in content.windows { byId[w.windowID] = w }
         let me = ownPid
         var out: [TargetWindow] = []
         for (z, c) in (cg ?? cgWindows(onScreenOnly: onScreenOnly)).enumerated() {
-            guard c.layer == 0, c.pid != me, let sc = byId[c.id] else { continue }
+            guard c.layer == 0, c.pid != me, c.pid != excludePid, let sc = byId[c.id] else { continue }
             let title = sc.title ?? c.name
             out.append(TargetWindow(
                 id: c.id, pid: c.pid,
@@ -146,15 +146,31 @@ enum TargetsService {
 
     // MARK: - targets route
 
+    /// Parent daemon entrypoint: delegates to the isolated `--sck-worker` process
+    /// so the long-lived daemon makes zero ScreenCaptureKit calls.
     static func targets(pid: Int32?, bundleId: String?, title: String?,
                         visibleOnly: Bool, limit: Int) -> [String: Any] {
+        SCKWorkerClient.targets(
+            pid: pid,
+            bundleId: bundleId,
+            title: title,
+            visibleOnly: visibleOnly,
+            limit: limit
+        )
+    }
+
+    /// Direct ScreenCaptureKit implementation run only inside `--sck-worker`.
+    static func targetsDirect(pid: Int32?, bundleId: String?, title: String?,
+                              visibleOnly: Bool, limit: Int,
+                              excludePid: Int32? = nil,
+                              timeout: TimeInterval = Bridge.defaultTimeout) -> [String: Any] {
         if !Permissions.screenRecordingGranted() {
             return ["error": "screen recording permission not granted",
                     "hint": "Call perms with prompt:true. " + Permissions.grantHint]
         }
         guard #available(macOS 14.0, *) else { return ["error": "targets needs macOS 14 or later"] }
         let content: SCShareableContent
-        do { content = try shareableContent(onScreenOnly: visibleOnly) } catch {
+        do { content = try shareableContent(onScreenOnly: visibleOnly, timeout: timeout) } catch {
             return Bridge.softError("window list failed", error)
         }
         let frames = content.displays.map(\.frame)
@@ -162,7 +178,7 @@ enum TargetsService {
         var list: [[String: Any]] = []
         var truncated = false
         let cap = max(0, limit)
-        for w in windows(content: content, onScreenOnly: visibleOnly) {
+        for w in windows(content: content, onScreenOnly: visibleOnly, excludePid: excludePid) {
             guard bigEnough(w.bbox) else { continue }
             if visibleOnly && !w.onScreen { continue }
             // Stage Manager strips and other parked windows are "on screen" for
@@ -200,18 +216,25 @@ enum TargetsService {
 
     /// For each AX window (pid, frame, title), the matching window id when
     /// exactly one window agrees. Never prompts for Screen Recording.
-    /// Returns the ids, or an error text.
+    /// Delegates to `--sck-worker` so the parent daemon makes zero SCK calls.
     static func windowIds(pid: Int32, axWindows: [(frame: CGRect?, title: String?)]) -> (ids: [UInt32?], error: String?) {
+        SCKWorkerClient.windowIds(pid: pid, axWindows: axWindows)
+    }
+
+    /// Direct ScreenCaptureKit implementation run only inside `--sck-worker`.
+    static func windowIdsDirect(pid: Int32, axWindows: [(frame: CGRect?, title: String?)],
+                                excludePid: Int32? = nil,
+                                timeout: TimeInterval = Bridge.defaultTimeout) -> (ids: [UInt32?], error: String?) {
         let none = [UInt32?](repeating: nil, count: axWindows.count)
         if !Permissions.screenRecordingGranted() {
             return (none, "screen recording permission not granted: no windowId. Call perms with prompt:true.")
         }
         guard #available(macOS 14.0, *) else { return (none, "windowId needs macOS 14 or later") }
         let content: SCShareableContent
-        do { content = try shareableContent(onScreenOnly: false) } catch {
+        do { content = try shareableContent(onScreenOnly: false, timeout: timeout) } catch {
             return (none, "window list failed: \(error.localizedDescription)")
         }
-        let keys = windows(content: content, onScreenOnly: false)
+        let keys = windows(content: content, onScreenOnly: false, excludePid: excludePid)
             .filter { $0.pid == pid }
             .map { Geometry.WindowKey(id: $0.id, pid: $0.pid, frame: $0.bbox, title: $0.title) }
         let ids: [UInt32?] = axWindows.map { ax -> UInt32? in

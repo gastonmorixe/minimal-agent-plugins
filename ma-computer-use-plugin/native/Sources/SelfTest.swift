@@ -255,7 +255,18 @@ enum SelfTest {
         check(timedOut && waited < 0.15, "bridge times out and does not wait for the callback")
         check((body["error"] as? String)?.contains("timeout") == true && body["hint"] is String,
               "bridge timeout soft error has error and hint")
+        check((body["code"] as? String) == "capture_timeout" && (body["ok"] as? Bool) == false,
+              "bridge timeout soft error has capture_timeout code and ok false")
         check(late.wait(timeout: .now() + 2) == .success, "bridge late callback runs safely")
+
+        // CUD_DIR path derivation
+        let envDir = ["CUD_DIR": "/custom/cud"]
+        check(Paths.socketPath(env: envDir) == "/custom/cud/cud.sock", "CUD_DIR derives socketPath")
+        check(Paths.disabledFlagPath(env: envDir) == "/custom/cud/disabled", "CUD_DIR derives disabledFlagPath")
+        check(Paths.defaultShotDir(env: envDir) == "/custom/cud/screenshots", "CUD_DIR derives defaultShotDir")
+        let envOverride = ["CUD_DIR": "/custom/cud", "CUD_SOCK": "/other/s.sock", "CUD_DISABLED_FLAG": "/other/d"]
+        check(Paths.socketPath(env: envOverride) == "/other/s.sock", "CUD_SOCK wins over CUD_DIR")
+        check(Paths.disabledFlagPath(env: envOverride) == "/other/d", "CUD_DISABLED_FLAG wins over CUD_DIR")
     }
 
     /// R3: numbers that do not fit their native type give a 400 text.

@@ -6,22 +6,15 @@ import Foundation
 /// One Mach-O file (plain swiftc, ad-hoc linker signature) that runs as an
 /// accessory process, listens on a unix domain socket and serves the
 /// computer-use route set (AX inspect/interact, CGEvent mouse/keyboard,
-/// ScreenCaptureKit screenshots). When a terminal starts it, macOS uses the
-/// Accessibility and Screen Recording grants of that terminal app. The helper
-/// signature does not change the grants.
+/// and isolated ScreenCaptureKit capture workers). When a terminal starts it,
+/// macOS uses the Accessibility and Screen Recording grants of that terminal app.
 ///
 /// Modes:
-///   ComputerUseHelper            → run the daemon (default)
-///   ComputerUseHelper --check    → print permission status as JSON and exit
-///   ComputerUseHelper --prompt   → fire permission prompts + open Settings, exit
-///   ComputerUseHelper --selftest → run the offline geometry checks, exit 0 or 1
-
-func socketPath() -> String {
-    if let s = ProcessInfo.processInfo.environment["CUD_SOCK"] { return s }
-    let dir = (NSHomeDirectory() as NSString)
-        .appendingPathComponent("Library/Application Support/ma-computer-use")
-    return (dir as NSString).appendingPathComponent("cud.sock")
-}
+///   ComputerUseHelper              -> run the daemon (default)
+///   ComputerUseHelper --sck-worker -> short-lived SCK capture/targets worker (stdin -> stdout JSON)
+///   ComputerUseHelper --check      -> print permission status as JSON and exit
+///   ComputerUseHelper --prompt     -> fire permission prompts + open Settings, exit
+///   ComputerUseHelper --selftest   -> run the offline checks, exit 0 or 1
 
 func logLine(_ s: String) {
     FileHandle.standardError.write(Data("[ComputerUseHelper] \(s)\n".utf8))
@@ -31,6 +24,10 @@ let args = CommandLine.arguments
 
 if args.contains("--selftest") {
     exit(SelfTest.run())
+}
+
+if args.contains("--sck-worker") {
+    exit(CaptureWorker.runWorkerMode())
 }
 
 if args.contains("--check") {
@@ -50,17 +47,51 @@ if args.contains("--prompt") {
 }
 
 // Daemon mode.
-// A client that stops waiting (a ping time limit while the queue is busy)
-// closes its connection. The answer write then gets EPIPE. Without this
-// line, SIGPIPE stops the whole helper. writeResponse stops on the error.
 signal(SIGPIPE, SIG_IGN)
 // M3: read the identity of this binary now, before a rebuild can change the
 // file. A Swift static is lazy, so the first ping would read it too late.
 if HelperBinary.identity == nil { logLine("warning: cannot read the identity of this binary") }
-let sock = socketPath()
-let server = HTTPServer(socketPath: sock) { route, body in
-    Router.handle(route: route, rawBody: body)
+
+// Initialize NSApplication before installing signal/monitor shutdown handlers
+// so `terminate(nil)` never races with app startup.
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+let sock = Paths.socketPath()
+let shutdownLock = NSLock()
+var isShuttingDown = false
+var serverRef: HTTPServer?
+var retainedSources: [AnyObject] = []
+
+func shutdownDaemon(reason: String) {
+    shutdownLock.lock()
+    if isShuttingDown {
+        shutdownLock.unlock()
+        return
+    }
+    isShuttingDown = true
+    let srv = serverRef
+    shutdownLock.unlock()
+
+    logLine("shutting down: \(reason)")
+    SCKWorkerClient.terminateActiveWorker()
+    srv?.stop()
+    DispatchQueue.main.async {
+        NSApplication.shared.terminate(nil)
+    }
+    // Fallback if NSApplication run loop has not started yet.
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
+        exit(0)
+    }
 }
+
+let server = HTTPServer(
+    socketPath: sock,
+    pingHandler: { Router.pingResponse() },
+    onSocketLost: { reason in shutdownDaemon(reason: reason) },
+    handler: { route, body in Router.handle(route: route, rawBody: body) }
+)
+serverRef = server
 
 do {
     try server.start()
@@ -71,31 +102,32 @@ do {
 }
 
 // Accept loop on a background thread; main thread runs the run loop so AppKit /
-// ScreenCaptureKit / NSWorkspace work and libdispatch is serviced.
+// NSWorkspace work and libdispatch are serviced.
 let acceptThread = Thread {
     server.acceptLoop()
 }
 acceptThread.stackSize = 4 * 1024 * 1024
 acceptThread.start()
 
-// Clean shutdown via dispatch signal sources (signal handlers can't safely call
-// AppKit; a dispatch source runs the handler on a normal queue).
-func installSignal(_ sig: Int32) -> DispatchSourceSignal {
+// Clean shutdown via dispatch signal sources.
+func installSignal(_ sig: Int32, name: String) -> DispatchSourceSignal {
     signal(sig, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     src.setEventHandler {
-        server.stop()
-        NSApplication.shared.terminate(nil)
+        shutdownDaemon(reason: name)
     }
     src.resume()
     return src
 }
-let sigTerm = installSignal(SIGTERM)
-let sigInt = installSignal(SIGINT)
-_ = (sigTerm, sigInt)  // keep alive
+retainedSources.append(installSignal(SIGTERM, name: "SIGTERM"))
+retainedSources.append(installSignal(SIGINT, name: "SIGINT"))
 
-// Run as an accessory app (no Dock icon). The binary has no Info.plist, so set
-// the activation policy here.
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+// Lease-based idle exit monitor.
+let idleQueue = DispatchQueue(label: "dev.example.computeruse.idle")
+retainedSources.append(
+    LeaseMonitor.startIdleMonitor(socketPath: sock, queue: idleQueue) { reason in
+        shutdownDaemon(reason: reason)
+    }
+)
+
 app.run()

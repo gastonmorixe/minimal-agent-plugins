@@ -12,34 +12,38 @@ enum AXService {
     // MARK: - App / window enumeration
 
     static func apps() -> [[String: Any]] {
-        let running = NSWorkspace.shared.runningApplications
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        var out: [[String: Any]] = []
-        for app in running where app.activationPolicy == .regular {
-            out.append([
-                "pid": Int(app.processIdentifier),
-                "bundleId": app.bundleIdentifier ?? NSNull(),
-                "name": app.localizedName ?? NSNull(),
-                "frontmost": app.processIdentifier == front,
-            ])
+        onMainSync {
+            let running = NSWorkspace.shared.runningApplications
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            var out: [[String: Any]] = []
+            for app in running where app.activationPolicy == .regular {
+                out.append([
+                    "pid": Int(app.processIdentifier),
+                    "bundleId": app.bundleIdentifier ?? NSNull(),
+                    "name": app.localizedName ?? NSNull(),
+                    "frontmost": app.processIdentifier == front,
+                ])
+            }
+            return out
         }
-        return out
     }
 
     /// Bring an app to the foreground so subsequent keyboard input lands in it.
     /// Returns true if a matching running app was found and asked to activate.
     @discardableResult
     static func activate(pid: pid_t?, bundleId: String?) -> Bool {
-        let target: NSRunningApplication?
-        if let pid { target = NSRunningApplication(processIdentifier: pid) }
-        else if let bundleId {
-            target = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
-        } else {
-            target = nil
+        onMainSync {
+            let target: NSRunningApplication?
+            if let pid { target = NSRunningApplication(processIdentifier: pid) }
+            else if let bundleId {
+                target = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
+            } else {
+                target = nil
+            }
+            guard let app = target else { return false }
+            app.activate(options: [.activateAllWindows])
+            return true
         }
-        guard let app = target else { return false }
-        app.activate(options: [.activateAllWindows])
-        return true
     }
 
     static func appInfo(_ app: NSRunningApplication) -> [String: Any] {
@@ -51,12 +55,12 @@ enum AXService {
     }
 
     static func appElement(pid: pid_t?, bundleId: String?) -> (AXUIElement, NSRunningApplication)? {
-        let target: NSRunningApplication?
-        if let pid { target = NSRunningApplication(processIdentifier: pid) }
-        else if let bundleId {
-            target = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
-        } else {
-            target = NSWorkspace.shared.frontmostApplication
+        let target: NSRunningApplication? = onMainSync {
+            if let pid { return NSRunningApplication(processIdentifier: pid) }
+            if let bundleId {
+                return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
+            }
+            return NSWorkspace.shared.frontmostApplication
         }
         guard let app = target else { return nil }
         let el = AXUIElementCreateApplication(app.processIdentifier)

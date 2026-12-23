@@ -14,6 +14,12 @@ struct ShotRequest {
     var rect: CGRect?
     var windowId: UInt32?
     var el: String?
+    /// Pre-resolved AX metadata from parent daemon when `el` is set.
+    var axPid: Int32?
+    var axFrame: CGRect?
+    var axTitle: String?
+    /// Parent daemon pid excluded from target window lists in worker mode.
+    var excludePid: Int32?
     var pid: Int32?
     var bundleId: String?
     var title: String?
@@ -50,10 +56,15 @@ enum ScreenshotService {
 
     static let targetsHint = "call Computer{action:\"targets\"} to list displays and windows"
 
+    /// Parent daemon entrypoint: delegates to `--sck-worker` so the long-lived
+    /// daemon makes zero ScreenCaptureKit calls.
     static func capture(_ req: ShotRequest) -> (status: Int, json: [String: Any]) {
+        SCKWorkerClient.screenshot(req)
+    }
+
+    /// Direct ScreenCaptureKit implementation run only inside `--sck-worker`.
+    static func captureDirect(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) -> (status: Int, json: [String: Any]) {
         if !Permissions.screenRecordingGranted() {
-            // Trigger the prompt path; report not-granted.
-            Permissions.requestScreenRecording()
             return (200, ["error": "screen recording permission not granted",
                           "hint": "Call perms with prompt:true. " + Permissions.grantHint])
         }
@@ -61,13 +72,13 @@ enum ScreenshotService {
             return (200, ["error": "screenshot needs macOS 14 or later"])
         }
         let plan: Plan
-        do { plan = try makePlan(req) } catch let f as Failure {
+        do { plan = try makePlan(req, timeout: timeout) } catch let f as Failure {
             return (f.status, f.json)
         } catch {
             return (200, Bridge.softError("window list failed", error))
         }
         let image: CGImage
-        do { image = try captureImageSync(filter: plan.filter, config: plan.config) } catch {
+        do { image = try captureImageSync(filter: plan.filter, config: plan.config, timeout: timeout) } catch {
             var d = Bridge.softError("capture failed", error)
             d["mode"] = req.mode
             // A timeout keeps its own hint.
@@ -99,12 +110,12 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    static func makePlan(_ req: ShotRequest) throws -> Plan {
+    static func makePlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
         switch req.mode {
-        case "screen": return try screenPlan(req)
-        case "area": return try areaPlan(req)
-        case "window": return try windowPlan(req)
-        case "app": return try appPlan(req)
+        case "screen": return try screenPlan(req, timeout: timeout)
+        case "area": return try areaPlan(req, timeout: timeout)
+        case "window": return try windowPlan(req, timeout: timeout)
+        case "app": return try appPlan(req, timeout: timeout)
         // The Router gives 400 for an unknown mode. This is a safe guard only.
         default: throw fail("unknown screenshot mode \(req.mode)")
         }
@@ -154,8 +165,8 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    static func screenPlan(_ req: ShotRequest) throws -> Plan {
-        let content = try TargetsService.shareableContent(onScreenOnly: true)
+    static func screenPlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
+        let content = try TargetsService.shareableContent(onScreenOnly: true, timeout: timeout)
         guard !content.displays.isEmpty else { throw fail("no display found") }
         let idx = try explicitDisplay(req, content) ?? mainIndex(content)
         let d = content.displays[idx]
@@ -166,10 +177,10 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    static func areaPlan(_ req: ShotRequest) throws -> Plan {
+    static func areaPlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
         // The Router checks x, y, w and h (400). Only unwrap the rect here.
         guard let r = req.rect else { throw fail("area has no rect") }
-        let content = try TargetsService.shareableContent(onScreenOnly: true)
+        let content = try TargetsService.shareableContent(onScreenOnly: true, timeout: timeout)
         let frames = content.displays.map(\.frame)
         let idx: Int
         if let e = try explicitDisplay(req, content) {
@@ -191,30 +202,43 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    static func windowPlan(_ req: ShotRequest) throws -> Plan {
-        let content = try TargetsService.shareableContent(onScreenOnly: false)
+    static func windowPlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
+        let content = try TargetsService.shareableContent(onScreenOnly: false, timeout: timeout)
         // One read of the Core Graphics list for the plan and the occluded check.
         let cg = TargetsService.cgWindows(onScreenOnly: false)
-        let list = TargetsService.windows(content: content, onScreenOnly: false, cg: cg)
+        let list = TargetsService.windows(content: content, onScreenOnly: false, cg: cg, excludePid: req.excludePid)
         let own = TargetsService.ownPid
         let target: SCWindow
         var matches = 1
         if let wid = req.windowId {
             guard let w = content.windows.first(where: { $0.windowID == wid }),
-                  w.owningApplication?.processID != own else {
+                  w.owningApplication?.processID != own,
+                  w.owningApplication?.processID != req.excludePid else {
                 throw fail("window \(wid) not found, use targets", hint: targetsHint)
             }
             target = w
         } else if let el = req.el {
-            guard let ax = AXService.liveElement(el) else {
-                throw Failure(status: 409, json: AXService.staleError(el))
-            }
-            guard let pid = ax.pid, let frame = ax.frame else {
-                throw fail("el \(el) has no pid or frame", hint: "pass a window el from the windows action")
+            let pid: Int32
+            let frame: CGRect
+            let title: String?
+            if let prePid = req.axPid, let preFrame = req.axFrame {
+                pid = prePid
+                frame = preFrame
+                title = req.axTitle
+            } else {
+                guard let ax = AXService.liveElement(el) else {
+                    throw Failure(status: 409, json: AXService.staleError(el))
+                }
+                guard let livePid = ax.pid, let liveFrame = ax.frame else {
+                    throw fail("el \(el) has no pid or frame", hint: "pass a window el from the windows action")
+                }
+                pid = livePid
+                frame = liveFrame
+                title = ax.title
             }
             let keys = list.filter { $0.pid == pid }
                 .map { Geometry.WindowKey(id: $0.id, pid: $0.pid, frame: $0.bbox, title: $0.title) }
-            let ids = Geometry.matchWindowIds(pid: pid, frame: frame, title: ax.title, in: keys)
+            let ids = Geometry.matchWindowIds(pid: pid, frame: frame, title: title, in: keys)
             if ids.count > 1 {
                 throw fail("el \(el) matches more than one window", hint: "pass one windowId",
                            extra: ["candidates": ids.map { Int($0) }])
@@ -311,12 +335,12 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    static func appPlan(_ req: ShotRequest) throws -> Plan {
+    static func appPlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
         // The Router gives 400 when pid and bundleId are both absent. A safe guard only.
         guard req.pid != nil || req.bundleId != nil else {
             throw fail("app mode needs pid or bundleId", hint: targetsHint)
         }
-        let content = try TargetsService.shareableContent(onScreenOnly: true)
+        let content = try TargetsService.shareableContent(onScreenOnly: true, timeout: timeout)
         // pid and bundleId together use AND, the same as window mode.
         let app = content.applications.first { a in
             (req.pid.map { a.processID == $0 } ?? true)
@@ -325,7 +349,7 @@ enum ScreenshotService {
         guard let app else {
             throw fail("app has no window on the screen", hint: targetsHint)
         }
-        let wins = TargetsService.windows(content: content, onScreenOnly: true).filter {
+        let wins = TargetsService.windows(content: content, onScreenOnly: true, excludePid: req.excludePid).filter {
             $0.pid == app.processID && $0.onScreen && TargetsService.bigEnough($0.bbox)
         }
         guard !wins.isEmpty else { throw fail("app has no window on the screen", hint: targetsHint) }
@@ -385,8 +409,9 @@ enum ScreenshotService {
     }
 
     @available(macOS 14.0, *)
-    private static func captureImageSync(filter: SCContentFilter, config: SCStreamConfiguration) throws -> CGImage {
-        try Bridge.wait("the screen capture") { done in
+    private static func captureImageSync(filter: SCContentFilter, config: SCStreamConfiguration,
+                                         timeout: TimeInterval = Bridge.defaultTimeout) throws -> CGImage {
+        try Bridge.wait("the screen capture", timeout: timeout) { done in
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, error in
                 done(cgImage, error)
             }

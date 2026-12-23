@@ -7,17 +7,14 @@
  * tried once more. Release removes the file only while it still holds this
  * holder's token.
  *
- * `ensureDaemon` uses it as `<sock>.spawn.lock` (by default in the support
- * dir, next to the socket), so only one caller stops an old helper or starts
- * a new one at a time.
+ * `ensureDaemon`, `recover`, and `bin/cud.ts` use it strictly on
+ * `<sock>.spawn.lock` (NEVER `<sock>.lock`, which is the Swift daemon's
+ * lifetime `flock`), so only one TS caller stops or starts a helper at a time.
  *
- * Two changes from the chrome-cdp copy:
- * 1. `pidAlive` is in this file (this plugin has no `lifetime.ts`).
- * 2. A missing parent dir (ENOENT) is made once, and the create is tried
- *    again. The support dir does not exist before the first spawn.
- *
- * The lock fails open: an error other than EEXIST (after the ENOENT retry)
- * returns a no-op release, so a broken lock never blocks the tool.
+ * `DEFAULT_LOCK_STALE_MS` (45 s) exceeds the worst-case `ensureFrom` hold time
+ * (~30 s), and `acquireLockWait` fails closed with {@link SpawnLockBusyError}
+ * if the wait budget expires while a live holder owns the lock. That prevents
+ * a second caller from breaking the lock and spawning a competing daemon.
  *
  * @module lib/spawn-lock
  */
@@ -35,11 +32,34 @@ import {
 } from "node:fs"
 import { dirname } from "node:path"
 
-/** Default age (ms) after which a lock is stale even if its pid lives. */
-export const DEFAULT_LOCK_STALE_MS = 10_000
+/**
+ * Default age (ms) after which a lock is stale even if its pid lives.
+ * Exceeds worst-case `ensureFrom` hold time (~30 s) so a slow start never
+ * gets broken mid-flight by a second caller.
+ */
+export const DEFAULT_LOCK_STALE_MS = 45_000
+
+/** Default wait budget (ms) for {@link acquireLockWait} before failing closed. */
+export const DEFAULT_LOCK_WAIT_MS = DEFAULT_LOCK_STALE_MS + 5_000
 
 /** Releases a held lock. */
 export type Release = () => void
+
+/**
+ * Error thrown by {@link acquireLockWait} when the wait budget expires while a
+ * live process still holds the spawn lock (fail-closed behavior).
+ */
+export class SpawnLockBusyError extends Error {
+  constructor(
+    readonly lockPath: string,
+    readonly timeoutMs: number,
+    readonly holderPid?: number,
+  ) {
+    const holder = holderPid === undefined ? "" : ` (held by pid ${holderPid})`
+    super(`spawn lock ${lockPath} remained busy for ${timeoutMs} ms${holder}`)
+    this.name = "SpawnLockBusyError"
+  }
+}
 
 interface LockBody {
   pid: number
@@ -71,6 +91,12 @@ function readBody(path: string): Partial<LockBody> | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Read the holder PID from a spawn lock file, or undefined if missing/unreadable. */
+export function readLockHolderPid(path: string): number | undefined {
+  const pid = readBody(path)?.pid
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? pid : undefined
 }
 
 /**
@@ -157,6 +183,31 @@ function makeParent(path: string): boolean {
   }
 }
 
+/** Convert an aborted AbortSignal's reason into an Error. */
+function abortReasonError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  const err = new Error(reason === undefined ? "Aborted" : String(reason))
+  err.name = "AbortError"
+  return err
+}
+
+/** Sleep up to `ms`, settling immediately with rejection if `signal` aborts. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReasonError(signal))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(abortReasonError(signal as AbortSignal))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
 /**
  * Try once to take the lock. Returns a release fn, or undefined when a live
  * holder has it. A stale lock is broken (see `breakStaleLock`) and the
@@ -204,25 +255,32 @@ export function tryAcquireLock(
 }
 
 /**
- * Take the lock, polling every `pollMs` until `timeoutMs`. After the timeout
- * it returns a no-op release (fail open).
+ * Take the lock, polling every `pollMs` until `timeoutMs`. Fails closed by
+ * throwing {@link SpawnLockBusyError} if `timeoutMs` expires while a live
+ * holder still owns the lock, so two callers never spawn competing daemons.
  *
- * @param path - The lock file.
+ * @param path - The lock file (`<sock>.spawn.lock`).
  * @param timeoutMs - The longest wait for a live holder.
  * @param pollMs - The time between tries.
  * @param staleMs - Age after which a lock of a live pid is stale.
+ * @param signal - Optional abort signal that cancels waiting immediately.
  */
 export async function acquireLockWait(
   path: string,
-  timeoutMs: number = DEFAULT_LOCK_STALE_MS + 2000,
+  timeoutMs: number = DEFAULT_LOCK_WAIT_MS,
   pollMs = 50,
   staleMs: number = DEFAULT_LOCK_STALE_MS,
+  signal?: AbortSignal,
 ): Promise<Release> {
   const end = Date.now() + timeoutMs
   for (;;) {
+    if (signal?.aborted) throw abortReasonError(signal)
     const r = tryAcquireLock(path, staleMs)
     if (r) return r
-    if (Date.now() >= end) return () => {}
-    await new Promise((res) => setTimeout(res, pollMs))
+    const remaining = end - Date.now()
+    if (remaining <= 0) {
+      throw new SpawnLockBusyError(path, timeoutMs, readLockHolderPid(path))
+    }
+    await sleepAbortable(Math.min(pollMs, remaining), signal)
   }
 }

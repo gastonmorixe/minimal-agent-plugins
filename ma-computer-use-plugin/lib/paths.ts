@@ -25,10 +25,32 @@ export function socketPath(env: Record<string, string | undefined> = process.env
 
 /**
  * Spawn lock file: `<socket>.spawn.lock`. For the default socket it is in the
- * support dir. Only one caller at a time stops or starts a helper (review H1).
+ * support dir. Only one TS caller at a time stops or starts a helper (review H1).
+ * Distinct from `<socket>.lock` (the Swift daemon's lifetime flock).
  */
 export function spawnLockPath(env: Record<string, string | undefined> = process.env): string {
-  return `${socketPath(env)}.spawn.lock`
+  return spawnLockPathFor(socketPath(env))
+}
+
+/** Spawn lock file for an already-resolved socket path (`<sock>.spawn.lock`). */
+export function spawnLockPathFor(sock: string): string {
+  return `${sock}.spawn.lock`
+}
+
+/**
+ * Swift daemon lifetime flock file: `<socket>.lock`.
+ *
+ * The TS client MUST NEVER acquire or modify this lock (only read its JSON
+ * metadata to discover the owning daemon PID). Use {@link spawnLockPath} for
+ * TS spawn/stop mutual exclusion.
+ */
+export function daemonLockPath(env: Record<string, string | undefined> = process.env): string {
+  return daemonLockPathFor(socketPath(env))
+}
+
+/** Swift daemon lifetime flock file for an already-resolved socket path (`<sock>.lock`). */
+export function daemonLockPathFor(sock: string): string {
+  return `${sock}.lock`
 }
 
 /** Daemon log file (stdout+stderr of the helper binary). */

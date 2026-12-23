@@ -51,6 +51,11 @@ enum Bridge {
             sem.signal()
         }
         guard sem.wait(timeout: .now() + timeout) == .success else {
+            box.lock.lock()
+            box.done = true
+            box.value = nil
+            box.error = nil
+            box.lock.unlock()
             throw BridgeError.timeout(what: what, seconds: timeout)
         }
         box.lock.lock()
@@ -67,10 +72,15 @@ enum Bridge {
         return false
     }
 
-    /// A soft-error body (`error` and, for a timeout, `hint`) for a route.
+    /// A soft-error body (`error` and, for a timeout, `ok: false`, `hint`, and
+    /// machine-readable `code: "capture_timeout"`) for a route.
     static func softError(_ prefix: String, _ error: Error) -> [String: Any] {
         var d: [String: Any] = ["error": "\(prefix): \(error.localizedDescription)"]
-        if isTimeout(error) { d["hint"] = timeoutHint }
+        if isTimeout(error) {
+            d["ok"] = false
+            d["hint"] = timeoutHint
+            d["code"] = "capture_timeout"
+        }
         return d
     }
 }

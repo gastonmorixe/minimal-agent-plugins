@@ -11,6 +11,9 @@ import Foundation
 enum HelperBinary {
     static let identity: [String: Any]? = read(CommandLine.arguments.first ?? "")
 
+    /// Resolved absolute path of this executable (computed once at startup).
+    static let resolvedPath: String? = identity?["path"] as? String
+
     /// The identity of the file at `arg0`, or nil when it cannot be read.
     /// A relative `arg0` resolves against the current directory, the same as
     /// the exec. An `arg0` with no slash (a PATH lookup) uses the executable
@@ -50,7 +53,40 @@ enum Router {
     /// and keeps a helper with a higher number. It does not compare the file
     /// mtime of two paths. Bump it on each change to the helper code that
     /// clients must get, and bump `HELPER_VERSION` to the same number.
-    static let helperVersion = 3
+    static let helperVersion = 4
+
+    /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
+    /// concurrently with slow captures or AX calls.
+    static func pingResponse() -> (status: Int, json: Any) {
+        let snap = DaemonState.shared.snapshot()
+        let leaseCount: Int
+        if let sock = snap.socketPath {
+            leaseCount = LeaseMonitor.countLiveLeases(
+                leasesDir: Paths.leasesDir(socketPath: sock),
+                pruneStale: false
+            )
+        } else {
+            leaseCount = 0
+        }
+        var info: [String: Any] = [
+            "ok": true,
+            "version": version,
+            "protocol": protocolVersion,
+            "helperVersion": helperVersion,
+            "pid": Int(ProcessInfo.processInfo.processIdentifier),
+            "perms": Permissions.status(),
+            "disabled": Safety.shared.disabled,
+        ]
+        info["lastCaptureOkAt"] = snap.lastCaptureOkAt.map { NSNumber(value: $0) } ?? NSNull()
+        info["consecutiveTimeouts"] = snap.consecutiveTimeouts
+        info["activeWorkerPid"] = snap.activeWorkerPid.map { Int($0) } ?? NSNull()
+        info["socketInode"] = NSNumber(value: snap.socketInode)
+        info["leaseCount"] = leaseCount
+        // M3: the build identity. The protocol stays 2, so an old plugin
+        // still accepts this helper and ignores the new field.
+        if let binary = HelperBinary.identity { info["binary"] = binary }
+        return (200, info)
+    }
 
     static func handle(route: String, rawBody: [String: Any]) -> (status: Int, json: Any) {
         let body = Body(rawBody)
@@ -58,19 +94,7 @@ enum Router {
         // Always-available meta routes.
         switch route {
         case "ping":
-            var info: [String: Any] = [
-                "ok": true,
-                "version": version,
-                "protocol": protocolVersion,
-                "helperVersion": helperVersion,
-                "pid": Int(ProcessInfo.processInfo.processIdentifier),
-                "perms": Permissions.status(),
-                "disabled": Safety.shared.disabled,
-            ]
-            // M3: the build identity. The protocol stays 2, so an old plugin
-            // still accepts this helper and ignores the new field.
-            if let binary = HelperBinary.identity { info["binary"] = binary }
-            return (200, info)
+            return pingResponse()
         case "perms":
             let r = Permissions.handle(prompt: body.bool("prompt") ?? false, pane: body.string("pane"))
             return (200, r)
@@ -372,8 +396,6 @@ enum Router {
     }
 
     private static func defaultShotDir() -> String {
-        let dir = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Application Support/ma-computer-use/screenshots")
-        return dir
+        Paths.defaultShotDir()
     }
 }

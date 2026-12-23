@@ -10,14 +10,62 @@
  * @module lib/client
  */
 
-import { existsSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 
-import { logPath } from "./paths.ts"
-import { acquireLockWait } from "./spawn-lock.ts"
+import { daemonLockPathFor, logPath } from "./paths.ts"
+import { acquireLockWait, pidAlive, SpawnLockBusyError } from "./spawn-lock.ts"
+import type { PingTelemetry } from "./types.ts"
 
-/** Wait `ms` milliseconds. */
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms))
+/** Wait `ms` milliseconds, rejecting early if `signal` aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(callerAbortError(signal))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(callerAbortError(signal as AbortSignal))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+/** Convert an aborted AbortSignal's reason into an Error. */
+function callerAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  const err = new Error(reason === undefined ? "Aborted" : String(reason))
+  err.name = "AbortError"
+  return err
+}
+
+/** Run `wait(ms)` while racing against `signal` so injected waits also cancel on abort. */
+async function waitWithAbort(
+  ms: number,
+  wait: ((ms: number) => Promise<void>) | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw callerAbortError(signal)
+  if (!wait) {
+    await sleep(ms, signal)
+    return
+  }
+  if (!signal) {
+    await wait(ms)
+    return
+  }
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(callerAbortError(signal))
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    await Promise.race([wait(ms), aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort)
+  }
 }
 
 export interface DaemonResponse {
@@ -29,6 +77,8 @@ export interface DaemonResponse {
 export interface SocketFetchOptions {
   /** The time limit of the request in ms. The default is {@link REQUEST_TIMEOUT_MS}. */
   timeoutMs?: number
+  /** Optional caller abort signal composed with the request timeout. */
+  signal?: AbortSignal
 }
 
 /** A minimal fetch over the unix socket. Returns status + parsed JSON body. */
@@ -63,8 +113,126 @@ function formatSeconds(ms: number): string {
 }
 
 /** True for the error of an `AbortSignal.timeout` signal. */
-function isTimeout(e: unknown): boolean {
+export function isAbortTimeoutError(e: unknown): boolean {
   return e instanceof Error && e.name === "TimeoutError"
+}
+
+/**
+ * True when a daemon response body carries the machine-readable
+ * `code: "capture_timeout"` error (returned on HTTP 200 by Bridge / CaptureWorker).
+ */
+export function isCaptureTimeoutBody(body: unknown): boolean {
+  if (body === null || typeof body !== "object") return false
+  return (body as { code?: unknown }).code === "capture_timeout"
+}
+
+/**
+ * Read the daemon PID recorded inside `<sock>.lock` (written by the Swift
+ * daemon while holding its lifetime `flock`). Strictly read-only: the TS
+ * client NEVER acquires or modifies `<sock>.lock`.
+ */
+export function readDaemonLockPid(sock: string): number | undefined {
+  let raw: string
+  try {
+    raw = readFileSync(daemonLockPathFor(sock), "utf8").trim()
+  } catch {
+    return undefined
+  }
+  if (raw === "") return undefined
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (typeof parsed === "number" && Number.isInteger(parsed) && parsed > 1) return parsed
+    if (typeof parsed === "object" && parsed !== null) {
+      const pid = (parsed as { pid?: unknown }).pid
+      if (typeof pid === "number" && Number.isInteger(pid) && pid > 1) return pid
+    }
+  } catch {
+    const n = Number(raw)
+    if (Number.isInteger(n) && n > 1) return n
+  }
+  return undefined
+}
+
+/** Options for {@link stopPidWithEscalation}. */
+export interface StopPidOptions {
+  /** PID of this process (never signaled). Default: `process.pid`. */
+  selfPid?: number
+  /** Grace period (ms) after SIGTERM before escalating to SIGKILL. Default: {@link STOP_TIMEOUT_MS}. */
+  stopTimeoutMs?: number
+  /** Grace period (ms) after SIGKILL waiting for exit. Default: `1000`. */
+  killTimeoutMs?: number
+  /** Injectable signal sender for tests. Default: `process.kill`. */
+  kill?: (pid: number, signal: NodeJS.Signals) => void
+  /** Injectable PID liveness probe for tests. Default: {@link pidAlive}. */
+  isPidAlive?: (pid: number) => boolean
+  /** Injectable sleep for tests. */
+  wait?: (ms: number) => Promise<void>
+  /** Optional abort signal. */
+  signal?: AbortSignal
+}
+
+/** Result of {@link stopPidWithEscalation}. */
+export type StopPidResult = { stopped: true } | { stopped: false; reason: string }
+
+/**
+ * Stop a daemon PID cleanly with `SIGTERM`, polling until exit, and escalate
+ * to `SIGKILL` if it does not exit within `stopTimeoutMs`. Never unlinks the
+ * socket file.
+ */
+export async function stopPidWithEscalation(
+  pid: number,
+  opts: StopPidOptions = {},
+): Promise<StopPidResult> {
+  const selfPid = opts.selfPid ?? process.pid
+  if (!Number.isInteger(pid) || pid <= 1 || pid === selfPid) {
+    return { stopped: false, reason: `unusable pid ${String(pid)}` }
+  }
+  const kill = opts.kill ?? ((p: number, s: NodeJS.Signals) => void process.kill(p, s))
+  const alive = opts.isPidAlive ?? pidAlive
+  const stopTimeoutMs = opts.stopTimeoutMs ?? STOP_TIMEOUT_MS
+  const killTimeoutMs = opts.killTimeoutMs ?? 1_000
+
+  try {
+    kill(pid, "SIGTERM")
+  } catch (e) {
+    if (errnoCode(e) === "ESRCH") return { stopped: true }
+    const msg = e instanceof Error ? e.message : String(e)
+    return { stopped: false, reason: `SIGTERM failed for pid ${pid}: ${msg}` }
+  }
+
+  const termStep = 100
+  for (let t = 0; t < stopTimeoutMs; t += termStep) {
+    if (!alive(pid)) return { stopped: true }
+    try {
+      await waitWithAbort(Math.min(termStep, stopTimeoutMs - t), opts.wait, opts.signal)
+    } catch {
+      return { stopped: false, reason: "aborted while waiting for SIGTERM exit" }
+    }
+    if (!alive(pid)) return { stopped: true }
+  }
+
+  try {
+    kill(pid, "SIGKILL")
+  } catch (e) {
+    if (errnoCode(e) === "ESRCH") return { stopped: true }
+    const msg = e instanceof Error ? e.message : String(e)
+    return { stopped: false, reason: `SIGKILL failed for pid ${pid}: ${msg}` }
+  }
+
+  const killStep = 50
+  for (let t = 0; t < killTimeoutMs; t += killStep) {
+    if (!alive(pid)) return { stopped: true }
+    try {
+      await waitWithAbort(Math.min(killStep, killTimeoutMs - t), opts.wait, opts.signal)
+    } catch {
+      return { stopped: false, reason: "aborted while waiting for SIGKILL exit" }
+    }
+    if (!alive(pid)) return { stopped: true }
+  }
+
+  return alive(pid)
+    ? { stopped: false, reason: `pid ${pid} still alive after SIGTERM and SIGKILL` }
+    : { stopped: true }
 }
 
 /** The part of `fetch` that the transport uses. A test injects a fake. */
@@ -72,8 +240,9 @@ export type FetchImpl = (url: string, init: RequestInit & { unix: string }) => P
 
 /**
  * Real transport: Bun's fetch with the `unix` option. Each request has a time
- * limit (`AbortSignal.timeout`). A request after its limit rejects with a
- * {@link HelperTimeoutError}.
+ * limit (`AbortSignal.timeout`), composed with any caller `signal` via
+ * `AbortSignal.any`. A timeout rejects with {@link HelperTimeoutError}; a
+ * caller abort rethrows the caller's abort reason.
  *
  * @param sock - The unix socket path.
  * @param fetchImpl - The fetch to use (default: the global `fetch`).
@@ -84,7 +253,10 @@ export function makeBunSocketFetch(
 ): SocketFetch {
   return async (route, body, opts) => {
     const timeoutMs = opts?.timeoutMs ?? REQUEST_TIMEOUT_MS
-    const signal = AbortSignal.timeout(timeoutMs)
+    const callerSignal = opts?.signal
+    if (callerSignal?.aborted) throw callerAbortError(callerSignal)
+    const timeoutSignal = AbortSignal.timeout(timeoutMs)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal
     let res: Response
     let parsed: unknown
     try {
@@ -98,11 +270,14 @@ export function makeBunSocketFetch(
       try {
         parsed = await res.json()
       } catch (e) {
-        if (isTimeout(e) || signal.aborted) throw e
+        if (callerSignal?.aborted || isAbortTimeoutError(e) || signal.aborted) throw e
         parsed = null
       }
     } catch (e) {
-      if (isTimeout(e) || signal.aborted) throw new HelperTimeoutError(route, timeoutMs)
+      if (callerSignal?.aborted) throw callerAbortError(callerSignal)
+      if (isAbortTimeoutError(e) || timeoutSignal.aborted || signal.aborted) {
+        throw new HelperTimeoutError(route, timeoutMs)
+      }
       throw e
     }
     return { status: res.status, body: parsed }
@@ -123,7 +298,7 @@ export const HELPER_PROTOCOL = 2
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
  */
-export const HELPER_VERSION = 3
+export const HELPER_VERSION = 4
 
 /** The time limit for an old helper to stop after SIGTERM. */
 export const STOP_TIMEOUT_MS = 2_000
@@ -150,8 +325,8 @@ export interface BinaryIdentity {
  */
 export const MTIME_TOLERANCE_S = 0.001
 
-/** The parts of a `ping` answer that the lifecycle reads. */
-export interface PingInfo {
+/** The parts of a `ping` answer that the lifecycle and telemetry read. */
+export interface PingInfo extends PingTelemetry {
   /** The helper protocol. Absent in a helper older than protocol 2. */
   protocol?: number
   /** The version of the helper code. Absent in an older build: read it as 0. */
@@ -173,7 +348,8 @@ function parseBinary(v: unknown): BinaryIdentity | undefined {
 }
 
 /**
- * Read a `ping` answer.
+ * Read a `ping` answer, including optional passive telemetry fields. Never
+ * triggers any capture or side effect.
  *
  * @param res - The answer of the `ping` route.
  * @returns The ping info, or null when the status is not 200.
@@ -183,17 +359,41 @@ export function parsePing(res: DaemonResponse): PingInfo | null {
   const b = res.body
   if (b === null || typeof b !== "object") return {}
   const info: PingInfo = {}
-  const { protocol, helperVersion, pid, binary } = b as {
+  const {
+    protocol,
+    helperVersion,
+    pid,
+    binary,
+    lastCaptureOkAt,
+    consecutiveTimeouts,
+    activeWorkerPid,
+    socketInode,
+    leaseCount,
+  } = b as {
     protocol?: unknown
     helperVersion?: unknown
     pid?: unknown
     binary?: unknown
+    lastCaptureOkAt?: unknown
+    consecutiveTimeouts?: unknown
+    activeWorkerPid?: unknown
+    socketInode?: unknown
+    leaseCount?: unknown
   }
   if (typeof protocol === "number") info.protocol = protocol
   if (typeof helperVersion === "number") info.helperVersion = helperVersion
   if (typeof pid === "number") info.pid = pid
   const id = parseBinary(binary)
   if (id !== undefined) info.binary = id
+  if (typeof lastCaptureOkAt === "number" || lastCaptureOkAt === null) {
+    info.lastCaptureOkAt = lastCaptureOkAt
+  }
+  if (typeof consecutiveTimeouts === "number") info.consecutiveTimeouts = consecutiveTimeouts
+  if (typeof activeWorkerPid === "number" || activeWorkerPid === null) {
+    info.activeWorkerPid = activeWorkerPid
+  }
+  if (typeof socketInode === "number") info.socketInode = socketInode
+  if (typeof leaseCount === "number") info.leaseCount = leaseCount
   return info
 }
 
@@ -292,15 +492,19 @@ export const TIMEOUT: ProbeResult = { kind: "timeout" }
  *
  * @param socketFetch - The transport. A time limit gives a {@link HelperTimeoutError}.
  * @param timeoutMs - The ping time limit. Default {@link PING_TIMEOUT_MS}.
+ * @param signal - Optional caller abort signal. When it fires, the abort error is rethrown.
  */
 export async function probePing(
   socketFetch: SocketFetch,
   timeoutMs: number = PING_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<ProbeResult> {
+  if (signal?.aborted) throw callerAbortError(signal)
   let res: DaemonResponse
   try {
-    res = await socketFetch("ping", undefined, { timeoutMs })
+    res = await socketFetch("ping", undefined, signal ? { timeoutMs, signal } : { timeoutMs })
   } catch (e) {
+    if (signal?.aborted) throw e
     return e instanceof HelperTimeoutError ? TIMEOUT : ABSENT
   }
   const info = parsePing(res)
@@ -333,6 +537,8 @@ export interface EnsureDeps {
   attempts?: number
   /** The time limit for an old helper to stop. Default {@link STOP_TIMEOUT_MS}. */
   stopTimeoutMs?: number
+  /** Grace period (ms) after SIGKILL during boot sweep. Default: `1000`. */
+  killTimeoutMs?: number
   /** The protocol that this client needs. Default {@link HELPER_PROTOCOL}. */
   protocol?: number
   /** The pid of this process. A ping with this pid is never killed. */
@@ -346,6 +552,10 @@ export interface EnsureDeps {
    * Unset: no lock.
    */
   lockPath?: string
+  /** Max wait (ms) for `lockPath` before failing closed. Default: `DEFAULT_LOCK_WAIT_MS`. */
+  lockTimeoutMs?: number
+  /** Stale window (ms) for `lockPath`. Default: `DEFAULT_LOCK_STALE_MS`. */
+  lockStaleMs?: number
   /** The time limit of one ping, for the stop wait. Default {@link PING_TIMEOUT_MS}. */
   pingTimeoutMs?: number
   /**
@@ -367,6 +577,19 @@ export interface EnsureDeps {
   oldBinaries?: Set<string>
   /** The last sentence of an "old binary" error. Default: install a release. */
   oldBinaryHint?: string
+  /** Optional caller abort signal propagated through probes, lock waits, and startup polls. */
+  signal?: AbortSignal
+  /**
+   * Multi-session boot-sweep guard (should return `shouldBootSweep(sock, true)`).
+   * Only when BOTH `canBootSweep` and `readDaemonPid` are set will `ensureDaemon`
+   * attempt to kill a ping-timed-out daemon on startup, and ONLY when this
+   * returns `true` (0 live sibling leases).
+   */
+  canBootSweep?: () => boolean
+  /** Read the owning daemon PID from `<sock>.lock` (read-only) for boot sweep. */
+  readDaemonPid?: () => number | undefined
+  /** Injectable PID liveness probe for boot sweep stop escalation. Default: {@link pidAlive}. */
+  isPidAlive?: (pid: number) => boolean
 }
 
 /** The default last sentence of an "old binary" error. */
@@ -394,6 +617,11 @@ function errnoCode(e: unknown): string | undefined {
   if (e === null || typeof e !== "object") return undefined
   const code = (e as { code?: unknown }).code
   return typeof code === "string" ? code : undefined
+}
+
+/** Result returned when `deps.signal` aborted `ensureDaemon`. */
+function canceledError(): EnsureResult {
+  return { ok: false, header: "canceled", error: "canceled" }
 }
 
 /**
@@ -454,16 +682,26 @@ async function stopOldDaemon(
       }
     }
   }
-  const wait = deps.wait ?? sleep
   const socketExists = deps.socketExists ?? existsSync
   const probe = deps.probe ?? (async () => ABSENT)
   const limit = deps.stopTimeoutMs ?? STOP_TIMEOUT_MS
   const pingLimit = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
   const step = 100
   for (let t = 0; t < limit; t += step) {
-    await wait(step)
+    if (deps.signal?.aborted) return canceledError()
+    try {
+      await waitWithAbort(step, deps.wait, deps.signal)
+    } catch {
+      return canceledError()
+    }
     if (!socketExists(deps.sock)) return null
-    const r = await probe()
+    let r: ProbeResult
+    try {
+      r = await probe()
+    } catch {
+      if (deps.signal?.aborted) return canceledError()
+      return null
+    }
     if (r.kind === "absent") return null
     // A ping with no answer in time: the helper still holds the socket (it
     // is busy or it stops slowly). Count the ping time against the limit.
@@ -544,6 +782,29 @@ function identityKey(deps: EnsureDeps): string | undefined {
 }
 
 /**
+ * Attempt to sweep a wedged daemon whose `/ping` timed out on startup.
+ * Refuses to kill unless `canBootSweep()` confirms 0 live sibling leases AND
+ * `readDaemonPid()` returns a valid PID.
+ */
+async function tryBootSweepWedged(deps: EnsureDeps): Promise<boolean> {
+  if (!deps.canBootSweep || !deps.readDaemonPid) return false
+  if (!deps.canBootSweep()) return false
+  const pid = deps.readDaemonPid()
+  if (pid === undefined) return false
+  const stopOpts: StopPidOptions = {
+    ...(deps.selfPid !== undefined ? { selfPid: deps.selfPid } : {}),
+    ...(deps.stopTimeoutMs !== undefined ? { stopTimeoutMs: deps.stopTimeoutMs } : {}),
+    ...(deps.killTimeoutMs !== undefined ? { killTimeoutMs: deps.killTimeoutMs } : {}),
+    ...(deps.kill !== undefined ? { kill: deps.kill } : {}),
+    ...(deps.isPidAlive !== undefined ? { isPidAlive: deps.isPidAlive } : {}),
+    ...(deps.wait !== undefined ? { wait: deps.wait } : {}),
+    ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+  }
+  const res = await stopPidWithEscalation(pid, stopOpts)
+  return res.stopped
+}
+
+/**
  * The steps after the first ping, while the spawn lock is held.
  *
  * @param state - The ping result to act on.
@@ -553,15 +814,17 @@ async function ensureFrom(
   deps: EnsureDeps,
   need: number,
 ): Promise<EnsureResult> {
+  if (deps.signal?.aborted) return canceledError()
   const probe = deps.probe ?? (async () => ABSENT)
-  const wait = deps.wait ?? sleep
   const attempts = deps.attempts ?? 12
   const oldBinaries = deps.oldBinaries ?? OLD_BINARIES
   const key = identityKey(deps)
 
-  // H1: a ping with no answer in time while the socket file exists means a
-  // busy helper. Do not start a second helper over it, and do not kill it.
-  if (state.kind === "timeout") return busyError(deps)
+  if (state.kind === "timeout") {
+    const swept = await tryBootSweepWedged(deps)
+    if (deps.signal?.aborted) return canceledError()
+    if (!swept) return busyError(deps)
+  }
   if (state.kind === "answer") {
     const verdict = judgePing(state.info, need, deps.binary, shipped(deps))
     if (verdict === "ok") return { ok: true }
@@ -574,10 +837,22 @@ async function ensureFrom(
     const stopped = await stopOldDaemon(state.info, deps, what)
     if (stopped !== null) return stopped
   }
+  if (deps.signal?.aborted) return canceledError()
   deps.spawn?.()
   for (let i = 0; i < attempts; i++) {
-    await wait(300)
-    const r = await probe()
+    if (deps.signal?.aborted) return canceledError()
+    try {
+      await waitWithAbort(300, deps.wait, deps.signal)
+    } catch {
+      return canceledError()
+    }
+    let r: ProbeResult
+    try {
+      r = await probe()
+    } catch {
+      if (deps.signal?.aborted) return canceledError()
+      continue
+    }
     if (r.kind !== "answer") continue
     const verdict = judgePing(r.info, need, deps.binary, shipped(deps))
     if (verdict === "ok") return { ok: true }
@@ -597,11 +872,12 @@ async function ensureFrom(
  *
  * Strategy: ping first. A current helper (protocol {@link HELPER_PROTOCOL} or
  * newer, and the binary of this plugin by {@link judgePing}) is kept. A ping
- * with no answer in time gives a "busy" error (no kill, no spawn). Else take
- * the spawn lock (when `lockPath` is set) and ping again, because another
- * caller can have started a helper meanwhile. An old helper (an old protocol,
- * a lower `helperVersion`, or a rebuild at the same path) is stopped with
- * SIGTERM to the pid of its ping, then a new helper starts.
+ * with no answer in time gives a "busy" error unless a boot sweep confirms
+ * zero live sibling leases and cleanly stops the wedged PID. Else take the
+ * spawn lock (`<sock>.spawn.lock`, fail-closed) and ping again, because
+ * another caller can have started a helper meanwhile. An old helper (an old
+ * protocol, a lower `helperVersion`, or a rebuild at the same path) is stopped
+ * with SIGTERM to the pid of its ping, then a new helper starts.
  * With no answer, spawn, then ping again up to `attempts` times. The lock is
  * released on every path. Pure control flow with injected effects.
  *
@@ -609,20 +885,48 @@ async function ensureFrom(
  * @returns `{ ok: true }`, or an error with a header and a text for the user.
  */
 export async function ensureDaemon(deps: EnsureDeps): Promise<EnsureResult> {
+  if (deps.signal?.aborted) return canceledError()
   const probe = deps.probe ?? (async () => ABSENT)
   const socketExists = deps.socketExists ?? existsSync
   const need = deps.protocol ?? HELPER_PROTOCOL
   const ping = async (): Promise<ProbeResult> => (socketExists(deps.sock) ? probe() : ABSENT)
 
-  const first = await ping()
+  let first: ProbeResult
+  try {
+    first = await ping()
+  } catch {
+    return deps.signal?.aborted ? canceledError() : busyError(deps)
+  }
   if (first.kind === "answer" && judgePing(first.info, need, deps.binary, shipped(deps)) === "ok") {
     return { ok: true }
   }
-  if (first.kind === "timeout") return busyError(deps)
+  if (first.kind === "timeout" && (!deps.canBootSweep || !deps.readDaemonPid)) {
+    return busyError(deps)
+  }
   if (deps.lockPath === undefined) return ensureFrom(first, deps, need)
-  const release = await acquireLockWait(deps.lockPath)
+
+  let release: () => void
   try {
-    return await ensureFrom(await ping(), deps, need)
+    release = await acquireLockWait(
+      deps.lockPath,
+      deps.lockTimeoutMs,
+      undefined,
+      deps.lockStaleMs,
+      deps.signal,
+    )
+  } catch (e) {
+    if (deps.signal?.aborted) return canceledError()
+    if (e instanceof SpawnLockBusyError) return busyError(deps)
+    throw e
+  }
+  try {
+    let second: ProbeResult
+    try {
+      second = await ping()
+    } catch {
+      return deps.signal?.aborted ? canceledError() : busyError(deps)
+    }
+    return await ensureFrom(second, deps, need)
   } finally {
     release()
   }

@@ -11,6 +11,30 @@
  * @module lib/types
  */
 
+import type {
+  PluginLogger,
+  ToolDispose,
+  ToolRecover,
+  ToolRecoveryContext,
+  ToolRecoveryResult,
+} from "@minimal-agent/core/plugin-api/types/plugin"
+
+export type { PluginLogger, ToolDispose, ToolRecover, ToolRecoveryContext, ToolRecoveryResult }
+
+/** Passive capture health telemetry returned by `/ping` (helperVersion 4 or newer). */
+export interface PingTelemetry {
+  /** Epoch ms of the most recent successful capture, or `null` if none yet. */
+  lastCaptureOkAt?: number | null
+  /** Number of consecutive capture timeouts observed by the daemon. */
+  consecutiveTimeouts?: number
+  /** PID of an in-flight capture worker subprocess, or `null` when idle. */
+  activeWorkerPid?: number | null
+  /** Inode number of the bound UNIX domain socket. */
+  socketInode?: number
+  /** Count of live session leases in `<sock>.leases/`. */
+  leaseCount?: number
+}
+
 export interface ToolTrigger {
   type: "tool"
   name: string
@@ -26,6 +50,7 @@ export interface TUIContext {
   stdout: NodeJS.WriteStream
   stdin: NodeJS.ReadStream
   stderr: NodeJS.WriteStream
+  log?: PluginLogger
 }
 
 export type TUIResult =
@@ -36,6 +61,8 @@ export type TUIResult =
       display?: string
       displayHeader?: string
       displayFooter?: string
+      /** Machine-readable infrastructure error code triggering core's bounded `recover()` hook. */
+      infraError?: string
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }

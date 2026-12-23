@@ -65,7 +65,9 @@ enum Permissions {
         default: anchor = "Privacy_Accessibility"
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
+            onMainSync {
+                _ = NSWorkspace.shared.open(url)
+            }
         }
     }
 

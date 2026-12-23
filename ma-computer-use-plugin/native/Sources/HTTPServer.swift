@@ -1,39 +1,86 @@
 import Foundation
 
-/// A tiny HTTP/1.1 server over a UNIX domain socket. We speak HTTP-over-unix to
-/// mirror ma-chrome-cdp-plugin exactly so the bun client (`fetch(url,{unix})`)
-/// is reused verbatim. A unix socket is a filesystem object, not "network", so
-/// it never trips the macOS Local Network privacy prompt.
+/// A tiny HTTP/1.1 server over a UNIX domain socket.
 ///
-/// Deliberately minimal: one request per connection, Content-Length bodies only,
-/// no keep-alive. Each accepted connection is handled on a serial work queue
-/// because every AX call is synchronous IPC and must be serialized anyway.
+/// One request per connection, Content-Length bodies only, no keep-alive.
+/// - Single-instance lifetime `flock` on `<sock>.lock` before unlinking/binding.
+/// - Records bound `(st_dev, st_ino)` and only unlinks in `stop()` if they match.
+/// - Watches bound socket via kqueue vnode monitor (`O_EVTONLY`) plus periodic
+///   `lstat` fallback to self-exit if unlinked or replaced.
+/// - Routes `GET /ping` and `POST /ping` off the serial `work` queue so liveness
+///   never blocks behind slow captures or AX calls.
 final class HTTPServer {
     typealias Handler = (_ route: String, _ body: [String: Any]) -> (status: Int, json: Any)
+    typealias PingHandler = () -> (status: Int, json: Any)
+
+    static let maxHeaderBytes = 1 * 1024 * 1024
+    static let maxBodyBytes = 16 * 1024 * 1024
 
     private let socketPath: String
     private let handler: Handler
-    private let work = DispatchQueue(label: "dev.example.computeruse.work")
-    private var listenFD: Int32 = -1
-    private var accepting = false
+    private let pingHandler: PingHandler
+    private let onSocketLost: ((String) -> Void)?
 
-    init(socketPath: String, handler: @escaping Handler) {
+    private let work = DispatchQueue(label: "dev.example.computeruse.work")
+    private let ioQueue = DispatchQueue(label: "dev.example.computeruse.io", attributes: .concurrent)
+    private let monitorQueue = DispatchQueue(label: "dev.example.computeruse.monitor")
+    private let ioLimit = DispatchSemaphore(value: 32)
+
+    private let stateLock = NSLock()
+    private var listenFD: Int32 = -1
+    private var lockFD: Int32 = -1
+    private var accepting = false
+    private var stopped = false
+    private var hasBoundStat = false
+    private var boundDev: dev_t = 0
+    private var boundIno: ino_t = 0
+    private var vnodeSource: DispatchSourceFileSystemObject?
+    private var inodeTimer: DispatchSourceTimer?
+
+    init(
+        socketPath: String,
+        pingHandler: @escaping PingHandler,
+        onSocketLost: ((String) -> Void)? = nil,
+        handler: @escaping Handler
+    ) {
         self.socketPath = socketPath
+        self.pingHandler = pingHandler
+        self.onSocketLost = onSocketLost
         self.handler = handler
     }
 
-    /// Bind + listen. Throws a POSIXError-ish NSError on failure.
+    /// Acquire `<sock>.lock` flock, bind + listen, record inode, and start socket monitor.
     func start() throws {
-        // Ensure parent dir exists.
         let dir = (socketPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(
+        try FileManager.default.createDirectory(
             atPath: dir, withIntermediateDirectories: true)
 
-        // Remove a stale socket file.
+        // 1. Acquire exclusive non-blocking flock BEFORE touching socketPath.
+        let lockPath = Paths.lockPath(socketPath: socketPath)
+        let lfd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lfd >= 0 else {
+            throw err("open(\(lockPath)) failed: \(errnoString())")
+        }
+        if flock(lfd, LOCK_EX | LOCK_NB) != 0 {
+            let e = errno
+            close(lfd)
+            if e == EWOULDBLOCK || e == EAGAIN {
+                throw err("another daemon holds \(lockPath) (flock EWOULDBLOCK)")
+            }
+            throw err("flock(\(lockPath)) failed: \(String(cString: strerror(e)))")
+        }
+
+        var cleanupLock = true
+        defer {
+            if cleanupLock { close(lfd) }
+        }
+
+        // 2. Safe to remove stale socket file now that we hold the exclusive flock.
         unlink(socketPath)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw err("socket() failed: \(errnoString())") }
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -51,109 +98,349 @@ final class HTTPServer {
         }
 
         let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        // Tighten umask around bind() to close the chmod TOCTOU window.
+        let oldMask = umask(0o077)
         let bindResult = withUnsafePointer(to: &addr) { p -> Int32 in
             p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 bind(fd, sa, size)
             }
         }
+        let bindErrno = errno
+        umask(oldMask)
         guard bindResult == 0 else {
             close(fd)
-            throw err("bind() failed: \(errnoString())")
+            throw err("bind() failed: \(String(cString: strerror(bindErrno)))")
         }
-        // Only the user can talk to the socket.
         chmod(socketPath, 0o600)
 
         guard listen(fd, 64) == 0 else {
+            let e = errno
             close(fd)
-            throw err("listen() failed: \(errnoString())")
+            unlink(socketPath)
+            throw err("listen() failed: \(String(cString: strerror(e)))")
         }
+
+        var st = stat()
+        guard lstat(socketPath, &st) == 0 else {
+            let e = errno
+            close(fd)
+            unlink(socketPath)
+            throw err("lstat(\(socketPath)) failed: \(String(cString: strerror(e)))")
+        }
+
+        // Write daemon metadata into the locked file.
+        let meta: [String: Any] = [
+            "pid": Int(getpid()),
+            "startTime": NSNumber(value: nowEpochMs()),
+            "sockIno": NSNumber(value: UInt64(st.st_ino)),
+            "sockDev": NSNumber(value: Int64(st.st_dev)),
+        ]
+        var metaData = Json.encode(meta)
+        metaData.append(0x0a)
+        _ = ftruncate(lfd, 0)
+        _ = lseek(lfd, 0, SEEK_SET)
+        metaData.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                _ = write(lfd, base, raw.count)
+            }
+        }
+
+        cleanupLock = false
+        stateLock.lock()
         listenFD = fd
+        lockFD = lfd
+        boundDev = st.st_dev
+        boundIno = st.st_ino
+        hasBoundStat = true
         accepting = true
+        stopped = false
+        stateLock.unlock()
+
+        DaemonState.shared.setSocket(path: socketPath, inode: UInt64(st.st_ino))
+        startSocketMonitor(expectedDev: st.st_dev, expectedIno: st.st_ino)
     }
 
     /// Run the accept loop (blocks the calling thread). Call on a background thread.
     func acceptLoop() {
-        while accepting {
-            let clientFD = accept(listenFD, nil, nil)
+        var backoffUs: useconds_t = 0
+        while true {
+            let (isAccepting, fd) = currentAcceptState()
+            if !isAccepting || fd < 0 { break }
+
+            let clientFD = accept(fd, nil, nil)
             if clientFD < 0 {
-                if errno == EINTR { continue }
-                if !accepting { break }
+                let e = errno
+                if !isCurrentlyAccepting() { break }
+                if e == EINTR { continue }
+                if e == EBADF || e == EINVAL || e == ENOTSOCK { break }
+                if e == ECONNABORTED { continue }
+                // Persistent error (EMFILE/ENFILE/ENOMEM/etc.): backoff to avoid 100% CPU spin.
+                backoffUs = backoffUs == 0 ? 10_000 : min(backoffUs * 2, 250_000)
+                usleep(backoffUs)
                 continue
             }
-            work.async { [weak self] in
-                self?.serve(clientFD)
+            backoffUs = 0
+            configureClientSocket(clientFD)
+
+            ioLimit.wait()
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    close(clientFD)
+                    return
+                }
+                self.handleConnection(clientFD)
             }
         }
     }
 
     func stop() {
+        stateLock.lock()
+        if stopped {
+            stateLock.unlock()
+            return
+        }
+        stopped = true
         accepting = false
-        if listenFD >= 0 { close(listenFD) }
-        unlink(socketPath)
+        let fd = listenFD
+        listenFD = -1
+        let lfd = lockFD
+        lockFD = -1
+        let hadStat = hasBoundStat
+        let dev = boundDev
+        let ino = boundIno
+        let vsrc = vnodeSource
+        vnodeSource = nil
+        let itimer = inodeTimer
+        inodeTimer = nil
+        stateLock.unlock()
+
+        vsrc?.cancel()
+        itimer?.cancel()
+
+        if fd >= 0 {
+            _ = shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
+
+        // Only unlink if the socket at socketPath still matches our bound (st_dev, st_ino).
+        if hadStat {
+            var st = stat()
+            if lstat(socketPath, &st) == 0 && st.st_dev == dev && st.st_ino == ino {
+                unlink(socketPath)
+            }
+        }
+
+        if lfd >= 0 {
+            close(lfd)
+        }
+    }
+
+    // MARK: - Socket monitor
+
+    private func startSocketMonitor(expectedDev: dev_t, expectedIno: ino_t) {
+        var vsrc: DispatchSourceFileSystemObject?
+        let checkSocketStillOurs: () -> Bool = { [socketPath] in
+            var st = stat()
+            return lstat(socketPath, &st) == 0 && st.st_dev == expectedDev && st.st_ino == expectedIno
+        }
+        let vfd = open(socketPath, O_EVTONLY | O_CLOEXEC)
+        if vfd >= 0 {
+            let src = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: vfd,
+                eventMask: [.delete, .rename, .revoke],
+                queue: monitorQueue
+            )
+            src.setEventHandler { [weak self] in
+                guard let self, self.isCurrentlyAccepting() else { return }
+                self.onSocketLost?("socket unlinked or replaced (vnode event)")
+            }
+            src.setCancelHandler {
+                close(vfd)
+            }
+            src.resume()
+            vsrc = src
+        } else {
+            // macOS returns EOPNOTSUPP on open(S_IFSOCK, O_EVTONLY); watch the
+            // parent directory for unlink/rename writes and verify via lstat.
+            let dirPath = (socketPath as NSString).deletingLastPathComponent
+            let dfd = open(dirPath, O_EVTONLY | O_CLOEXEC)
+            if dfd >= 0 {
+                let src = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: dfd,
+                    eventMask: [.write, .delete, .rename, .revoke],
+                    queue: monitorQueue
+                )
+                src.setEventHandler { [weak self] in
+                    guard let self, self.isCurrentlyAccepting() else { return }
+                    if !checkSocketStillOurs() {
+                        self.onSocketLost?("socket unlinked or replaced (dir vnode event)")
+                    }
+                }
+                src.setCancelHandler {
+                    close(dfd)
+                }
+                src.resume()
+                vsrc = src
+            }
+        }
+
+        // Periodic lstat fallback (handles ancestor-dir rename or vnode edge cases).
+        let timer = DispatchSource.makeTimerSource(queue: monitorQueue)
+        timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.isCurrentlyAccepting() else { return }
+            if !checkSocketStillOurs() {
+                self.onSocketLost?("socket inode missing or changed (lstat check)")
+            }
+        }
+        timer.resume()
+
+        stateLock.lock()
+        if stopped {
+            stateLock.unlock()
+            vsrc?.cancel()
+            timer.cancel()
+        } else {
+            vnodeSource = vsrc
+            inodeTimer = timer
+            stateLock.unlock()
+        }
+    }
+
+    // MARK: - Thread-safe state helpers
+
+    private func currentAcceptState() -> (Bool, Int32) {
+        stateLock.lock()
+        let res = (accepting, listenFD)
+        stateLock.unlock()
+        return res
+    }
+
+    private func isCurrentlyAccepting() -> Bool {
+        stateLock.lock()
+        let res = accepting
+        stateLock.unlock()
+        return res
+    }
+
+    private func configureClientSocket(_ fd: Int32) {
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
     }
 
     // MARK: - Per-connection
 
-    private func serve(_ fd: Int32) {
-        defer { close(fd) }
-        guard let (route, body) = readRequest(fd) else {
-            writeResponse(fd, status: 400, json: ["error": "malformed request"])
+    private enum ParseResult {
+        case ok(route: String, body: [String: Any])
+        case error(status: Int, message: String)
+    }
+
+    private func handleConnection(_ fd: Int32) {
+        switch readRequest(fd) {
+        case let .error(status, message):
+            writeResponse(fd, status: status, json: ["error": message])
+            close(fd)
+            ioLimit.signal()
             return
+
+        case let .ok(route, body):
+            // Release the concurrent I/O slot once request bytes are read (or after ping).
+            if route == "ping" {
+                let result = pingHandler()
+                writeResponse(fd, status: result.status, json: result.json)
+                close(fd)
+                ioLimit.signal()
+                return
+            }
+            ioLimit.signal()
+            work.async { [weak self] in
+                defer { close(fd) }
+                guard let self else { return }
+                DaemonState.shared.beginWork()
+                defer { DaemonState.shared.endWork() }
+                let result = self.handler(route, body)
+                self.writeResponse(fd, status: result.status, json: result.json)
+            }
         }
-        let result = handler(route, body)
-        writeResponse(fd, status: result.status, json: result.json)
     }
 
     /// Read one HTTP request: request line + headers + Content-Length body.
-    private func readRequest(_ fd: Int32) -> (route: String, body: [String: Any])? {
+    private func readRequest(_ fd: Int32) -> ParseResult {
         var buffer = Data()
         var headerEnd: Range<Data.Index>?
-        // Read until we have the header terminator.
         while headerEnd == nil {
             guard let chunk = readChunk(fd), !chunk.isEmpty else { break }
             buffer.append(chunk)
             headerEnd = buffer.range(of: Data("\r\n\r\n".utf8))
-            if buffer.count > 8 * 1024 * 1024 { return nil }  // guard runaway headers
+            if buffer.count > Self.maxHeaderBytes {
+                return .error(status: 431, message: "request headers too large")
+            }
         }
-        guard let he = headerEnd else { return nil }
+        guard let he = headerEnd else {
+            return .error(status: 400, message: "malformed request")
+        }
 
         let headerData = buffer.subdata(in: buffer.startIndex..<he.lowerBound)
-        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
+            return .error(status: 400, message: "malformed request headers")
+        }
         let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else {
+            return .error(status: 400, message: "missing request line")
+        }
         let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2 else { return nil }
-        let path = String(parts[1])
-        let route = path.hasPrefix("/") ? String(path.dropFirst()) : path
+        guard parts.count >= 2 else {
+            return .error(status: 400, message: "malformed request line")
+        }
+        let rawPath = String(parts[1])
+        let pathNoQuery = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
+        let route = pathNoQuery.hasPrefix("/") ? String(pathNoQuery.dropFirst()) : pathNoQuery
 
-        // Parse Content-Length.
+        // Parse and validate Content-Length.
         var contentLength = 0
         for line in lines.dropFirst() {
             let lower = line.lowercased()
             if lower.hasPrefix("content-length:") {
-                let v = line.drop(while: { $0 != ":" }).dropFirst()
-                contentLength = Int(v.trimmingCharacters(in: .whitespaces)) ?? 0
+                let rawVal = line.drop(while: { $0 != ":" }).dropFirst()
+                    .trimmingCharacters(in: .whitespaces)
+                guard let parsedLen = Int(rawVal), parsedLen >= 0 else {
+                    return .error(status: 400, message: "invalid Content-Length")
+                }
+                if parsedLen > Self.maxBodyBytes {
+                    return .error(status: 413, message: "request body exceeds \(Self.maxBodyBytes) bytes")
+                }
+                contentLength = parsedLen
             }
         }
 
         var bodyData = buffer.subdata(in: he.upperBound..<buffer.endIndex)
         while bodyData.count < contentLength {
-            guard let chunk = readChunk(fd), !chunk.isEmpty else { break }
+            let remaining = contentLength - bodyData.count
+            guard let chunk = readChunk(fd, max: min(64 * 1024, remaining)), !chunk.isEmpty else {
+                return .error(status: 400, message: "truncated request body")
+            }
             bodyData.append(chunk)
         }
-        if bodyData.count > contentLength, contentLength > 0 {
+        if bodyData.count > contentLength {
             bodyData = bodyData.subdata(in: bodyData.startIndex..<(bodyData.startIndex + contentLength))
         }
 
         let parsed = Json.parseObject(bodyData) ?? [:]
-        return (route, parsed)
+        return .ok(route: route, body: parsed)
     }
 
     private func readChunk(_ fd: Int32, max: Int = 64 * 1024) -> Data? {
         var buf = [UInt8](repeating: 0, count: max)
-        let n = read(fd, &buf, max)
-        if n <= 0 { return nil }
-        return Data(buf[0..<n])
+        while true {
+            let n = read(fd, &buf, max)
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { return nil }
+            return Data(buf[0..<n])
+        }
     }
 
     private func writeResponse(_ fd: Int32, status: Int, json: Any) {
@@ -167,10 +454,11 @@ final class HTTPServer {
         out.append(payload)
         out.withUnsafeBytes { rawBuf in
             var off = 0
-            let base = rawBuf.bindMemory(to: UInt8.self).baseAddress!
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
             let total = rawBuf.count
             while off < total {
                 let n = write(fd, base + off, total - off)
+                if n < 0 && errno == EINTR { continue }
                 if n <= 0 { break }
                 off += n
             }
@@ -184,7 +472,9 @@ final class HTTPServer {
         case 403: return "Forbidden"
         case 404: return "Not Found"
         case 409: return "Conflict"
+        case 413: return "Payload Too Large"
         case 429: return "Too Many Requests"
+        case 431: return "Request Header Fields Too Large"
         case 500: return "Internal Server Error"
         case 503: return "Service Unavailable"
         default: return "Status"

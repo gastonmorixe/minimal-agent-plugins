@@ -314,9 +314,9 @@ describe("M3 and N1: judgePing, one test for each rule", () => {
   })
 
   test("the default version is HELPER_VERSION", () => {
-    expect(HELPER_VERSION).toBe(3)
-    expect(judgePing({ protocol: 2, helperVersion: 2, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 3, binary: BIN }, 2, BIN)).toBe("ok")
+    expect(HELPER_VERSION).toBe(4)
+    expect(judgePing({ protocol: 2, helperVersion: 3, binary: BIN }, 2, BIN)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: 4, binary: BIN }, 2, BIN)).toBe("ok")
   })
 })
 

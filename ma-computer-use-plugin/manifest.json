@@ -235,7 +235,8 @@
           "path": "./handlers/computer.ts",
           "export": "default"
         },
-        "interactive": false
+        "interactive": false,
+        "timeoutMs": 45000
       }
     ]
   },
