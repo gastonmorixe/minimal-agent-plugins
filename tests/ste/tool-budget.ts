@@ -84,8 +84,12 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  * 2026-12-15 S3 commit 5 (mailbox semantics): SubAgentsMailbox 109 to 134
  * words (M4 texts), and the isolation text drops ", with the same prompt
  * cache" (S5 step 0, -5): 7592 to 7617 words.
+ *
+ * 2026-12-23 Computer P0-3 and compact snapshot (`wait`, `batch`, `sequence`,
+ * `stopOnError`, `for`, `timeoutMs`, `pollMs`, `includeMenuBar`, `format`,
+ * `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
  */
-export const TOOL_BLOCK_WORDS = 7617
+export const TOOL_BLOCK_WORDS = 7709
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -115,7 +119,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   CloudPush: 65,
   CloudStatus: 58,
   CompactContext: 162,
-  Computer: 819,
+  Computer: 911,
   DiffViewerShowDiff: 111,
   Edit: 24,
   Fetch: 439,
@@ -454,6 +458,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "S3 M4 + M10: the lead push rule, the `to` fact that `*` reaches each sub-agent that runs now, and the `since` form are facts the model must have (review J2, J3)",
   },
+  {
+    tool: "Computer",
+    from: 647,
+    to: 911,
+    date: "2026-12-23",
+    reason:
+      "Computer P0-3 and compact snapshot: add `wait` and `batch` actions (`sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`), `includeMenuBar`, snapshot `format` modes, and multi-action `windowId` text (819 to 911)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -535,6 +547,13 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-12-15",
     reason:
       'S3 commit 5: SubAgentsMailbox 109 to 134 (M4 texts), and the isolation text drops ", with the same prompt cache" (S5 step 0, -5). See the RAISES row',
+  },
+  {
+    from: 6842,
+    to: 7709,
+    date: "2026-12-23",
+    reason:
+      "Computer P0-3 and compact snapshot: Computer 819 to 911 (+92 words for `wait`, `batch`, `sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`, `includeMenuBar`, `format`, `windowId`). See the RAISES row",
   },
 ]
 

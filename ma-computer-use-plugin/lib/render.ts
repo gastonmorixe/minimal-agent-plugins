@@ -103,6 +103,16 @@ export function summarize(route: Route, body: unknown): string {
     }
     case "type":
       return o.ok ? `typed ${o.typed ?? ""} chars` : "blocked"
+    case "wait": {
+      const target = typeof o.for === "string" ? o.for : "condition"
+      const ms = typeof o.waitedMs === "number" ? `${o.waitedMs}ms` : ""
+      return o.ok ? `${target} matched${ms ? ` in ${ms}` : ""}` : `${target} timed out`
+    }
+    case "batch": {
+      const done = typeof o.completed === "number" ? o.completed : 0
+      const total = typeof o.total === "number" ? o.total : done
+      return o.ok ? `${done}/${total} step(s)` : `failed at ${done}/${total}`
+    }
     default:
       if (o.ok === true) return o.warning ? `ok (${String(o.warning).slice(0, 40)})` : "ok"
       if ("element" in o) return "element"
@@ -110,16 +120,30 @@ export function summarize(route: Route, body: unknown): string {
   }
 }
 
+/** Replace any string `base64` field on an object with a short placeholder. */
+function redactBase64Object(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value
+  const rec = value as Record<string, unknown>
+  let changed = false
+  const out: Record<string, unknown> = { ...rec }
+  if ("base64" in out && typeof out.base64 === "string") {
+    out.base64 = `<${out.base64.length} base64 chars omitted>`
+    changed = true
+  }
+  if ("last" in out && out.last && typeof out.last === "object" && !Array.isArray(out.last)) {
+    const inner = out.last as Record<string, unknown>
+    if ("base64" in inner && typeof inner.base64 === "string") {
+      out.last = { ...inner, base64: `<${inner.base64.length} base64 chars omitted>` }
+      changed = true
+    }
+  }
+  return changed ? out : value
+}
+
 /** The model-facing content: pretty JSON, capped so a huge snapshot doesn't flood. */
 export function renderContent(body: unknown, maxChars = 24_000): string {
   // Strip base64 blobs from the readable content (they're noise to read).
-  let printable = body
-  if (body && typeof body === "object" && "base64" in (body as object)) {
-    const o = { ...(body as Record<string, unknown>) }
-    const b64 = o.base64
-    o.base64 = typeof b64 === "string" ? `<${b64.length} base64 chars omitted>` : b64
-    printable = o
-  }
+  const printable = redactBase64Object(body)
   const json = JSON.stringify(printable, null, 2)
   if (json.length <= maxChars) return json
   return `${json.slice(0, maxChars)}\n... (${json.length - maxChars} more chars truncated. Narrow the query, e.g. lower maxNodes or use find)`

@@ -612,7 +612,9 @@
                   "key",
                   "keypress",
                   "screenshot",
-                  "targets"
+                  "targets",
+                  "wait",
+                  "batch"
                 ],
                 "type": "string"
               },
@@ -669,11 +671,24 @@
                 "description": "For `snapshot`: `true` gives a flat sequence, `false` the tree. The default is `true`.",
                 "type": "boolean"
               },
+              "for": {
+                "description": "For `wait`: condition to wait for. Use `find` or `windows` filters.",
+                "enum": [
+                  "element",
+                  "gone",
+                  "title",
+                  "focused"
+                ],
+                "type": "string"
+              },
               "format": {
-                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
+                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only. For `snapshot`: `json`, `text` or `interactive`.",
                 "enum": [
                   "path",
-                  "base64"
+                  "base64",
+                  "json",
+                  "text",
+                  "interactive"
                 ],
                 "type": "string"
               },
@@ -688,6 +703,10 @@
               "identifier": {
                 "description": "For `find`: the full `AXIdentifier`. Apps frequently do not set it.",
                 "type": "string"
+              },
+              "includeMenuBar": {
+                "description": "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`.",
+                "type": "boolean"
               },
               "key": {
                 "description": "For `key` and `keypress`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
@@ -758,6 +777,10 @@
                 "description": "The app process id for `windows`, `snapshot`, `find`, `targets` and `screenshot`. For `windows`, `snapshot` and `find`, the default is the front app.",
                 "type": "number"
               },
+              "pollMs": {
+                "description": "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150.",
+                "type": "number"
+              },
               "prompt": {
                 "description": "For `perms`: if `true`, show the missing `ax` and `screen` prompts and open the permission pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission in that pane. Tell the user which permission to give.",
                 "type": "boolean"
@@ -766,13 +789,29 @@
                 "description": "For `find`: the AX role, for example `AXButton` or `AXTextField`.",
                 "type": "string"
               },
+              "sequence": {
+                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id.",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "steps": {
                 "description": "For `drag`: the number of mouse positions between the start and the end. More positions give a smoother line. The default is 20.",
                 "type": "number"
               },
+              "stopOnError": {
+                "description": "For `batch`: stop after the first error. The default is `true`.",
+                "type": "boolean"
+              },
               "text": {
                 "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. The tool does not type into a password field.",
                 "type": "string"
+              },
+              "timeoutMs": {
+                "description": "For `wait`: time limit in milliseconds, 50 to 30000. The default is 5000.",
+                "type": "number"
               },
               "title": {
                 "description": "For `find`: case-insensitive text in the `AXTitle` only. For `targets` and `screenshot`: text in the window title.",
@@ -802,7 +841,7 @@
                 "type": "number"
               },
               "windowId": {
-                "description": "For a `window` screenshot: the id from `targets` or `windows`.",
+                "description": "The window id from `targets` or `windows`, for `activate`, `snapshot`, `find`, `mouse`, `key`, `type`, `wait` or `screenshot`.",
                 "type": "number"
               },
               "x": {

@@ -29,6 +29,8 @@ export const ROUTES = [
   "keypress",
   "screenshot",
   "targets",
+  "wait",
+  "batch",
 ] as const
 
 export type Route = (typeof ROUTES)[number]
@@ -73,6 +75,26 @@ const PID_ERROR = `pid must be an integer from 1 to ${MAX_PID}.`
 /** The `screenshot` modes that the daemon knows. */
 export const SCREENSHOT_MODES = ["screen", "area", "window", "app"] as const
 
+/** The `screenshot` formats that the daemon knows. */
+export const SCREENSHOT_FORMATS = ["path", "base64"] as const
+
+/** The `snapshot` output formats that the daemon knows. */
+export const SNAPSHOT_FORMATS = ["json", "text", "interactive"] as const
+
+/** The conditions that `wait` supports. */
+export const WAIT_CONDITIONS = ["element", "gone", "title", "focused"] as const
+
+/** Maximum number of steps allowed in a single `batch` call. */
+export const MAX_BATCH_STEPS = 20
+
+/** Bounds for `wait` `timeoutMs` and `pollMs`. */
+export const MIN_WAIT_TIMEOUT_MS = 50
+export const MAX_WAIT_TIMEOUT_MS = 30_000
+export const DEFAULT_WAIT_TIMEOUT_MS = 5_000
+export const MIN_WAIT_POLL_MS = 50
+export const MAX_WAIT_POLL_MS = 1_000
+export const DEFAULT_WAIT_POLL_MS = 150
+
 /** The minimum `maxSize` (long edge, in pixels) that the daemon accepts. */
 export const MIN_MAX_SIZE = 64
 
@@ -98,6 +120,12 @@ export function screenshotError(body: Record<string, unknown>): string | null {
   if (body.windowId !== undefined && !INT_IN(body.windowId, 1, MAX_UINT32))
     return `screenshot: windowId must be an integer from 1 to ${MAX_UINT32}. ${TARGETS_HINT}`
   if (body.pid !== undefined && !INT_IN(body.pid, 1, MAX_PID)) return `screenshot: ${PID_ERROR}`
+  if (
+    body.format !== undefined &&
+    (typeof body.format !== "string" ||
+      !(SCREENSHOT_FORMATS as readonly string[]).includes(body.format))
+  )
+    return `screenshot: format '${String(body.format)}' is not known. Use ${SCREENSHOT_FORMATS.join(", ")}.`
   if (body.outputDir !== undefined && !STR(body.outputDir))
     return "screenshot: outputDir must be a directory path."
   switch (mode) {
@@ -188,9 +216,29 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
   // A pid goes to `pid_t(p)` in the daemon for each action that reads it.
   if (body.pid !== undefined && !INT_IN(body.pid, 1, MAX_PID))
     return { ok: false, error: `${action}: ${PID_ERROR}` }
+  if (body.windowId !== undefined && !INT_IN(body.windowId, 1, MAX_UINT32))
+    return {
+      ok: false,
+      error: `${action}: windowId must be an integer from 1 to ${MAX_UINT32}. ${TARGETS_HINT}`,
+    }
+  if (body.el !== undefined && !STR(body.el))
+    return { ok: false, error: `${action}: 'el' must be a non-empty string` }
+  if (body.includeMenuBar !== undefined && typeof body.includeMenuBar !== "boolean")
+    return { ok: false, error: `${action}: includeMenuBar must be a boolean` }
 
   // Per-action required-field checks.
   switch (action) {
+    case "snapshot":
+      if (
+        body.format !== undefined &&
+        (typeof body.format !== "string" ||
+          !(SNAPSHOT_FORMATS as readonly string[]).includes(body.format))
+      )
+        return {
+          ok: false,
+          error: `snapshot: format '${String(body.format)}' is not known. Use ${SNAPSHOT_FORMATS.join(", ")}.`,
+        }
+      break
     case "elementAtPoint":
       if (!NUM(body.x) || !NUM(body.y))
         return { ok: false, error: "elementAtPoint requires numeric x and y" }
@@ -253,6 +301,67 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       if (body.limit !== undefined && !INT_IN(body.limit, 1, Number.MAX_SAFE_INTEGER))
         return { ok: false, error: "targets: limit must be an integer, 1 or more." }
       break
+    case "wait": {
+      const cond = body.for
+      if (typeof cond !== "string" || !(WAIT_CONDITIONS as readonly string[]).includes(cond))
+        return {
+          ok: false,
+          error: `wait requires 'for': ${WAIT_CONDITIONS.join(", ")}.`,
+        }
+      if (
+        body.timeoutMs !== undefined &&
+        !INT_IN(body.timeoutMs, MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS)
+      )
+        return {
+          ok: false,
+          error: `wait: timeoutMs must be an integer from ${MIN_WAIT_TIMEOUT_MS} to ${MAX_WAIT_TIMEOUT_MS}.`,
+        }
+      if (body.pollMs !== undefined && !INT_IN(body.pollMs, MIN_WAIT_POLL_MS, MAX_WAIT_POLL_MS))
+        return {
+          ok: false,
+          error: `wait: pollMs must be an integer from ${MIN_WAIT_POLL_MS} to ${MAX_WAIT_POLL_MS}.`,
+        }
+      if (
+        (cond === "element" || cond === "gone") &&
+        !STR(body.role) &&
+        !STR(body.title) &&
+        !STR(body.identifier) &&
+        !STR(body.valueContains)
+      )
+        return {
+          ok: false,
+          error: `wait ${cond} requires at least one filter: role, title, identifier or valueContains.`,
+        }
+      break
+    }
+    case "batch": {
+      const rawSeq = Array.isArray(body.sequence)
+        ? body.sequence
+        : Array.isArray(body.steps)
+          ? body.steps
+          : null
+      if (!rawSeq || rawSeq.length === 0)
+        return { ok: false, error: "batch requires a non-empty 'sequence' array of steps." }
+      if (rawSeq.length > MAX_BATCH_STEPS)
+        return { ok: false, error: `batch supports at most ${MAX_BATCH_STEPS} steps.` }
+      if (body.stopOnError !== undefined && typeof body.stopOnError !== "boolean")
+        return { ok: false, error: "batch: stopOnError must be a boolean." }
+      for (let i = 0; i < rawSeq.length; i++) {
+        const step = rawSeq[i]
+        if (!step || typeof step !== "object" || Array.isArray(step))
+          return { ok: false, error: `batch step ${i} must be an object.` }
+        const stepAction = (step as Record<string, unknown>).action
+        if (typeof stepAction !== "string")
+          return { ok: false, error: `batch step ${i} is missing 'action'.` }
+        if (stepAction === "batch")
+          return { ok: false, error: `batch step ${i} cannot nest 'batch'.` }
+        if (!isRoute(stepAction))
+          return { ok: false, error: `batch step ${i} has unknown action '${stepAction}'.` }
+      }
+      body.sequence = rawSeq
+      delete body.steps
+      break
+    }
     default:
       break
   }

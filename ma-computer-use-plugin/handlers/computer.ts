@@ -31,6 +31,7 @@ import {
   sweepLeases,
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
+import { executeBatch, executeWait } from "../lib/batch.ts"
 import {
   ABSENT,
   binaryIdentityOf,
@@ -214,6 +215,10 @@ export interface HandlerDeps {
   lease?: LeaseHooks | false
   /** Override file reader for screenshot PNG attachments (for tests). */
   readFile?: (path: string) => Uint8Array
+  /** Override clock for `wait` tests. */
+  now?: () => number
+  /** Override sleep for `wait` tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
 /** Injectable dependencies for {@link recoverWithDeps}. */
@@ -399,6 +404,96 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   }
 
   applyLeaseTouch(sock, deps, env)
+
+  if (v.route === "wait" || v.route === "batch") {
+    const orchestratorDeps = {
+      socketFetch,
+      paths: { cwd: ctx.cwd },
+      ...(ctx.abort ? { signal: ctx.abort } : {}),
+      ...(deps.readFile ? { readFile: deps.readFile } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    }
+    try {
+      if (v.route === "wait") {
+        const w = await executeWait(v.body, orchestratorDeps)
+        if (w.kind === "aborted") {
+          return ctx.abort
+            ? abortedResult(ctx.abort, sock)
+            : {
+                kind: "tool_result",
+                content: "Computer: canceled",
+                is_error: true,
+                displayHeader: red("canceled"),
+              }
+        }
+        if (!w.isError) resetConsecutiveTimeouts(sock)
+        return {
+          kind: "tool_result",
+          content: renderContent(w.body),
+          is_error: w.isError,
+          displayHeader: w.isError ? red("wait") : dim("wait"),
+          displayFooter: dim(summarize("wait", w.body)),
+        }
+      }
+      const b = await executeBatch(v.body, orchestratorDeps)
+      if (b.kind === "aborted") {
+        return ctx.abort
+          ? abortedResult(ctx.abort, sock)
+          : {
+              kind: "tool_result",
+              content: "Computer: canceled",
+              is_error: true,
+              displayHeader: red("canceled"),
+            }
+      }
+      if (b.kind === "capture_timeout") {
+        const count = recordTimeout(sock)
+        return {
+          kind: "tool_result",
+          content: renderContent(b.body),
+          is_error: true,
+          infraError: "capture_timeout",
+          displayHeader: red("batch"),
+          displayFooter: dim(
+            count > 1
+              ? `${summarize(b.route, b.body)} (timeout #${count})`
+              : summarize(b.route, b.body),
+          ),
+        }
+      }
+      if (!b.isError) resetConsecutiveTimeouts(sock)
+      return {
+        kind: "tool_result",
+        content: renderContent(b.body),
+        is_error: b.isError,
+        ...(b.attachments.length > 0 ? { attachments: b.attachments } : {}),
+        displayHeader: b.isError ? red("batch") : dim("batch"),
+        displayFooter: dim(summarize("batch", b.body)),
+      }
+    } catch (e) {
+      if (ctx.abort?.aborted) {
+        return abortedResult(ctx.abort, sock)
+      }
+      if (e instanceof HelperTimeoutError) {
+        const count = recordTimeout(sock)
+        return {
+          kind: "tool_result",
+          content: `Computer: ${e.message}`,
+          is_error: true,
+          infraError: "helper_timeout",
+          displayHeader: red("helper timeout"),
+          ...(count > 1 ? { displayFooter: dim(`consecutive timeouts: ${count}`) } : {}),
+        }
+      }
+      return {
+        kind: "tool_result",
+        content: `Computer: request failed: ${e instanceof Error ? e.message : String(e)}`,
+        is_error: true,
+        displayHeader: red("request failed"),
+      }
+    }
+  }
 
   let res: { status: number; body: unknown }
   try {

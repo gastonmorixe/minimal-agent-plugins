@@ -37,7 +37,9 @@
                     "key",
                     "keypress",
                     "screenshot",
-                    "targets"
+                    "targets",
+                    "wait",
+                    "batch"
                   ],
                   "description": "Necessary. Start with `ping` or `perms`. Then use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.\n- `keypress`: the same as `key`."
                 },
@@ -194,7 +196,7 @@
                 },
                 "windowId": {
                   "type": "number",
-                  "description": "For a `window` screenshot: the id from `targets` or `windows`."
+                  "description": "The window id from `targets` or `windows`, for `activate`, `snapshot`, `find`, `mouse`, `key`, `type`, `wait` or `screenshot`."
                 },
                 "maxSize": {
                   "type": "number",
@@ -206,8 +208,37 @@
                 },
                 "format": {
                   "type": "string",
-                  "enum": ["path", "base64"],
-                  "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only."
+                  "enum": ["path", "base64", "json", "text", "interactive"],
+                  "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only. For `snapshot`: `json`, `text` or `interactive`."
+                },
+                "includeMenuBar": {
+                  "type": "boolean",
+                  "description": "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`."
+                },
+                "sequence": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "description": "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id."
+                },
+                "stopOnError": {
+                  "type": "boolean",
+                  "description": "For `batch`: stop after the first error. The default is `true`."
+                },
+                "for": {
+                  "type": "string",
+                  "enum": ["element", "gone", "title", "focused"],
+                  "description": "For `wait`: condition to wait for. Use `find` or `windows` filters."
+                },
+                "timeoutMs": {
+                  "type": "number",
+                  "description": "For `wait`: time limit in milliseconds, 50 to 30000. The default is 5000."
+                },
+                "pollMs": {
+                  "type": "number",
+                  "description": "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150."
                 },
                 "outputDir": {
                   "type": "string",

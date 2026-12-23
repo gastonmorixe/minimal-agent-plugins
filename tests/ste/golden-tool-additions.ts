@@ -218,33 +218,52 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
     tool: "Computer",
     addedProperties: [
       {
-        name: "displayId",
-        schema: {
-          type: "number",
-          description: "For `screenshot`: the stable display id from `targets`.",
-        },
-      },
-      {
-        name: "windowId",
-        schema: {
-          type: "number",
-          description: "For a `window` screenshot: the id from `targets` or `windows`.",
-        },
-      },
-      {
-        name: "maxSize",
-        schema: {
-          type: "number",
-          description:
-            "For `screenshot`: the maximum width or height in pixels, 64 or more. Set it for a small image.",
-        },
-      },
-      {
-        name: "cursor",
+        name: "includeMenuBar",
         schema: {
           type: "boolean",
+          description: "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`.",
+        },
+      },
+      {
+        name: "sequence",
+        schema: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: true,
+          },
           description:
-            "For `screenshot`: show the pointer. The default is `false` for `window` and `app`.",
+            "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id.",
+        },
+      },
+      {
+        name: "stopOnError",
+        schema: {
+          type: "boolean",
+          description: "For `batch`: stop after the first error. The default is `true`.",
+        },
+      },
+      {
+        name: "for",
+        schema: {
+          type: "string",
+          enum: ["element", "gone", "title", "focused"],
+          description: "For `wait`: condition to wait for. Use `find` or `windows` filters.",
+        },
+      },
+      {
+        name: "timeoutMs",
+        schema: {
+          type: "number",
+          description: "For `wait`: time limit in milliseconds, 50 to 30000. The default is 5000.",
+        },
+      },
+      {
+        name: "pollMs",
+        schema: {
+          type: "number",
+          description:
+            "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150.",
         },
       },
     ],
@@ -270,6 +289,7 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           "key",
           "keypress",
           "screenshot",
+          "targets",
         ],
         to: [
           "ping",
@@ -291,13 +311,19 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           "keypress",
           "screenshot",
           "targets",
+          "wait",
+          "batch",
         ],
       },
-      { property: "mode", from: ["screen", "area"], to: ["screen", "area", "window", "app"] },
+      {
+        property: "format",
+        from: ["path", "base64"],
+        to: ["path", "base64", "json", "text", "interactive"],
+      },
     ],
     reason:
-      "ma-computer-use screenshot targets: the `targets` action, the `window` and `app` modes, and 4 screenshot params",
-    date: "2026-11-27",
+      "ma-computer-use P0-3 and compact snapshot: add `wait` and `batch` actions, snapshot `format` values, `includeMenuBar`, and wait/batch params",
+    date: "2026-12-23",
   },
 ]
 
