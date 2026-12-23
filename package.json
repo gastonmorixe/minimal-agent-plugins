@@ -26,7 +26,7 @@
   },
   "type": "module",
   "dependencies": {
-    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#2d3716854d494122dfa22bc6cf870fa7b5b6f6c1"
+    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#56752a464fe5bafce9899be1dc6acb4f38c60e35"
   },
   "scripts": {
     "test": "bun test",
