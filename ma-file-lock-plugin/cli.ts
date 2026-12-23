@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install
 /**
  * `file-lock` CLI : inspect/clear cooperative file locks from the shell.
  *

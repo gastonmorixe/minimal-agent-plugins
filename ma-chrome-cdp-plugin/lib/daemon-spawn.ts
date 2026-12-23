@@ -7,7 +7,7 @@
  *
  * | | source run | compiled binary |
  * |---|---|---|
- * | argv | `[bun, <pkg>/bin/cdp-server.ts]` | `[<binary>, "__run", "ma-chrome-cdp/cdp-server"]` |
+ * | argv | `[bun, ...BUN_ISOLATION_FLAGS, <pkg>/bin/cdp-server.ts]` | `[<binary>, "__run", "ma-chrome-cdp/cdp-server"]` |
  *
  * No `bun` on PATH is assumed. The env goes through {@link daemonEnv} (core
  * `childEnv`), so `BUN_BE_BUN` never reaches the binary, which would then run

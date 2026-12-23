@@ -6,6 +6,8 @@
 
 import { describe, expect, test } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import manifest from "../manifest.json"
 
 import {
@@ -43,13 +45,13 @@ function fakeProc(opts: { stdout?: string; exitCode?: number }): SpawnedProcess 
 }
 
 describe("buildBackendArgv (selfSpawn)", () => {
-  test("source run: [execPath, <pkg>/backends/<name>.ts]", () => {
+  test("source run: [execPath, ...flags, <pkg>/backends/<name>.ts]", () => {
     expect(
       buildBackendArgv("obscura", "/p/backends/obscura.ts", {
         execPath: "/usr/bin/bun",
         standalone: false,
       }),
-    ).toEqual(["/usr/bin/bun", "/p/backends/obscura.ts"])
+    ).toEqual(["/usr/bin/bun", ...BUN_ISOLATION_FLAGS, "/p/backends/obscura.ts"])
   })
   test("compiled: [<binary>, __run, ma-fetch/<name>]", () => {
     expect(

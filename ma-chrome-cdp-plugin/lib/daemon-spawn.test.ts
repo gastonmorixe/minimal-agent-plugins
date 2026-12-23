@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import manifest from "../manifest.json"
 
 import {
@@ -11,9 +13,10 @@ import {
 } from "./daemon-spawn.ts"
 
 describe("serverArgv", () => {
-  test("source run: [execPath, <pkg>/bin/cdp-server.ts], no PATH bun", () => {
+  test("source run: [execPath, ...flags, <pkg>/bin/cdp-server.ts], no PATH bun", () => {
     expect(serverArgv("/pkg", { execPath: "/usr/bin/bun", standalone: false })).toEqual([
       "/usr/bin/bun",
+      ...BUN_ISOLATION_FLAGS,
       "/pkg/bin/cdp-server.ts",
     ])
   })
@@ -43,6 +46,8 @@ describe("daemonEnv", () => {
 describe("SERVER_PROCESS_PATTERN", () => {
   const re = new RegExp(SERVER_PROCESS_PATTERN)
   test("matches the daemon command line in both run modes", () => {
+    const source = serverArgv("/pkg", { execPath: "/usr/bin/bun", standalone: false })
+    expect(re.test(source.join(" "))).toBe(true)
     expect(re.test("/usr/bin/bun /pkg/bin/cdp-server.ts")).toBe(true)
     expect(re.test("/opt/ma __run ma-chrome-cdp/cdp-server")).toBe(true)
   })

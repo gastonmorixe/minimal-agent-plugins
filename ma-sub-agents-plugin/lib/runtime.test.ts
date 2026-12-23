@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import { DEFAULT_POLICY } from "./guard.ts"
 import {
   resolveAgentBin,
@@ -22,13 +24,13 @@ describe("resolveAgentBin", () => {
       "/x/index.ts",
     ])
   })
-  it("source run: [execPath, entry]", () => {
+  it("source run: [execPath, ...flags, entry]", () => {
     expect(
       resolveAgentBin({}, ["/usr/bin/bun", "/repo/src/index.ts", "--flag"], {
         execPath: "/usr/bin/bun",
         standalone: false,
       }),
-    ).toEqual(["/usr/bin/bun", "/repo/src/index.ts"])
+    ).toEqual(["/usr/bin/bun", ...BUN_ISOLATION_FLAGS, "/repo/src/index.ts"])
   })
   it("source run uses execPath, not argv[0]", () => {
     expect(
@@ -36,7 +38,7 @@ describe("resolveAgentBin", () => {
         execPath: "/home/u/.bun/bin/bun",
         standalone: false,
       }),
-    ).toEqual(["/home/u/.bun/bin/bun", "/repo/src/index.ts"])
+    ).toEqual(["/home/u/.bun/bin/bun", ...BUN_ISOLATION_FLAGS, "/repo/src/index.ts"])
   })
   it("compiled: just the binary, never the literal bun or the /$bunfs entry", () => {
     expect(
@@ -52,7 +54,7 @@ describe("resolveAgentBin", () => {
         execPath: "/b",
         standalone: false,
       }),
-    ).toEqual(["/b", "/e.ts"])
+    ).toEqual(["/b", ...BUN_ISOLATION_FLAGS, "/e.ts"])
   })
 })
 

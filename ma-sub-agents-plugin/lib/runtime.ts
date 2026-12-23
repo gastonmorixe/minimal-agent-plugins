@@ -33,9 +33,11 @@ export interface AgentBinOptions {
  * How to launch a child `minimal-agent`. Delegates to core's
  * `selfSpawn().agent()`, which is the single place that knows both run modes:
  *   1. `MINIMAL_AGENT_BIN` (space-separated argv) wins when set. The helper
- *      reads it from `env`, so it is applied exactly once, here.
- *   2. Source run: `[execPath, entry]`, this runtime (bun) plus the CLI entry
- *      from `argv[1]` (e.g. `[bun, /…/src/index.ts]`).
+ *      reads it from `env`, so it is applied exactly once, here. An override
+ *      that starts `bun` must carry the core `BUN_ISOLATION_FLAGS` itself.
+ *   2. Source run: `[execPath, ...BUN_ISOLATION_FLAGS, entry]`, this runtime
+ *      (bun), the flags that ignore the project's `bunfig.toml` and `.env`,
+ *      and the CLI entry from `argv[1]` (`/…/src/index.ts`).
  *   3. Compiled binary: `[execPath]`, the binary itself. `argv` there is
  *      `["bun", "/$bunfs/root/…"]`, which names no runnable file, so it is
  *      never used.

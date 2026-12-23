@@ -281,7 +281,7 @@ export const EMBEDDED_BACKENDS: ReadonlySet<string> = new Set(["macos-say"])
 /**
  * The argv that runs backend `backend` (script at `scriptPath`). Core
  * `selfSpawn().script("ma-speak/<backend>", scriptPath)`:
- * `[bun, <pkg>/backends/<backend>.ts]` from source and
+ * `[bun, ...BUN_ISOLATION_FLAGS, <pkg>/backends/<backend>.ts]` from source and
  * `[<binary>, "__run", "ma-speak/<backend>"]` compiled. No `bun` on PATH is
  * assumed in either mode.
  *

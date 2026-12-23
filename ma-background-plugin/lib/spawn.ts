@@ -29,7 +29,7 @@ export interface RunnerHandle {
 /** Everything a launch needs. The runner reads these from its env. */
 export interface LaunchSpec {
   /**
-   * The full argv that starts the runner, e.g. `[bun, /pkg/bin/runner.ts]`
+   * The full argv that starts the runner, e.g. `[bun, ...flags, /pkg/bin/runner.ts]`
    * from source or `[<binary>, "__run", "ma-bg/runner"]` compiled. Built by
    * `resolveRunnerArgv` (handler-deps).
    */

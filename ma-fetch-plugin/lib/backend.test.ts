@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import {
   buildBackendEnv,
   callBackend,
@@ -419,7 +421,11 @@ describe("callBackend - happy path", () => {
     expect(result.backend).toBe("obscura.ts")
     expect(calls).toHaveLength(1)
     // Source run: this process's own bun runs the script, never a PATH `bun`.
-    expect(calls[0].argv).toEqual([process.execPath, "/plugin/backends/obscura.ts"])
+    expect(calls[0].argv).toEqual([
+      process.execPath,
+      ...BUN_ISOLATION_FLAGS,
+      "/plugin/backends/obscura.ts",
+    ])
     expect(calls[0].env.MA_FETCH_URL).toBe("https://x")
   })
 

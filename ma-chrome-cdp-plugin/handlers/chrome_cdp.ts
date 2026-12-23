@@ -41,7 +41,7 @@ const LOG = process.env.CDP_LOG ?? "/tmp/cdp-server.log"
  * streams if the log file can't be opened.
  */
 function spawnDaemon(packageDir: string): void {
-  // Source: [bun, <pkg>/bin/cdp-server.ts]. Compiled: [<binary>, __run, ...].
+  // Source: [bun, ...flags, <pkg>/bin/cdp-server.ts]. Compiled: [<binary>, __run, ...].
   const [cmd, ...args] = serverArgv(packageDir)
   let logFd: number | undefined
   try {

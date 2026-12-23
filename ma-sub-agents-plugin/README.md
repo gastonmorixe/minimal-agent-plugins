@@ -354,6 +354,11 @@ The supervisor also publishes presence rows (the lead and each worker) to
 | `MINIMAL_AGENT_BIN`                     | self         | The argv used to launch a worker (space-separated). Default: this same binary. |
 | `MINIMAL_AGENT_LEAD_WATCH_MS`           | `2000`       | Poll interval of the worker-side lead watch, in ms (floor 50).                 |
 
+If `MINIMAL_AGENT_BIN` starts `bun`, put
+`--config=/dev/null --no-env-file --no-install` before the script path. Without
+these flags, Bun runs the `bunfig.toml` preload and reads the `.env` of the
+project where the worker starts.
+
 The lead sets these for each worker. Do not set them by hand:
 `MINIMAL_AGENT_SUBAGENT_DEPTH`, `MINIMAL_AGENT_SUBAGENT_LEAD`,
 `MINIMAL_AGENT_SUBAGENT_ID`, `MINIMAL_AGENT_SUBAGENT_RESULT_PATH`,

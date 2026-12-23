@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import { RUNNER_SCRIPT_ID, resolveRunnerArgv, runnerPathFor } from "./handler-deps.ts"
 
 const PKG = "/plugins/ma-background-plugin"
@@ -21,9 +23,10 @@ describe("resolveRunnerArgv", () => {
     expect(manifest.scripts.runner).toBe("./bin/runner.ts")
   })
 
-  test("source run: [bun, <pkg>/bin/runner.ts]", () => {
+  test("source run: [bun, ...flags, <pkg>/bin/runner.ts]", () => {
     expect(resolveRunnerArgv(PKG, {}, { execPath: "/usr/bin/bun", standalone: false })).toEqual([
       "/usr/bin/bun",
+      ...BUN_ISOLATION_FLAGS,
       RUNNER,
     ])
   })
@@ -34,7 +37,7 @@ describe("resolveRunnerArgv", () => {
     ).toEqual(["/usr/local/bin/minimal-agent", "__run", "ma-bg/runner"])
   })
 
-  test("MINIMAL_AGENT_BG_RUNTIME wins in both modes, followed by the runner path", () => {
+  test("MINIMAL_AGENT_BG_RUNTIME wins in both modes, then the runner path, with no flags added", () => {
     const env = { MINIMAL_AGENT_BG_RUNTIME: " /opt/bun  run " }
     for (const standalone of [false, true]) {
       expect(resolveRunnerArgv(PKG, env, { execPath: "/x", standalone })).toEqual([
@@ -52,10 +55,10 @@ describe("resolveRunnerArgv", () => {
         { MINIMAL_AGENT_BG_RUNTIME: "  " },
         { execPath: "/b", standalone: false },
       ),
-    ).toEqual(["/b", RUNNER])
+    ).toEqual(["/b", ...BUN_ISOLATION_FLAGS, RUNNER])
   })
 
-  test("defaults to this process: bun + the runner path from source", () => {
-    expect(resolveRunnerArgv(PKG, {})).toEqual([process.execPath, RUNNER])
+  test("defaults to this process: bun, the flags and the runner path from source", () => {
+    expect(resolveRunnerArgv(PKG, {})).toEqual([process.execPath, ...BUN_ISOLATION_FLAGS, RUNNER])
   })
 })

@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install
 
 /**
  * Static preview of the ma-slash-menu overlay in a handful of states.

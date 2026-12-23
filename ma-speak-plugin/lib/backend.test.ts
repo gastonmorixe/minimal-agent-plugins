@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
+import { BUN_ISOLATION_FLAGS } from "@minimal-agent/core/plugin-api/utils/self-spawn"
+
 import manifest from "../manifest.json"
 
 import {
@@ -21,13 +23,13 @@ import { defaultConfig } from "./config.ts"
 // ---------------------------------------------------------------------------
 
 describe("buildBackendArgv (selfSpawn)", () => {
-  test("source run: [execPath, <pkg>/backends/<name>.ts]", () => {
+  test("source run: [execPath, ...flags, <pkg>/backends/<name>.ts]", () => {
     expect(
       buildBackendArgv("macos-say", "/p/backends/macos-say.ts", {
         execPath: "/usr/bin/bun",
         standalone: false,
       }),
-    ).toEqual(["/usr/bin/bun", "/p/backends/macos-say.ts"])
+    ).toEqual(["/usr/bin/bun", ...BUN_ISOLATION_FLAGS, "/p/backends/macos-say.ts"])
   })
   test("compiled: [<binary>, __run, ma-speak/<name>]", () => {
     expect(
@@ -77,7 +79,7 @@ describe("spawnSpeech - run modes", () => {
       },
     )
     expect(res.ok).toBe(true)
-    expect(calls).toEqual([["/usr/bin/bun", "/pkg/backends/macos-say.ts"]])
+    expect(calls).toEqual([["/usr/bin/bun", ...BUN_ISOLATION_FLAGS, "/pkg/backends/macos-say.ts"]])
   })
 
   test("compiled: __run ma-speak/macos-say with no script file on disk", () => {
