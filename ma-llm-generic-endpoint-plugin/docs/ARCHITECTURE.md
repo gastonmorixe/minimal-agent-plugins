@@ -8,7 +8,7 @@ Source of truth files:
 2. `models-probe.ts` (`modelsEndpointFor`, `buildModelsProbeHeaders`, `extractModelLimits`, `fetchGenericEndpointModelLimits`)
 3. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `DeltaSessionState`, `buildDeltaEnvelope`, `commitDeltaTurn`, `markDeltaDirty`)
 4. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, EOF `delta.done` capture)
-5. `delta-errors.ts` (`cacheCapacityError`, `deltaFrameError`)
+5. `delta-errors.ts` (`deltaFrameError`)
 6. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
 7. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
 
@@ -203,7 +203,7 @@ Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `r
 1. If `state` is absent, `state.dirty` is `true`, or `state.serverPrefixLen <= 0`, returns `{ prefixLen: 0, prefixHash: "" }`.
 2. Checks the current head: if `messages.length >= state.serverPrefixLen`, `sentLen <= messages.length`, and every message in `messages[0..sentLen)` matches `state.sentFingerprints`, accepts either:
    a. Exact length match (`serverPrefixLen === sentLen`), or
-   b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact text equality against `expectedAssistantText`, and the same tool calls as `expectedToolCalls`: position, id, name, and arguments. Arguments are compared as parsed JSON, so key order and spaces do not count. Arguments that do not parse (also an empty string) are different.
+   b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact text equality against `expectedAssistantText`, and the same tool calls as `expectedToolCalls`: position, id, name, and arguments. Arguments are compared as parsed JSON, so key order and spaces do not count. Arguments that do not parse are different. An empty argument text also does not parse, so a provider that sends `""` for a tool with no parameters costs a larger resend after that call: from an earlier checkpoint, or the full history. A call with no `index` counts as index 0, as in the proxy. Two such calls in one reply never match, because the proxy joins them into one call and core keeps the first id and name.
 3. If head matching fails (for example after a conversation rewind), sorts `state.checkpoints` by `cpLen` descending and picks the longest `cpLen` where `0 < cpLen <= messages.length`, `cpLen <= sentLen`, and `messages[0..cpLen)` matches `state.sentFingerprints`.
 4. Otherwise falls back to `{ prefixLen: 0, prefixHash: "" }` (full resend).
 
@@ -222,7 +222,7 @@ A proxy that cannot store a complete reply sends `delta.done` with `prefix_len: 
 
 ## Retry Allowlist (`onRetryableError`)
 
-`conflictCode(status, body)` extracts `parsed?.error?.code ?? parsed?.error?.type ?? "http_${status}"` from the JSON response body. `openAIChatDeltaCodec.onRetryableError` allows inline retries strictly for the four delta-proxy conflicts below (bounded by `MAX_INLINE_RETRIES = 2` in `adapter.ts`). Only older proxies send `turn_in_flight`. A new proxy waits, then serves the turn and stores nothing:
+`conflictCode(status, body)` extracts `parsed?.error?.code ?? parsed?.error?.type ?? "http_${status}"` from the JSON response body. `openAIChatDeltaCodec.onRetryableError` allows inline retries strictly for the four delta-proxy conflicts below (bounded by `MAX_INLINE_RETRIES = 2` in `adapter.ts`). Only older proxies (v0.1.x) send `turn_in_flight`. A new proxy waits, then serves the turn and stores nothing:
 
 |                HTTP Status | Error Code        | Condition       | Action Taken                                                                                                                                          |
 | -------------------------: | ----------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -235,18 +235,18 @@ A proxy that cannot store a complete reply sends `delta.done` with `prefix_len: 
 
 Because non-delta `422` responses (such as upstream schema or parameter validation errors without `code: "media_missing"`) are not in the allowlist, they never trigger redundant retries or wipe session prefix state.
 
-## Cache Errors and Incomplete Streams (`delta-errors.ts`)
+## Stream Errors and Incomplete Streams (`delta-errors.ts`)
 
-The codec puts a core error class on each failure. Core decides on the repeat. The codec has no retry loop for these errors. Only older proxies send `503 cache_unavailable` and `507 cache_capacity`: a new proxy completes the turn and stores nothing.
+The codec puts a core error class on each failure. Core decides on the repeat. The codec has no retry loop for these errors.
 
 | Failure                                                    | Class       | Effect in core                                                                                           |
 | ---------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `503 cache_unavailable`                                    | `transient` | Retry with backoff.                                                                                      |
-| `507 cache_capacity`, or an SSE frame with that code       | `permanent` | The run stops as `waiting`. The message says to update the delta proxy.                                  |
 | SSE `error` frame: a rate limit, or not transient in core  | From core   | `classifyUpstreamError` decides, for example `insufficient_quota` is `permanent`.                        |
 | SSE `error` frame with any other code                      | `transient` | Retry on the mid-stream curve: at least 1 s, exponential, 60 s ceiling. Core has no attempt limit.       |
 | EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`. |
 | EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                      |
+
+The SSE `error` rows apply before a `finish_reason`. After a `finish_reason` the reply is complete: an error frame or a transport error ends the stream, the codec keeps the reply, commits no prefix and leaves the session `dirty`, so the next turn is a full resend. An abort of `req.signal` (user or watchdog) still throws.
 
 An SSE `error` frame arrives after the provider ran, so each repeat can be a billed call. A stream with only one of `finish_reason` and `delta.done` is complete: a plain passthrough sends no `delta.done`, and some upstreams send no `finish_reason`.
 
@@ -259,6 +259,6 @@ Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta
    b. If magic does not match (for example when the HTTP transport already decoded gzip), replays the raw plaintext bytes without double-inflating.
    c. If reading fails during sniffing, cancels `source` and releases its lock before rethrowing.
 2. **CRLF/LF line framing and buffer cap:** Decodes chunks with `TextDecoder({ stream: true })`, enforces `MAX_SSE_BUFFER_LENGTH` (5 MiB, throwing `stream_error` on overflow), splits on `\n`, strips optional trailing `\r`, and processes lines starting with `data:`. Flushes any remaining decoder bytes and parses a final unterminated line at EOF.
-3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. An object with a non-null `error` throws `deltaFrameError`. All other parsed JSON objects yield as `OpenAIChatChunk` into `observedChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
+3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. An object with a non-null `error` throws `deltaFrameError` (the codec drops it after a `finish_reason`). All other parsed JSON objects yield as `OpenAIChatChunk` into `observedChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
 4. **Early-exit cancellation:** Tracks `let eof = false`, set only when `reader.read()` returns `{ done: true }`. In `finally`, if `!eof` (consumer break, abort, or error), calls `await reader.cancel()` (which propagates to the underlying stream through `replayStream.cancel`) and always calls `reader.releaseLock()`.
 5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `observedChunks()` accumulates `streamedText` and `streamedToolCalls` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.

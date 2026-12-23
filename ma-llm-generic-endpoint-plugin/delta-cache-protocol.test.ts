@@ -84,7 +84,12 @@ function chunk(delta: Record<string, unknown>, finishReason: string | null = nul
 }
 
 /** One streamed tool call delta. */
-function call(index: number, id: string | undefined, name: string | undefined, args: string) {
+function call(
+  index: number | undefined,
+  id: string | undefined,
+  name: string | undefined,
+  args: string,
+) {
   return chunk({ tool_calls: [{ index, id, function: { name, arguments: args } }] })
 }
 
@@ -334,6 +339,48 @@ describe("P2: the last assistant message is compared before a resume", () => {
     await streamTools(calls)
     expect((await resumeWith(own(3), toolResult("c1"))).prefix_len).toBe(2)
   })
+
+  it("resumes after each tool call of a provider that sends no index", async () => {
+    const history = [user("a")]
+    const prefixes: number[] = []
+    for (let n = 0; n < 5; n++) {
+      const id = `c${n}`
+      const calls = [
+        call(undefined, id, "Read", '{"n":'),
+        call(undefined, undefined, undefined, `${n}}`),
+      ]
+      const { first } = await turn(history, toolReply(calls, done(2 * n + 2, `h${n}`)))
+      prefixes.push(first.prefix_len)
+      history.push(toolUse(id, "Read", { n }), toolResult(id))
+    }
+    expect(prefixes).toEqual([0, 2, 4, 6, 8])
+  })
+
+  // The proxy stores calls with no index as one call at position 0: the last
+  // id, and the joined names and arguments. Core keeps the first id and name.
+  const NO_INDEX: Array<[string, string[]]> = [
+    [
+      "with no index",
+      [call(undefined, "c1", "Read", '{"n":1}'), call(undefined, "c2", "Read", '{"n":2}')],
+    ],
+    [
+      "with no index and one argument text",
+      [call(undefined, "c1", "Read", "{}"), call(undefined, "c2", "Read", "")],
+    ],
+    [
+      "where only the first has an index",
+      [call(0, "c1", "Read", "{}"), call(undefined, "c2", "Read", "{}")],
+    ],
+  ]
+  for (const [name, calls] of NO_INDEX) {
+    it(`does not resume after two calls ${name}`, async () => {
+      const { response } = await streamTools(calls)
+      const own: Message = { role: "assistant", content: response.blocks as Message["content"] }
+      const next = await resumeWith(own, toolResult("c1"))
+      expect(next.prefix_len).toBe(2)
+      expect(next.prefix_hash).toBe("h1")
+    })
+  }
 
   it("does not throw on arguments that are too deep to compare", async () => {
     const depth = 90_000

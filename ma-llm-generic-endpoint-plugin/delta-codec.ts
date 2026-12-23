@@ -16,9 +16,10 @@
  *   is complete but not stored: the next turn is a full resend.
  * - 409 `session_unknown` / `prefix_mismatch`, 422 `media_missing`. The codec
  *   recovers from these inline.
- * - Older proxies only: 409 `turn_in_flight`, 503 `cache_unavailable`
- *   (temporary) and 507 `cache_capacity` (permanent).
+ * - Older proxies only (v0.1.x): 409 `turn_in_flight`.
  * - After the headers, a failure is an SSE `error` frame with no `delta.done`.
+ *   After a `finish_reason` the reply is complete, so a failure there ends the
+ *   stream, and the next turn is a full resend.
  *
  * @module llm/providers/generic-endpoint/delta-codec
  */
@@ -56,7 +57,7 @@ import type {
 import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
-import { CACHE_CAPACITY, cacheCapacityError, TERMINAL_LESS_TAG } from "./delta-errors.ts"
+import { TERMINAL_LESS_TAG } from "./delta-errors.ts"
 import { parseDeltaSse } from "./delta-sse.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
@@ -873,21 +874,35 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     let deltaDone: DeltaDone | undefined
     let streamedText = ""
     const streamedToolCalls = new Map<number, StreamedToolCall>()
+    let finished = false
     let committed = false
 
     async function* observedChunks(): AsyncIterable<OpenAIChatChunk> {
       const encoding = response.headers?.get("content-encoding")
-      for await (const chunk of parseDeltaSse(body, encoding, (done) => {
-        deltaDone = done
-      })) {
-        const delta = chunk.choices?.[0]?.delta
-        if (typeof delta?.content === "string") {
-          streamedText += delta.content
+      try {
+        for await (const chunk of parseDeltaSse(body, encoding, (done) => {
+          deltaDone = done
+        })) {
+          const choice = chunk.choices?.[0]
+          const delta = choice?.delta
+          if (typeof delta?.content === "string") {
+            streamedText += delta.content
+          }
+          if (Array.isArray(delta?.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              // Some providers send no `index`. The proxy then uses 0.
+              addToolCallDelta(streamedToolCalls, { ...tc, index: tc.index ?? 0 })
+            }
+          }
+          if (choice?.finish_reason) finished = true
+          yield chunk
         }
-        if (Array.isArray(delta?.tool_calls)) {
-          for (const tc of delta.tool_calls) addToolCallDelta(streamedToolCalls, tc)
-        }
-        yield chunk
+      } catch (err) {
+        // After a `finish_reason` the reply is complete and billed: keep it.
+        // An abort (user or watchdog) stays an abort.
+        if (!finished || req.signal?.aborted) throw err
+        // Commit nothing: the next turn is a full resend.
+        deltaDone = undefined
       }
     }
 
@@ -938,7 +953,6 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
 
   classifyError(status: number, body: string) {
     const upstreamCode = conflictCode(status, body)
-    if (upstreamCode === CACHE_CAPACITY) return cacheCapacityError(String(status), body)
     return tagUpstreamError(
       new Error(`Delta proxy ${status}: ${body}`),
       classifyUpstreamError({ httpStatus: status, upstreamCode }),

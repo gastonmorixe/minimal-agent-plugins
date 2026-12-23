@@ -1,5 +1,5 @@
 /**
- * Delta-proxy cache errors, incomplete streams, and `cache_durable`.
+ * Delta-proxy stream errors, incomplete streams, and `cache_durable`.
  *
  * Each turn runs through the core stream assembler, and each failure through
  * the core retry policy and stop table. So the tests check what the agent loop
@@ -160,32 +160,8 @@ afterEach(() => {
   }
 })
 
-describe("cache errors of older proxies before the headers", () => {
-  it("507 cache_capacity stops the run and names the cause and the remedy", async () => {
-    const { error, calls } = await runTurn(reply(errorBody("cache_capacity"), 507))
-    expect(calls).toBe(1)
-    expect(loopDecision(error)).toMatchObject({ kind: "stop", outcome: "waiting" })
-    expect(error?.message).toContain("507")
-    expect(error?.message).toContain("cache_capacity")
-    expect(error?.message).toContain("proxy detail")
-    expect(error?.message).toMatch(/update the delta proxy/i)
-  })
-
-  it("503 cache_unavailable stays transient", async () => {
-    const { error, calls } = await runTurn(reply(errorBody("cache_unavailable"), 503))
-    expect(calls).toBe(1)
-    expect(classified(error).errorClass).toBe("transient")
-    expect(loopDecision(error).kind).toBe("retry")
-  })
-})
-
 describe("delta SSE error frames", () => {
-  const RETRYABLE = [
-    "cache_unavailable",
-    "upstream_timeout",
-    "upstream_error",
-    "upstream_too_large",
-  ]
+  const RETRYABLE = ["upstream_timeout", "upstream_error", "upstream_too_large"]
 
   for (const code of RETRYABLE) {
     it(`${code} fails the turn, stays recoverable, and waits before a repeat`, async () => {
@@ -203,28 +179,6 @@ describe("delta SSE error frames", () => {
       expect(getDeltaSession(SID)?.inFlight).toBe(false)
     })
   }
-
-  it("fails the turn when the commit fails after a complete answer", async () => {
-    const body = sse(TEXT, STOP, "[DONE]", errorBody("cache_unavailable"))
-    const { error, response } = await runTurn(reply(body))
-    expect(response).toBeUndefined()
-    expect(error?.code).toBe("cache_unavailable")
-    expect(loopDecision(error).kind).toBe("retry")
-  })
-
-  it("stays recoverable after a complete tool call", async () => {
-    const body = sse(TOOL, TOOL_STOP, "[DONE]", errorBody("cache_unavailable"))
-    const { error, response } = await runTurn(reply(body))
-    expect(response).toBeUndefined()
-    expect(loopDecision(error).kind).toBe("retry")
-  })
-
-  it("cache_capacity stops the run and names the remedy", async () => {
-    const { error } = await runTurn(reply(sse(TEXT, STOP, "[DONE]", errorBody("cache_capacity"))))
-    expect(loopDecision(error)).toMatchObject({ kind: "stop", outcome: "waiting" })
-    expect(error?.code).toBe("cache_capacity")
-    expect(error?.message).toMatch(/update the delta proxy/i)
-  })
 
   it("reads an error frame with no final newline", async () => {
     const { error } = await runTurn(reply(`data: ${errorBody("upstream_error")}`))
@@ -253,6 +207,85 @@ describe("delta SSE error frames", () => {
     const { response } = await runTurn(reply(body))
     expect(response?.text).toBe("hi")
     expect(response?.stopReason).toBe("end_turn")
+  })
+})
+
+describe("P3: a fault after a finish_reason", () => {
+  /** A body that sends `text`, then fails with `fault`. */
+  function broken(text: string, fault: unknown): NetworkResponse {
+    let sent = false
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent) return controller.error(fault)
+        sent = true
+        controller.enqueue(new TextEncoder().encode(text))
+      },
+    })
+    return { ...reply(""), body }
+  }
+  const LATE_ERROR = errorBody("upstream_error")
+  const CUT = () => new Error("socket closed")
+
+  function expectNoPrefix(): void {
+    expect(getDeltaSession(SID)).toMatchObject({
+      dirty: true,
+      inFlight: false,
+      serverPrefixLen: 0,
+    })
+  }
+
+  const FAULTS: Array<[string, (...payloads: unknown[]) => NetworkResponse]> = [
+    ["an SSE error frame", (...p) => reply(sse(...p, LATE_ERROR))],
+    ["a transport error", (...p) => broken(sse(...p), CUT())],
+  ]
+  for (const [name, faulty] of FAULTS) {
+    it(`${name} keeps a complete text reply and commits nothing`, async () => {
+      for (const end of [[STOP], [STOP, "[DONE]"]]) {
+        const { response, error, calls } = await runTurn(faulty(TEXT, ...end))
+        expect(error).toBeUndefined()
+        expect(calls).toBe(1)
+        expect(response).toMatchObject({ text: "hi", stopReason: "end_turn", stopDetails: null })
+        expectNoPrefix()
+      }
+    })
+
+    it(`${name} keeps a complete tool call`, async () => {
+      const { response, error } = await runTurn(faulty(TOOL, TOOL_STOP))
+      expect(error).toBeUndefined()
+      expect(response?.stopReason).toBe("tool_use")
+      expect(response?.blocks).toMatchObject([{ type: "tool_use", id: "call_a", name: "Read" }])
+      expectNoPrefix()
+    })
+
+    it(`${name} before the finish_reason still fails the turn`, async () => {
+      const { response, error } = await runTurn(faulty(TEXT))
+      expect(response).toBeUndefined()
+      expect(error).toBeDefined()
+      expectNoPrefix()
+    })
+
+    it(`${name} after delta.done commits nothing`, async () => {
+      const { response } = await runTurn(faulty(TEXT, STOP, "[DONE]", deltaDone()))
+      expect(response?.text).toBe("hi")
+      expectNoPrefix()
+    })
+  }
+
+  it("a user abort stays an abort", async () => {
+    const abort = new AbortController()
+    const reason = new DOMException("Aborted", "AbortError")
+    abort.abort(reason)
+    const events = openAIChatDeltaCodec.translateStream({
+      body: broken(sse(TEXT, STOP), reason).body as ReadableStream<Uint8Array>,
+      response: reply(""),
+      req: { modelId: "delta-model", messages: [], signal: abort.signal },
+      model: MODEL,
+      ctx: { auth: { kind: "custom", headers: {} }, sessionId: SID },
+    })
+    const read = async () => {
+      for await (const _ of events) void _
+    }
+    await expect(read()).rejects.toBe(reason)
   })
 })
 
