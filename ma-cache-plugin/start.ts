@@ -43,9 +43,9 @@ import {
 } from "@minimal-agent/core/plugin-api"
 
 import type { CacheDiagData, RequestFacts } from "./detector.ts"
-import { CacheAnomalyDetector, type CacheWarnSink } from "./detector.ts"
-import { isStreakMilestone } from "./detector.ts"
-import { CacheSummaryTracker, STRATEGY_AFTER, classifyMiss } from "./summary.ts"
+import { CacheAnomalyDetector, type CacheWarnSink, isStreakMilestone } from "./detector.ts"
+import strategyMd from "./prompts/strategy.md" with { type: "text" }
+import { type CacheRates, CacheSummaryTracker, STRATEGY_AFTER } from "./summary.ts"
 import { createWireWatch, type WireObserver, type WireRequest } from "./wire-watch.ts"
 
 /** The slice of the fragment context this module reads. */
@@ -57,9 +57,12 @@ export interface StartContext {
   host?: {
     network?: { observe(observer: WireObserver): () => void }
     models?: {
-      find(
-        idOrAlias: string,
-      ): { capabilities?: { caching?: { minPrefixTokens?: number } } } | undefined
+      find(idOrAlias: string):
+        | {
+            capabilities?: { caching?: { minPrefixTokens?: number } }
+            pricing?: { cacheWriteUSD: number; cacheWrite1hUSD?: number }
+          }
+        | undefined
     }
   }
 }
@@ -174,23 +177,14 @@ export function start(ctx: StartContext): (() => void) | undefined {
   // One summary tracker for each session id (todo 009): the session shows
   // ONE summary, not one warning for each turn.
   const trackers = new Map<string, CacheSummaryTracker>()
-  const trackerFor = (sessionId: string, model: string): CacheSummaryTracker => {
+  // A ModelInfo pricing object has exactly the CacheRates fields; a model
+  // switch inside one session then gives each miss its own rate.
+  const ratesFor = (model: string): CacheRates | undefined => models?.find(model)?.pricing
+  const trackerFor = (sessionId: string): CacheSummaryTracker => {
     const k = sessionId || "\u0000"
     let t = trackers.get(k)
     if (!t) {
-      const rate = models?.find(model)?.pricing
-      t = new CacheSummaryTracker(
-        rate
-          ? {
-              rates: {
-                cacheWriteUSD: rate.cacheWriteUSD,
-                ...(rate.cacheWrite1hUSD !== undefined
-                  ? { cacheWrite1hUSD: rate.cacheWrite1hUSD }
-                  : {}),
-              },
-            }
-          : {},
-      )
+      t = new CacheSummaryTracker({ ratesFor })
       trackers.set(k, t)
     }
     return t
@@ -210,9 +204,8 @@ export function start(ctx: StartContext): (() => void) | undefined {
         minPrefixTokens: (model) => models?.find(model)?.capabilities?.caching?.minPrefixTokens,
         onBreak: (payload: CacheBreakPayload) => {
           ctx.emit?.(CACHE_DID_BREAK, payload)
-          const tracker = trackerFor(payload.sessionId, payload.model)
+          const tracker = trackerFor(payload.sessionId)
           const summary = tracker.add(payload)
-          const category = classifyMiss(payload)
           // The saved strategy change: one log line when 3 fixable misses had
           // the same cause. Never a resend; the next session reads it.
           const change = tracker.strategyChange()
@@ -222,7 +215,6 @@ export function start(ctx: StartContext): (() => void) | undefined {
               count: change.count,
               strategy: change.strategy,
             })
-            ctx.emit?.(CACHE_DID_SUMMARY, summary)
           }
           // A miss is a cost, never an error. The one summary goes out at the
           // milestones (1, 3, 10, 30, ...); it is loud only for a fixable miss
@@ -237,7 +229,6 @@ export function start(ctx: StartContext): (() => void) | undefined {
           }
           // The full fields stay in the break event and the diagnostics.
           ctx.log.notice?.(BREAK_SOURCE, payload.message, breakDiagData(payload))
-          void category
         },
         history: { sessionId: sessionKeyOf(req), model: snapshot.model, origin: originOf(req) },
       })
@@ -261,8 +252,6 @@ export function start(ctx: StartContext): (() => void) | undefined {
   }
 }
 
-
-
 /**
  * Route per-turn miss warnings (todo 009) to info: a miss is a cost, not an
  * error. The one summary notice at milestones is the only loud signal, and it
@@ -273,17 +262,16 @@ function missQuietSink(log: StartContext["log"]): CacheWarnSink {
   return {
     warn(source, message, sd) {
       const code = sd?.code
-      if (code === "prefix_changed" || code === "server_miss") log.info?.(source, message, sd)
-      else log.warn(source, message, sd)
+      if (code === "prefix_changed" || code === "server_miss") {
+        ;(log.info ?? log.warn)(source, message, sd)
+      } else log.warn(source, message, sd)
     },
     ...(log.info ? { info: log.info.bind(log) } : {}),
     ...(log.breakEvent ? { breakEvent: log.breakEvent.bind(log) } : {}),
   }
 }
 /** The structured data of a summary diagnostic. */
-export function summaryDiagData(
-  s: CacheSummaryPayload,
-): Record<string, string | number | boolean> {
+export function summaryDiagData(s: CacheSummaryPayload): Record<string, string | number | boolean> {
   return {
     misses: s.misses,
     tokensLost: s.tokensLost,
@@ -294,9 +282,16 @@ export function summaryDiagData(
   }
 }
 
-/** One log line for a saved strategy change. */
+/**
+ * One log line for a saved strategy change. The fixed words live in
+ * `prompts/strategy.md`, so the STE gate reads them.
+ */
 export function strategyLine(c: { cause: string; count: number; strategy: string }): string {
-  return `Cache: strategy changed to ${c.strategy} after ${c.count} misses with cause ${c.cause}`
+  return strategyMd
+    .trim()
+    .replaceAll("%%strategy%%", () => c.strategy)
+    .replaceAll("%%count%%", () => String(c.count))
+    .replaceAll("%%cause%%", () => c.cause)
 }
 /** Prompt fragment entry. Returns no prompt text. */
 export default function startFragment(ctx: StartContext): string {

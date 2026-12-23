@@ -184,6 +184,50 @@ request.
   and worse, the footer uses notice only for `recovery`). It shows breaks
   from the bus event, so a break is not shown two times.
 
+## Cache-miss summary (todo 009)
+
+Each break is sorted into one of four action groups (`CacheMissCategory`):
+
+| Group      | Breaks                                                                                                                                                              | Action                                                                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `fixable`  | `prefix_changed` with `changed` message or thinking (or no diff shown); a large `thinking_older_entry` or `thinking_lookback` (`actionable` true)                   | After 3 misses with the same cause, change the strategy and save it. One log line. Loud notice only here, and only with a real cost. |
+| `expected` | `prefix_changed` with `changed` tools, system, tools_system, options or shorter; the small normal thinking removal (`thinking_older_entry` with `actionable` false) | Accept. Info line only.                                                                                                              |
+| `external` | `ttl_expired`; `server_miss`                                                                                                                                        | Accept. Record it quietly.                                                                                                           |
+| `unknown`  | `unknown`                                                                                                                                                           | Accept. The full diagnostics stay in the break event and the `cache.break` diagnostic.                                               |
+
+The plugin counts the misses of each session and sends ONE `cache.didSummary`
+bus event and ONE `cache.summary` diagnostic at the milestones 1, 3, 10, 30,
+100, ... of the session, not one warning for each turn. The summary is loud
+(a warning) only when a `fixable` miss costs at least `0.5` USD, the default
+of `realCostUSD`. Every other summary is a notice (info). A missing model
+rate gives no cost, so the summary is never loud for that model.
+
+The per-turn `cache.anomaly` lines for `prefix_changed` and `server_miss` go
+to info: a miss is a cost, not an error. The cold codes
+(`markers_ignored_cold`, `below_min_block_size`) stay warnings.
+
+`CacheSummaryPayload` has `misses`, `tokensLost`, `costUSD`, `topCause`,
+`topCategory`, `loud`, `items` (each miss with `turn`, `cause`, `category`,
+`lost`, `costUSD`, `changed`, `changedIndex`, `serverReason`,
+`serverMissedTokens`, `at`), `message` and `at`. The message looks like
+`Cache: 18 misses (2,500,000 tok), about $40, cause thinking_older_entry`.
+
+The strategy change is about the thinking history: after 3 `fixable` misses
+with the same cause, it is `keep_thinking_history` (keep the thinking
+history append-only, no strip). The plugin logs one line with the source
+`cache.summary` and the data `{cause, count, strategy}`. The plugin does not
+change a request and never asks for a resend.
+
+`cache.summary` has the source `cache.summary`, the summary level (`warn`
+when loud, `notice` otherwise) and the data `{misses, tokensLost, costUSD,
+topCause, topCategory, loud}`. ACP (`ma-acp-plugin/diag-notices.ts`) sends a
+warning notice only for a loud summary, one time for each `topCause` on a
+connection. A quiet summary gives no notice.
+
+`files` in this section: `summary.ts` (the classification and the tracker),
+`summary.test.ts` (the test for each row of the table and the long-session
+test), and `prompts/strategy.md` (the fixed words of the strategy line).
+
 ## Limits
 
 - **Wire shape.** Only the Anthropic Messages shape (`cache_control` markers
@@ -217,4 +261,7 @@ request.
 - `wire-watch.ts`: reads requests and responses, and calls the detector.
 - `detector.ts`: `CacheFacts`, the break definition, the prefix comparison
   and the checks. The sink (`ctx.log`) and the break target are injected.
+- `summary.ts`: `classifyMiss`, `CacheSummaryTracker` and `summaryText`. One
+  summary for each session.
+- `prompts/strategy.md`: the fixed words of the strategy log line.
 - `on_target_switch.ts`: the `target.didSwitch` handler.

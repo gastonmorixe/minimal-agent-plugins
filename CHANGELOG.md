@@ -116,6 +116,18 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `18:14:59 -0500` **Cache misses are sorted by cause and one summary is
+  reported** (`ma-cache-plugin`, todo 009). Each break is sorted into the
+  action group `fixable`, `expected`, `external` or `unknown` (new
+  `summary.ts`). A miss is a cost, not an error: the per-turn
+  `cache.anomaly` lines for `prefix_changed` and `server_miss` are now info.
+  Each session says ONE `cache.didSummary` bus event and ONE `cache.summary`
+  diagnostic at 1, 3, 10, 30, 100, ... misses, loud only for a `fixable`
+  miss with a cost of 0.5 USD or more. After 3 `fixable` misses with the same
+  cause, the strategy is `keep_thinking_history` (one log line, no resend).
+  `ma-acp-plugin` sends a warning notice for a loud `cache.summary` only.
+  Needs the `cache.didSummary` contract of core.
+
 - `13:28:26 -0500` **Config hooks on plugin events** (`ma-hooks-plugin`).
   `hooks.json` accepts `event.NAME` keys, for example `event.title.saved`,
   for each public EventBus event. These hooks only observe: they cannot block,

@@ -28,42 +28,48 @@ import type {
 export const STRATEGY_AFTER = 3
 
 /**
- * Sort one break cause (with its `changed` and `actionable` hints) into a
- * {@link CacheMissCategory}.
+ * Sort one break into a {@link CacheMissCategory}. The table of todo 009:
  *
- * - `ttl_expired` and `server_miss`: `external`.
- * - `prefix_changed`: `expected` when the change is tools, system, options,
- *   message removal or a small normal thinking removal; `fixable` when the
- *   miss is a change to old history that we cause (a message index above the
- *   previous latest assistant message, an older thinking removal, or a
- *   `thinking_older_entry` / `thinking_lookback` break).
- * - `thinking_older_entry`, `thinking_lookback`: `fixable` when large,
- *   `expected` when the small normal removal (`actionable` false).
- * - `unknown`: `unknown`.
+ * - `external`: not ours. `ttl_expired` (the cache expired after an idle
+ *   time) and `server_miss` (eviction, server fault).
+ * - `expected`: ours but expected. A changed tools, system prompt or request
+ *   options, a shorter history (compaction), or the small normal thinking
+ *   removal (`thinking_older_entry` with `actionable` false).
+ * - `fixable`: ours and we can fix it. A change to a message or to the
+ *   thinking of a message (`prefix_changed` with `changed` message or
+ *   thinking, or no diff shown), or a large `thinking_older_entry` or
+ *   `thinking_lookback` (`actionable` true).
+ * - `unknown`: the cause cannot be decided. Keep the full diagnostics.
+ *
+ * A miss is a cost, never an error. This function never asks for a resend.
  */
-export function classifyMiss(p: CacheBreakPayload): CacheMissCategory {
+export function classifyMiss(
+  p: Pick<CacheBreakPayload, "cause" | "changed" | "actionable">,
+): CacheMissCategory {
   switch (p.cause) {
     case "ttl_expired":
     case "server_miss":
       return "external"
-    case "thinking_older_entry":
-    case "thinking_lookback":
-      return p.actionable ? "fixable" : "expected"
-    case "prefix_changed": {
-      // A changed tools, system prompt or options is expected: the user or the
-      // harness asked for it (model switch, compaction, a new tool).
-      if (p.changed === "tools" || p.changed === "system" || p.changed === "tools_system") {
+    case "prefix_changed":
+      // Tools, system prompt, options and a shorter history are changes the
+      // user or the harness asked for (model switch, compaction, a new tool).
+      if (
+        p.changed === "tools" ||
+        p.changed === "system" ||
+        p.changed === "tools_system" ||
+        p.changed === "options" ||
+        p.changed === "shorter"
+      ) {
         return "expected"
       }
-      if (p.changed === "options" || p.changed === "shorter") return "expected"
+      // `message`, `thinking`, or no diff shown: old history changed, or a
+      // marker did not reach the wire.
       return "fixable"
-    }
+    case "thinking_older_entry":
+    case "thinking_lookback":
+      return p.actionable === false ? "expected" : "fixable"
     case "unknown":
       return "unknown"
-    default: {
-      const _exhaustive: never = p.cause
-      return _exhaustive === undefined ? "unknown" : "unknown"
-    }
   }
 }
 
@@ -73,14 +79,29 @@ export function missCostUSD(
   rates?: { cacheWriteUSD: number; cacheWrite1hUSD?: number },
 ): number | undefined {
   if (!rates) return undefined
-  const perMTok = p.ttlSec >= 3600 ? (rates.cacheWrite1hUSD ?? rates.cacheWriteUSD) : rates.cacheWriteUSD
+  const perMTok =
+    p.ttlSec >= 3600 ? (rates.cacheWrite1hUSD ?? rates.cacheWriteUSD) : rates.cacheWriteUSD
   return (p.lost / 1_000_000) * perMTok
+}
+
+/** Cache write rates of one model, in USD per MTok. */
+export interface CacheRates {
+  cacheWriteUSD: number
+  cacheWrite1hUSD?: number
 }
 
 /** Options of {@link CacheSummaryTracker}. */
 export interface CacheSummaryOptions {
-  /** USD per MTok cache write of the model. Undefined: no cost in the text. */
-  rates?: { cacheWriteUSD: number; cacheWrite1hUSD?: number }
+  /**
+   * USD per MTok cache write of one model. Used when no rate lookup is
+   * given. Undefined: no cost in the text.
+   */
+  rates?: CacheRates
+  /**
+   * Rate lookup by model id. A miss of a model with a rate gets its cost;
+   * a model switch inside one session gives each miss its own rate.
+   */
+  ratesFor?: (model: string) => CacheRates | undefined
   /** A miss with a cost at or above this USD is a "real" cost. Default 0.5. */
   realCostUSD?: number
 }
@@ -111,10 +132,14 @@ export class CacheSummaryTracker {
   private strategy: CacheStrategyChange | undefined
   private readonly realCostUSD: number
   private readonly rates: CacheSummaryOptions["rates"]
+  private readonly ratesFor: CacheSummaryOptions["ratesFor"]
+  /** Session, model, origin and time of the newest miss. */
+  private newest: Pick<CacheBreakPayload, "sessionId" | "model" | "origin" | "at"> | undefined
 
   constructor(opts: CacheSummaryOptions = {}) {
     this.realCostUSD = opts.realCostUSD ?? DEFAULT_REAL_COST_USD
     this.rates = opts.rates
+    this.ratesFor = opts.ratesFor
   }
 
   /**
@@ -124,7 +149,7 @@ export class CacheSummaryTracker {
    */
   add(p: CacheBreakPayload): CacheSummaryPayload {
     const category = classifyMiss(p)
-    const costUSD = missCostUSD(p, this.rates)
+    const costUSD = missCostUSD(p, this.ratesFor ? this.ratesFor(p.model) : this.rates)
     this.items.push({
       turn: p.turn,
       cause: p.cause,
@@ -137,6 +162,7 @@ export class CacheSummaryTracker {
       ...(p.serverMissedTokens !== undefined ? { serverMissedTokens: p.serverMissedTokens } : {}),
       at: p.at,
     })
+    this.newest = { sessionId: p.sessionId, model: p.model, origin: p.origin, at: p.at }
     if (category === "fixable") {
       const n = (this.byCause.get(p.cause) ?? 0) + 1
       this.byCause.set(p.cause, n)
@@ -144,7 +170,7 @@ export class CacheSummaryTracker {
         this.strategy = { cause: p.cause, count: n, strategy: "keep_thinking_history" }
       }
     }
-    return this.summary(p)
+    return this.summary()
   }
 
   /** The strategy change that repeated evidence asked for, if any. */
@@ -159,26 +185,25 @@ export class CacheSummaryTracker {
     )
   }
 
-  /** The summary of every miss so far. */
-  summary(last?: CacheBreakPayload): CacheSummaryPayload {
+  /** The summary of every miss so far. Empty before the first `add`. */
+  summary(): CacheSummaryPayload {
     const items = [...this.items]
     const misses = items.length
     const tokensLost = items.reduce((n, m) => n + m.lost, 0)
     const costUSD = items.reduce((n, m) => n + (m.costUSD ?? 0), 0)
-    const top = mostFrequent(items, (m) => m.cause)
-    const topCategory = mostFrequent(items, (m) => m.category) as CacheMissCategory | undefined
-    const at = last?.at ?? items[items.length - 1]?.at ?? Date.now()
-    const topCause = (top ?? "") as CacheBreakPayload["cause"] | ""
+    const topCause = mostFrequent(items, (m) => m.cause) ?? ""
+    const topCategory = mostFrequent(items, (m) => m.category) ?? "unknown"
+    const at = this.newest?.at ?? 0
     const payload: CacheSummaryPayload = {
       v: 1,
-      sessionId: last?.sessionId ?? "",
-      model: last?.model ?? "",
-      origin: last?.origin ?? "",
+      sessionId: this.newest?.sessionId ?? "",
+      model: this.newest?.model ?? "",
+      origin: this.newest?.origin ?? "",
       misses,
       tokensLost,
       costUSD: Math.round(costUSD * 100) / 100,
       topCause,
-      topCategory: topCategory ?? "unknown",
+      topCategory,
       loud: false,
       items,
       message: summaryText(misses, tokensLost, costUSD, topCause),

@@ -161,4 +161,34 @@ describe("createDiagNoticer", () => {
       expect(rule.notice({ code, message: "m" }).title.length).toBeGreaterThan(0)
     }
   })
+
+  it("a quiet cache.summary gives no notice; a loud one gives one warning", () => {
+    const n = createDiagNoticer()
+    const quiet = {
+      code: "cache.summary",
+      message: "Cache: 3 misses",
+      severity: 5,
+      data: { loud: false, topCause: "ttl_expired", topCategory: "external" },
+    }
+    expect(n.notice(quiet)).toBeUndefined()
+    const loud = {
+      code: "cache.summary",
+      message: "Cache: 18 misses, about $40, cause thinking_older_entry",
+      severity: 4,
+      data: { loud: true, topCause: "thinking_older_entry", topCategory: "fixable" },
+    }
+    expect(n.notice(loud)).toEqual({
+      severity: "warning",
+      title: "Prompt cache cost",
+      description: loud.message,
+    })
+    // One notice for each loud summary key on one connection.
+    expect(n.notice(loud)).toBeUndefined()
+    expect(
+      n.notice({
+        ...loud,
+        data: { loud: true, topCause: "prefix_changed", topCategory: "fixable" },
+      })?.title,
+    ).toBe("Prompt cache cost")
+  })
 })

@@ -2,10 +2,10 @@ import { describe, expect, it } from "bun:test"
 
 import type { CacheBreakPayload, CacheMissCategory } from "@minimal-agent/core/plugin-api"
 
-import { CacheSummaryTracker, classifyMiss } from "./summary.ts"
-import type { WireObserver } from "./wire-watch.ts"
 import { drive, MARKED, recorder, usageSse } from "./__fixtures__/cache-test-kit.ts"
 import { start } from "./start.ts"
+import { CacheSummaryTracker, classifyMiss } from "./summary.ts"
+import type { WireObserver } from "./wire-watch.ts"
 
 /** One break payload with the fields of a miss. */
 function brk(over: Partial<CacheBreakPayload> = {}): CacheBreakPayload {
@@ -131,7 +131,9 @@ describe("long session: one summary notice, not one warning per turn", () => {
       drive(observer, { id: `t${i}`, body: MARKED, sse: usageSse(0, 5100), session: "s-long" })
     }
     // No per-turn cache.anomaly warn spam: quiet on the live path.
-    expect(sink.warnings.filter((w) => w.sd?.code === "prefix_changed").length).toBeLessThanOrEqual(1)
+    expect(sink.warnings.filter((w) => w.sd?.code === "prefix_changed").length).toBeLessThanOrEqual(
+      1,
+    )
     // One summary notice for the session, not one per turn.
     const summaries = notices.filter((n) => n.source === "summary")
     expect(summaries.length).toBeGreaterThanOrEqual(1)

@@ -130,6 +130,22 @@ export const DIAG_NOTICES: Readonly<Record<string, DiagNoticeRule>> = {
       description: d.message,
     }),
   },
+  // ma-cache-plugin: source `cache.summary`, one diagnostic for a summary
+  // milestone of a session (todo 009), data `{loud, topCause, topCategory, ...}`.
+  // A miss is a cost, not an error: only a `loud` summary (a fixable miss with
+  // a real cost, the cause is ours) gives a warning notice. Every other
+  // summary stays quiet. One notice for each loud summary key, per connection,
+  // as the other one-time rules. Without client notices a loud summary is
+  // also answer text, but it stays one notice for each key.
+  "cache.summary": {
+    subKey: "topCause",
+    drop: (d) => d.data?.loud !== true,
+    notice: (d) => ({
+      severity: "warning",
+      title: "Prompt cache cost",
+      description: d.message,
+    }),
+  },
   // ma-cache-plugin: source `cache.anomaly`, data `{code}`.
   "cache.anomaly": {
     subKey: "code",
