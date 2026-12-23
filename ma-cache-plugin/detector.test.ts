@@ -354,7 +354,7 @@ describe("start", () => {
     expect(stops).toBe(1)
   })
 
-  it("the same body with a read of 0 is a warn server_miss through ctx.log.warn", () => {
+  it("the same body with a read of 0 is an info server_miss through ctx.log.info", () => {
     let observer: WireObserver | undefined
     const sink = recorder()
     const stop = start({
@@ -370,8 +370,8 @@ describe("start", () => {
       session: "s1",
       resHeaders: { "request-id": "req_L3" },
     })
-    expect(sink.infos).toEqual([])
-    expect(sink.warnings.map((x) => [x.source, x.sd?.code, x.sd?.requestId])).toEqual([
+    expect(sink.warnings).toEqual([])
+    expect(sink.infos.map((x) => [x.source, x.sd?.code, x.sd?.requestId])).toEqual([
       [ANOMALY_SOURCE, "server_miss", "req_L3"],
     ])
     stop()
@@ -439,12 +439,12 @@ describe("target switch in one session", () => {
     expect(sink.warnings).toEqual([])
   })
 
-  it("still warns on the same model when the cache falls to 0", () => {
+  it("still records an info miss on the same model when the cache falls to 0", () => {
     const { sink, turn } = startedPlugin()
     turn("model-a", 5000, 0)
     turn("model-a", 5000, 0)
     turn("model-a", 0, 5000)
-    expect(sink.warnings.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
+    expect(sink.infos.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
   })
 
   it("going back to an earlier model keeps that model's history", () => {
@@ -453,7 +453,7 @@ describe("target switch in one session", () => {
     turn("model-b", 0, 5000)
     // Back on A: A wrote on its last turn and reads 0 now, a real miss.
     turn("model-a", 0, 5000)
-    expect(sink.warnings.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
+    expect(sink.infos.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
   })
 
   it("keys on session, model and origin, and keeps at most MAX_DETECTORS", () => {
@@ -492,22 +492,22 @@ describe("target.didSwitch reset", () => {
     stop()
   })
 
-  it("without the event the same turns warn (the case the event fixes)", () => {
+  it("without the event the same turns record a miss (the case the event fixes)", () => {
     const { sink, turn, stop } = startedPlugin()
     turn("model-a", 5000, 0)
     turn("model-a", 5000, 0)
     turn("model-a", 0, 5000)
-    expect(sink.warnings.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
+    expect(sink.infos.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
     stop()
   })
 
-  it("after a reset, a real miss on the new target still warns", () => {
+  it("after a reset, a real miss on the new target still records", () => {
     const { sink, turn, stop } = startedPlugin()
     turn("model-a", 5000, 0)
     resetAllDetectors()
     turn("model-a", 0, 5000)
     turn("model-a", 0, 5000)
-    expect(sink.warnings.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
+    expect(sink.infos.map((w) => w.sd?.code)).toEqual(["prefix_changed"])
     stop()
   })
 

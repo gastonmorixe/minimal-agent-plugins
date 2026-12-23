@@ -370,9 +370,10 @@ describe("start wires cache.didBreak to ctx.emit", () => {
     if (!observer || !stop) throw new Error("no observer")
     drive(observer, { id: "1", body: MARKED, sse: usageSse(5000, 100), session: "sess-e" })
     drive(observer, { id: "2", body: MARKED, sse: usageSse(0, 5100), session: "sess-e" })
-    expect(emitted).toHaveLength(1)
-    expect(emitted[0]?.[0]).toBe(CACHE_DID_BREAK)
-    expect(emitted[0]?.[1]).toMatchObject({
+    const breaks = emitted.filter(([c]) => c === CACHE_DID_BREAK)
+    expect(breaks).toHaveLength(1)
+    expect(breaks[0]?.[0]).toBe(CACHE_DID_BREAK)
+    expect(breaks[0]?.[1]).toMatchObject({
       sessionId: "sess-e",
       model: MARKED.model,
       origin: "https://api.example.test",
@@ -392,7 +393,7 @@ describe("start wires cache.didBreak to ctx.emit", () => {
     if (!observer || !stop) throw new Error("no observer")
     drive(observer, { id: "1", body: MARKED, sse: usageSse(5000, 100), session: "s" })
     drive(observer, { id: "2", body: MARKED, sse: usageSse(0, 5100), session: "s" })
-    expect(sink.warnings.map((w) => w.sd?.code)).toEqual(["server_miss"])
+    expect(sink.infos.map((w) => w.sd?.code)).toEqual(["server_miss"])
     stop()
   })
 })

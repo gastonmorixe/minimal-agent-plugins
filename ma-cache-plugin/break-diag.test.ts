@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import type { CacheBreakPayload } from "@minimal-agent/core/plugin-api"
+import { CACHE_DID_BREAK, type CacheBreakPayload } from "@minimal-agent/core/plugin-api"
 
 import { drive, MARKED, recorder, usageSse } from "./__fixtures__/cache-test-kit.ts"
 import type { CacheDiagData } from "./detector.ts"
@@ -17,7 +17,9 @@ describe("start writes one cache.break notice diagnostic per break", () => {
         ...recorder(),
         notice: (source, message, sd) => notices.push({ source, message, ...(sd ? { sd } : {}) }),
       },
-      emit: (_channel, payload) => emitted.push(payload as CacheBreakPayload),
+      emit: (channel, payload) => {
+        if (channel === CACHE_DID_BREAK) emitted.push(payload as CacheBreakPayload)
+      },
       host: { network: { observe: (o: WireObserver) => ((observer = o), () => {}) } },
     })
     if (!observer || !stop) throw new Error("no observer")
@@ -30,11 +32,11 @@ describe("start writes one cache.break notice diagnostic per break", () => {
       resHeaders: { "request-id": "req_2" },
     })
     expect(emitted).toHaveLength(1)
-    expect(notices).toHaveLength(1)
     const p = emitted[0] as CacheBreakPayload
-    expect(notices[0]?.source).toBe(BREAK_SOURCE)
-    expect(notices[0]?.message).toBe(p.message)
-    const sd = notices[0]?.sd ?? {}
+    const brk = notices.filter((n) => n.source === BREAK_SOURCE)
+    expect(brk).toHaveLength(1)
+    expect(brk[0]?.message).toBe(p.message)
+    const sd = brk[0]?.sd ?? {}
     expect(sd).toEqual(breakDiagData(p))
     expect(sd).toMatchObject({
       cause: "server_miss",
@@ -58,7 +60,7 @@ describe("start writes one cache.break notice diagnostic per break", () => {
     for (const v of Object.values(sd)) expect(["string", "number", "boolean"]).toContain(typeof v)
     // A turn that reads its prefix writes no more break notice.
     drive(observer, { id: "3", body: MARKED, sse: usageSse(5100, 0), session: "s" })
-    expect(notices).toHaveLength(1)
+    expect(notices.filter((n) => n.source === BREAK_SOURCE)).toHaveLength(1)
     stop()
   })
 
