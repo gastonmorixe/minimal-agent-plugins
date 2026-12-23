@@ -917,7 +917,9 @@ export const anthropicAdapter: ProviderAdapter & {
         hasThinkingBlocks(baseReq)
       ) {
         // drop_block cannot apply here. Remove the thinking blocks from a
-        // copy of this request and resend once. Nothing is latched.
+        // copy of this request and resend once. Nothing is latched in the
+        // plugin: message_start carries thinkingStripped so core owns the
+        // single session strip latch.
         thinkingStripped = true
         baseReq = withoutThinkingBlocks(baseReq)
         ctx.debug?.kv(
@@ -965,7 +967,10 @@ export const anthropicAdapter: ProviderAdapter & {
         })
     for await (const ev of translateAnthropicStream(wireEvents)) {
       chain?.observe(ev)
-      yield ev
+      // Emit `thinkingStripped` only on `message_start` (the first canonical
+      // event on both SSE and JSON responses), which core reads on
+      // `StreamedResponse` to latch and persist `strip`.
+      yield thinkingStripped && ev.type === "message_start" ? { ...ev, thinkingStripped: true } : ev
     }
   },
 
