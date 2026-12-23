@@ -53,7 +53,7 @@ enum Router {
     /// and keeps a helper with a higher number. It does not compare the file
     /// mtime of two paths. Bump it on each change to the helper code that
     /// clients must get, and bump `HELPER_VERSION` to the same number.
-    static let helperVersion = 4
+    static let helperVersion = 5
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -125,12 +125,19 @@ enum Router {
             return (400, ["error": message])
         }
 
-        // For input routes, optionally bring a target app frontmost first so
-        // keystrokes/clicks land in it (keyboard input requires the app active).
+        // For input routes with a target, bring it frontmost first so the
+        // keystrokes/clicks land in it. Fail closed: when a target is named but
+        // is not frontmost after activation, report it instead of posting input
+        // into whichever app happens to be frontmost.
         if ["type", "key", "keypress", "mouse"].contains(route),
-           body.string("bundleId") != nil || body.int("pid") != nil {
-            if AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId")) {
-                usleep(150_000)  // let the activation settle
+           body.string("bundleId") != nil || body.int("pid") != nil
+               || body.int("windowId") != nil || body.string("el") != nil {
+            let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
+                                             windowId: windowIdArg(body), windowEl: body.string("el"))
+            if outcome != .ok {
+                Safety.shared.log(route: route, body: rawBody, status: 409)
+                return (409, ["error": activateError(outcome), "code": activateCode(outcome),
+                              "activated": false])
             }
         }
 
@@ -139,23 +146,36 @@ enum Router {
         case "apps":
             result = (200, ["apps": AXService.apps()])
         case "activate":
-            let ok = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"))
-            result = ok ? (200, ["ok": true]) : (200, ["error": "app not found"])
+            let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
+                                             windowId: windowIdArg(body), windowEl: body.string("el"))
+            switch outcome {
+            case .ok:
+                result = (200, ["ok": true])
+            case .notFound, .notFrontmost, .ambiguousWindow, .windowNotFound, .windowNotFocused,
+                 .staleElement:
+                result = (409, ["ok": false, "error": activateError(outcome),
+                                "code": activateCode(outcome), "stale": outcome == .staleElement])
+            }
         case "windows":
             result = wrap(AXService.windows(pid: pidArg(body), bundleId: body.string("bundleId")))
         case "snapshot":
+            let (tp, tw, tcode) = resolveReadTarget(body)
+            if let tcode { result = (409, ["error": readTargetError(tcode), "code": tcode]); break }
             var opts = AXService.SnapshotOptions()
             if let d = body.int("maxDepth") { opts.maxDepth = d }
             if let n = body.int("maxNodes") { opts.maxNodes = n }
             if let v = body.bool("visibleOnly") { opts.visibleOnly = v }
             if let f = body.bool("flatten") { opts.flatten = f }
-            result = wrap(AXService.snapshot(pid: pidArg(body), bundleId: body.string("bundleId"), options: opts))
+            result = wrap(AXService.snapshot(pid: tp, bundleId: body.string("bundleId"),
+                                             options: opts, windowRoot: tw))
         case "find":
+            let (fp, fw, fcode) = resolveReadTarget(body)
+            if let fcode { result = (409, ["error": readTargetError(fcode), "code": fcode]); break }
             result = wrap(AXService.find(
                 role: body.string("role"), title: body.string("title"),
                 identifier: body.string("identifier"), valueContains: body.string("valueContains"),
-                pid: pidArg(body), bundleId: body.string("bundleId"),
-                limit: body.int("limit") ?? 25))
+                pid: fp, bundleId: body.string("bundleId"),
+                limit: body.int("limit") ?? 25, windowRoot: fw))
         case "elementAtPoint":
             guard let x = body.cgFloat("x"), let y = body.cgFloat("y") else {
                 result = (400, ["error": "elementAtPoint requires x and y"]); break
@@ -184,7 +204,8 @@ enum Router {
         case "type":
             guard let text = body.string("text") else { result = (400, ["error": "type requires text"]); break }
             if InputService.secureInputActive() {
-                result = (200, ["ok": false, "warning": "secure input is active (password field); keystrokes blocked"])
+                result = (409, ["error": "secure input is active (password field); keystrokes blocked",
+                                "code": "secure_input"])
             } else {
                 InputService.typeString(text)
                 result = (200, ["ok": true, "typed": text.count])
@@ -216,47 +237,53 @@ enum Router {
         }
         switch op {
         case "move":
-            guard let p = point() else { return (400, ["error": "mouse move requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse move requires on-screen x,y"]) }
             InputService.move(to: p)
             return (200, ["ok": true])
         case "click", "leftclick":
-            guard let p = point() else { return (400, ["error": "mouse click requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse click requires on-screen x,y"]) }
             InputService.click(at: p, button: button, clicks: body.int("clicks") ?? 1)
             return (200, ["ok": true])
         case "doubleclick":
-            guard let p = point() else { return (400, ["error": "mouse doubleclick requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse doubleclick requires on-screen x,y"]) }
             InputService.click(at: p, button: .left, clicks: 2)
             return (200, ["ok": true])
         case "rightclick":
-            guard let p = point() else { return (400, ["error": "mouse rightclick requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse rightclick requires on-screen x,y"]) }
             InputService.click(at: p, button: .right, clicks: 1)
             return (200, ["ok": true])
         case "middleclick":
-            guard let p = point() else { return (400, ["error": "mouse middleclick requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse middleclick requires on-screen x,y"]) }
             InputService.click(at: p, button: .center, clicks: 1)
             return (200, ["ok": true])
         case "down":
-            guard let p = point() else { return (400, ["error": "mouse down requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse down requires on-screen x,y"]) }
             InputService.mouseDown(at: p, button: button)
             return (200, ["ok": true])
         case "up":
-            guard let p = point() else { return (400, ["error": "mouse up requires x,y"]) }
+            guard let p = point() else { return (400, ["error": "mouse up requires on-screen x,y"]) }
             InputService.mouseUp(at: p, button: button)
             return (200, ["ok": true])
         case "drag":
             guard let x = body.cgFloat("x"), let y = body.cgFloat("y"),
                   let tx = body.cgFloat("toX"), let ty = body.cgFloat("toY") else {
-                return (400, ["error": "mouse drag requires x,y,toX,toY"])
+                return (400, ["error": "mouse drag requires on-screen x,y,toX,toY"])
             }
-            let from = Safety.shared.clamp(CGPoint(x: x, y: y))
-            let to = Safety.shared.clamp(CGPoint(x: tx, y: ty))
+            guard let from = Safety.shared.clamp(CGPoint(x: x, y: y)),
+                  let to = Safety.shared.clamp(CGPoint(x: tx, y: ty)) else {
+                return (400, ["error": "mouse drag points must be on-screen"])
+            }
             InputService.drag(from: from, to: to, button: button, steps: body.int("steps") ?? 20)
             return (200, ["ok": true])
         case "scroll":
             // rangeError already gave 400 for a value that does not fit.
             let dy = body.int("dy").flatMap { Int32(exactly: $0) } ?? 0
             let dx = body.int("dx").flatMap { Int32(exactly: $0) } ?? 0
-            InputService.scroll(dyLines: dy, dxLines: dx, at: point())
+            let at = point()
+            if at == nil, body.cgFloat("x") != nil, body.cgFloat("y") != nil {
+                return (400, ["error": "mouse scroll x,y must be on-screen"])
+            }
+            InputService.scroll(dyLines: dy, dxLines: dx, at: at)
             return (200, ["ok": true])
         default:
             return (400, ["error": "unknown mouse op \(op)"])
@@ -265,7 +292,7 @@ enum Router {
 
     private static func handleKey(_ body: Body) -> (status: Int, json: Any) {
         if InputService.secureInputActive() {
-            return (200, ["ok": false, "warning": "secure input is active; key events blocked"])
+            return (409, ["error": "secure input is active; key events blocked", "code": "secure_input"])
         }
         if let combo = body.string("combo") {
             guard let (code, flags) = Keycodes.parseCombo(combo) else {
@@ -360,6 +387,79 @@ enum Router {
             return "\(r.key) is out of range: it must be an integer from \(r.range.lowerBound) to \(r.range.upperBound) (\(r.type))"
         }
         return nil
+    }
+
+    /// The windowId body key as a UInt32, when present and in range.
+    static func windowIdArg(_ body: Body) -> UInt32? {
+        body.int("windowId").flatMap { UInt32(exactly: $0) }
+    }
+
+    /// The error text for an activate outcome, for input routes and activate.
+    static func activateError(_ outcome: AXService.ActivateOutcome) -> String {
+        switch outcome {
+        case .ok: return "app activated"
+        case .notFound: return "app not found"
+        case .notFrontmost: return "app activated but is not frontmost; retry or choose another target"
+        case .ambiguousWindow: return "ambiguous window; several windows match the target"
+        case .windowNotFound: return "window not found in the app; re-check with windows"
+        case .windowNotFocused:
+            return "window activated but does not have the focus; the main window could not be read or another window has the focus"
+        case .staleElement: return "stale or unknown el; re-snapshot"
+        }
+    }
+
+    /// The machine-readable code for an activate outcome, put on every 409.
+    static func activateCode(_ outcome: AXService.ActivateOutcome) -> String {
+        switch outcome {
+        case .ok: return "ok"
+        case .notFound: return "not_found"
+        case .notFrontmost: return "not_frontmost"
+        case .ambiguousWindow: return "ambiguous_window"
+        case .windowNotFound: return "window_not_found"
+        case .windowNotFocused: return "window_not_focused"
+        case .staleElement: return "stale_element"
+        }
+    }
+
+    /// Resolve the windowId/el target for a read (snapshot/find). Returns the
+    /// pid and the matched window when the target names one, or an error code
+    /// when the target was named but could not be used. A named target that
+    /// matches no window is an error, so a read never silently falls back to
+    /// the whole app. With no window target, falls back to pid/bundleId (or
+    /// the frontmost app).
+    static func resolveReadTarget(_ body: Body) -> (pid: pid_t?, window: AXUIElement?, code: String?) {
+        guard body.int("windowId") != nil || body.string("el") != nil else {
+            return (pidArg(body), nil, nil)
+        }
+        let (target, pid) = AXService.windowTarget(windowId: windowIdArg(body), windowEl: body.string("el"))
+        if let code = readTargetCode(target) { return (nil, nil, code) }
+        if case .window(let w) = target { return (pid, w, nil) }
+        return (pid, nil, nil)  // el in the menu bar or the app itself: app-level read
+    }
+
+    /// The error code of a read target, or nil when the read can start. Only
+    /// `target_gone` proves that the window is closed: `wait gone` takes it as
+    /// a success (lib/batch.ts). A window on another Space is not gone.
+    static func readTargetCode(_ target: AXService.WindowTarget) -> String? {
+        switch target {
+        case .window, .none: return nil
+        case .ambiguous: return "ambiguous_window"
+        case .windowNotFound: return "window_not_found"
+        case .unresolved: return "target_gone"
+        case .staleElement: return "stale_element"
+        }
+    }
+
+    /// The error text for a read-target code.
+    static func readTargetError(_ code: String) -> String {
+        switch code {
+        case "ambiguous_window": return "ambiguous window; several windows match the target"
+        case "target_gone": return "window is closed or gone; re-check with windows"
+        case "window_not_found":
+            return "window not readable in the app now (another Space, or no answer); re-check with windows"
+        case "stale_element": return "stale or unknown el; re-snapshot"
+        default: return "window target could not be resolved"
+        }
     }
 
     /// The screenshot folder: `~` expanded. Nil when the result is not an

@@ -98,15 +98,55 @@ enum InputService {
         }
     }
 
+    /// The modifier bits in `flags` that need a flagsChanged down/up pair so
+    /// apps that read live modifier state (browsers, native menus) see the
+    /// chord held. Without this, `cmd+l` and similar chords drop.
+    private static let modifierMask: CGEventFlags = [
+        .maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn,
+    ]
+
+    /// Post a flagsChanged event so an app observing live modifier state
+    /// (browsers, native menus) registers the chord held. No-op when there are
+    /// no modifiers. `virtualKey: 0` would be read as `kVK_ANSI_A` ('a') and
+    /// fire Cmd+A, so use the real modifier keycode and set the event type to
+    /// flagsChanged. On release, clear the flags. The event's `flags` field
+    /// carries the full modifier mask, so a chord like Cmd+Shift reports both
+    /// modifiers even though the virtualKey names only one of them.
+    private static func postModifierChange(_ flags: CGEventFlags, down: Bool) {
+        let modKey: CGKeyCode
+        if flags.contains(.maskCommand) { modKey = 0x37 }        // kVK_Command
+        else if flags.contains(.maskShift) { modKey = 0x38 }     // kVK_Shift
+        else if flags.contains(.maskAlternate) { modKey = 0x3A } // kVK_Option
+        else if flags.contains(.maskControl) { modKey = 0x3B }   // kVK_Control
+        else if flags.contains(.maskSecondaryFn) { modKey = 0x3F } // kVK_Function
+        else { modKey = 0x37 }
+        let e = CGEvent(keyboardEventSource: source(), virtualKey: modKey, keyDown: down)
+        e?.type = .flagsChanged
+        e?.flags = down ? flags : []
+        e?.post(tap: tap)
+    }
+
     static func keyPress(code: CGKeyCode, flags: CGEventFlags, holdMs: Int) {
         let src = source()
+        let mods = flags.intersection(modifierMask)
+        // Tell apps the modifiers are held BEFORE the key goes down, with a
+        // small pause so the modifier state settles before the key event.
+        if !mods.isEmpty {
+            postModifierChange(mods, down: true)
+            usleep(5_000)
+        }
         let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)
         let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
         down?.flags = flags
         up?.flags = flags
         down?.post(tap: tap)
+        // A small gap so keyDown and keyUp are distinct events. Back-to-back
+        // events with no gap drop in apps that debounce.
         if holdMs > 0 { usleep(useconds_t(min(holdMs, 5000) * 1000)) }
+        else { usleep(20_000) }
         up?.post(tap: tap)
+        // Release the modifiers AFTER the key goes up.
+        if !mods.isEmpty { postModifierChange(mods, down: false) }
     }
 
     // MARK: - Secure input guard

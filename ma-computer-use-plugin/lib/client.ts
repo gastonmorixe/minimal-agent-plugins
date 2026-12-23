@@ -298,7 +298,7 @@ export const HELPER_PROTOCOL = 2
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
  */
-export const HELPER_VERSION = 4
+export const HELPER_VERSION = 5
 
 /** The time limit for an old helper to stop after SIGTERM. */
 export const STOP_TIMEOUT_MS = 2_000

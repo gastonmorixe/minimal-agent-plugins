@@ -59,12 +59,10 @@ final class Safety {
         return nil
     }
 
-    /// Clamp a point to the union of display bounds so we never click off-screen.
-    func clamp(_ p: CGPoint) -> CGPoint {
-        let b = unionDisplayBounds()
-        let x = min(max(p.x, b.minX), b.maxX - 1)
-        let y = min(max(p.y, b.minY), b.maxY - 1)
-        return CGPoint(x: x, y: y)
+    /// Return the point when it is on a display, else nil, so the caller can
+    /// 400 and click nothing instead of clicking a clamped edge point.
+    func clamp(_ p: CGPoint) -> CGPoint? {
+        Geometry.onDisplay(p, displays: activeDisplayBounds()) ? p : nil
     }
 
     /// Append a JSONL audit record. Typed text is redacted by default.

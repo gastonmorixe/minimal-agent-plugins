@@ -9,6 +9,15 @@ enum AXService {
     /// Default per-element messaging timeout so a wedged target can't hang us.
     static let messagingTimeout: Float = 2.0
 
+    /// The total time for one activate call, window lookup included. One AX
+    /// read can end `messagingTimeout` late, so keep this far below the client
+    /// limit (30 s, lib/client.ts): no input after the client stopped.
+    static let activateBudget: TimeInterval = 8
+
+    /// More than the depth limit of `find` (40), so each element that a read
+    /// gives can reach its window.
+    static let maxAncestorHops = 100
+
     // MARK: - App / window enumeration
 
     static func apps() -> [[String: Any]] {
@@ -28,22 +37,286 @@ enum AXService {
         }
     }
 
-    /// Bring an app to the foreground so subsequent keyboard input lands in it.
-    /// Returns true if a matching running app was found and asked to activate.
-    @discardableResult
-    static func activate(pid: pid_t?, bundleId: String?) -> Bool {
-        onMainSync {
-            let target: NSRunningApplication?
-            if let pid { target = NSRunningApplication(processIdentifier: pid) }
-            else if let bundleId {
-                target = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
-            } else {
-                target = nil
-            }
-            guard let app = target else { return false }
-            app.activate(options: [.activateAllWindows])
-            return true
+    /// The result of an activate call. `ok` means the target app is frontmost.
+    /// `notFound` means the target could not be resolved. `notFrontmost` means
+    /// the app was resolved and asked to activate, but is still not frontmost
+    /// after the poll window, so input would land in the wrong app.
+    enum ActivateOutcome: String {
+        case ok
+        case notFound
+        case notFrontmost
+        case ambiguousWindow
+        case windowNotFound
+        case windowNotFocused
+        case staleElement
+    }
+
+    /// The result of matching a windowId against the AX window list.
+    enum WindowMatchResult {
+        case index(Int)          // the AX window at this index
+        case ambiguous(Int)      // several candidates, or shared CG bounds
+        case none                // no AX window matches
+    }
+
+    /// Pure window matcher. `cgBounds`/`cgTitle` name the target CG window.
+    /// `cgWindows` are the CG windows of that pid at layer 0, with the target.
+    /// When several share `cgBounds` (another Space, a sheet), one AX frame
+    /// match is not proof: the AX list can hold only the other window. Then
+    /// bounds + title must name exactly one CG window and one AX window.
+    /// `axFrames`/`axTitles` are the app's AX windows. Returns the matched AX
+    /// index, `.ambiguous`, or `.none`.
+    static func matchWindow(cgBounds: CGRect, cgTitle: String?,
+                            cgWindows: [(bounds: CGRect, title: String?)],
+                            axFrames: [CGRect?], axTitles: [String?]) -> WindowMatchResult {
+        let hasTitle = cgTitle.map { !$0.isEmpty } ?? false
+        let cgSharing = cgWindows.filter { Geometry.framesMatch($0.bounds, cgBounds) }
+        var candidates = axFrames.indices.filter { i in
+            guard let f = axFrames[i] else { return false }
+            return Geometry.framesMatch(f, cgBounds)
         }
+        if cgSharing.count > 1 {
+            let cgSame = cgSharing.filter { $0.title == cgTitle }
+            let axSame = candidates.filter { axTitles[$0] == cgTitle }
+            guard hasTitle, cgSame.count == 1, axSame.count == 1 else { return .ambiguous(cgSharing.count) }
+            return .index(axSame[0])
+        }
+        if hasTitle, candidates.count > 1 {
+            let byTitle = candidates.filter { axTitles[$0] == cgTitle }
+            if !byTitle.isEmpty { candidates = byTitle }
+        }
+        if candidates.count == 1 { return .index(candidates[0]) }
+        if candidates.count > 1 { return .ambiguous(candidates.count) }
+        return .none
+    }
+
+    /// The AX window a windowId or el target names, plus the owning pid.
+    enum WindowTarget {
+        case window(AXUIElement)   // exactly one AX window matched
+        case none                  // no target, or el in the menu bar or the app itself
+        case ambiguous(Int)        // several AX windows matched
+        case windowNotFound        // the window or el exists, but AX gives no window for it
+        case unresolved            // windowId not in the CG list, or its app stopped
+        case staleElement          // el stale or unknown
+    }
+
+    /// What the role of one element says about the walk to its window.
+    enum AncestorStep {
+        case window     // this is the window
+        case appLevel   // the menu bar or the app: there is no window
+        case up         // read the parent
+        case failed     // the role cannot be read
+    }
+
+    static func ancestorStep(role: String?) -> AncestorStep {
+        switch role {
+        case nil: return .failed
+        case "AXWindow": return .window
+        case "AXMenuBar", "AXApplication": return .appLevel
+        default: return .up
+        }
+    }
+
+    /// The window of an element. `.none` only when the walk really reaches the
+    /// menu bar or the app. A failed read, the hop limit or the deadline gives
+    /// `.windowNotFound`, so input never goes to an unknown window. An element
+    /// that is itself a window returns itself.
+    static func ancestorWindow(of el: AXUIElement, deadline: DispatchTime) -> WindowTarget {
+        // In a sheet this can be the sheet, so take it only when it is a window.
+        if let w: AXUIElement = el.value(kAXWindowAttribute as String), timed(w).role == "AXWindow" {
+            return .window(w)
+        }
+        var cur = el
+        for _ in 0..<maxAncestorHops {
+            guard DispatchTime.now() < deadline else { break }
+            switch ancestorStep(role: cur.role) {
+            case .window: return .window(cur)
+            case .appLevel: return .none
+            case .failed: return .windowNotFound
+            case .up:
+                guard let p = cur.parent else { return .windowNotFound }
+                cur = timed(p)
+            }
+        }
+        return .windowNotFound
+    }
+
+    /// Resolve a windowId or el target to the AX window it names and the owning
+    /// pid. An ambiguous match is reported, not guessed, so callers error
+    /// instead of picking the first window.
+    static func windowTarget(windowId: UInt32?, windowEl: String?,
+                             deadline: DispatchTime = .now() + activateBudget) -> (target: WindowTarget, pid: pid_t?) {
+        if let windowId {
+            let cgAll = TargetsService.cgWindows(onScreenOnly: false)
+            guard let cg = cgAll.first(where: { $0.id == windowId }) else { return (.unresolved, nil) }
+            guard let (appEl, app) = appElement(pid: cg.pid, bundleId: nil) else {
+                // AppKit does not know each process that has a window. Only a
+                // process that stopped proves that the window is gone.
+                let stopped = kill(cg.pid, 0) != 0 && errno == ESRCH
+                return stopped ? (.unresolved, nil) : (.windowNotFound, cg.pid)
+            }
+            let wins = appEl.windows
+            var frames: [CGRect?] = []
+            var titles: [String?] = []
+            for w in wins {
+                guard DispatchTime.now() < deadline else { return (.windowNotFound, cg.pid) }
+                frames.append(timed(w).frame)
+                titles.append(w.title)
+            }
+            // CG windows of this app at layer 0, to detect shared bounds. The
+            // target itself always stays: a panel has a different layer.
+            let cgWindows = cgAll
+                .filter { $0.pid == cg.pid && ($0.layer == 0 || $0.id == windowId) }
+                .map { (bounds: $0.bounds, title: $0.name) }
+            switch matchWindow(cgBounds: cg.bounds, cgTitle: cg.name, cgWindows: cgWindows,
+                               axFrames: frames, axTitles: titles) {
+            case .index(let i): return (.window(wins[i]), app.processIdentifier)
+            case .ambiguous(let n): return (.ambiguous(n), app.processIdentifier)
+            case .none: return (.windowNotFound, cg.pid)
+            }
+        }
+        if let windowEl {
+            guard let el = Registry.shared.get(windowEl) else { return (.staleElement, nil) }
+            // This ref stays in the registry. Set the default timeout again
+            // after the lookup, so a later `perform` on it does not change.
+            defer { AXUIElementSetMessagingTimeout(el, 0) }
+            guard timed(el).isAlive(), let p = el.pid else { return (.staleElement, nil) }
+            return (ancestorWindow(of: el, deadline: deadline), p)
+        }
+        return (.none, nil)
+    }
+
+    /// The focused window of an app, compared with the target window.
+    enum FocusedWindow {
+        case unreadable
+        case target
+        case sheetOfTarget
+        case other
+    }
+
+    /// Pure focus rule. `mainIsTarget` is nil when the main window cannot be
+    /// read: fail closed. A readable focused window decides, because it gets
+    /// the keys: a panel that cannot become main passes when it has the focus,
+    /// and a main window with the focus in another panel does not.
+    static func windowHasFocus(mainIsTarget: Bool?, focused: FocusedWindow) -> Bool {
+        guard let mainIsTarget else { return false }
+        switch focused {
+        case .target, .sheetOfTarget: return true
+        case .other: return false
+        case .unreadable: return mainIsTarget
+        }
+    }
+
+    /// True when input to the app goes to the target window. Identity is
+    /// compared with CFEqual, not by frame, so two windows with the same
+    /// bounds do not pass.
+    static func isFocusedWindow(_ pid: pid_t, _ target: AXUIElement) -> Bool {
+        let appEl = timed(AXUIElementCreateApplication(pid))
+        let main: AXUIElement? = appEl.value(kAXMainWindowAttribute as String)
+        var focused = FocusedWindow.unreadable
+        if let f: AXUIElement = appEl.value(kAXFocusedWindowAttribute as String) {
+            if CFEqual(f, target) {
+                focused = .target
+            } else if timed(f).role == "AXSheet", let p = f.parent, CFEqual(p, target) {
+                focused = .sheetOfTarget
+            } else {
+                focused = .other
+            }
+        }
+        return windowHasFocus(mainIsTarget: main.map { CFEqual($0, target) }, focused: focused)
+    }
+
+    /// Unminimize a window, make it the app's main window, and raise it. Each
+    /// step is IPC into the target app: call it off the main thread.
+    static func raiseWindow(_ w: AXUIElement, deadline: DispatchTime) {
+        for (attr, value) in [(kAXMinimizedAttribute as String, kCFBooleanFalse!),
+                              (kAXMainAttribute as String, kCFBooleanTrue!)] {
+            guard DispatchTime.now() < deadline else { return }
+            if w.isSettable(attr) { w.set(attr, value) }
+        }
+        guard DispatchTime.now() < deadline else { return }
+        _ = w.perform("AXRaise")
+    }
+
+    static func isFrontmost(_ pid: pid_t) -> Bool {
+        onMainSync { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+    }
+
+    /// Bring an app (and optionally one of its windows) to the foreground so
+    /// subsequent keyboard input lands in it. Under macOS 14+ cooperative
+    /// activation from an `.accessory` helper, `NSRunningApplication.activate`
+    /// can fail to take focus, so we verify `frontmostApplication` and fall
+    /// back to setting `kAXFrontmostAttribute` on the app element. The poll
+    /// window gives a slow activation time to take focus before reporting
+    /// `notFrontmost`, so a slow but real activation is not mistaken for
+    /// "app not found".
+    @discardableResult
+    static func activate(pid: pid_t?, bundleId: String?, windowId: UInt32? = nil,
+                         windowEl: String? = nil) -> ActivateOutcome {
+        let deadline = DispatchTime.now() + activateBudget
+        // Resolve the target app and, when a window is named, that window.
+        var appPid: pid_t?
+        var targetWindow: AXUIElement?
+        // The ref can be in the registry: set the default timeout again.
+        defer { if let targetWindow { AXUIElementSetMessagingTimeout(targetWindow, 0) } }
+        if windowId != nil || windowEl != nil {
+            let (target, pid) = windowTarget(windowId: windowId, windowEl: windowEl, deadline: deadline)
+            switch target {
+            case .window(let w):
+                targetWindow = timed(w); appPid = pid
+            case .ambiguous: return .ambiguousWindow
+            case .windowNotFound: return .windowNotFound
+            case .unresolved: return .notFound
+            case .staleElement: return .staleElement
+            case .none: appPid = pid  // el in the menu bar or the app itself: activate app only
+            }
+            // Too late: do not take the focus for a call that fails.
+            guard DispatchTime.now() < deadline else { return .windowNotFocused }
+        }
+        if appPid == nil {
+            let app = onMainSync { () -> NSRunningApplication? in
+                if let pid { return NSRunningApplication(processIdentifier: pid) }
+                if let bundleId {
+                    return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundleId }
+                }
+                return nil
+            }
+            guard let app else { return .notFound }
+            appPid = app.processIdentifier
+        }
+        guard let finalPid = appPid else { return .notFound }
+
+        // Cooperative activation on the main thread.
+        onMainSync {
+            if let app = NSRunningApplication(processIdentifier: finalPid) {
+                app.activate(options: [.activateAllWindows])
+            }
+        }
+        // If cooperative activation did not take focus, ask AX to make the app
+        // frontmost. AX messaging is synchronous IPC into the target app, so
+        // keep it off the main thread; the focus update then processes while we
+        // poll below instead of being blocked behind this call.
+        if !isFrontmost(finalPid) {
+            let el = AXUIElementCreateApplication(finalPid)
+            AXUIElementSetMessagingTimeout(el, messagingTimeout)
+            AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        }
+        // Raise the specific window so it becomes the app's main window.
+        if let targetWindow { raiseWindow(targetWindow, deadline: deadline) }
+        // Poll until the app is frontmost; when a window is named, also until
+        // that window has the focus. Sleeping off the main thread
+        // lets AppKit update frontmostApplication; sleeping inside onMainSync
+        // would block it.
+        for _ in 0..<10 {
+            guard DispatchTime.now() < deadline else { break }
+            usleep(30_000)
+            guard isFrontmost(finalPid) else { continue }
+            // Strict: a window that is not proven to have the focus keeps
+            // polling, and the loop ends in windowNotFocused, never a silent ok.
+            if let targetWindow, !isFocusedWindow(finalPid, targetWindow) { continue }
+            // The AX reads can take seconds: check again just before the ok.
+            if isFrontmost(finalPid), DispatchTime.now() < deadline { return .ok }
+        }
+        return targetWindow != nil && isFrontmost(finalPid) ? .windowNotFocused : .notFrontmost
     }
 
     static func appInfo(_ app: NSRunningApplication) -> [String: Any] {
@@ -113,11 +386,15 @@ enum AXService {
         var flatten = true
     }
 
-    static func snapshot(pid: pid_t?, bundleId: String?, options: SnapshotOptions) -> [String: Any] {
+    static func snapshot(pid: pid_t?, bundleId: String?, options: SnapshotOptions,
+                         windowRoot: AXUIElement? = nil) -> [String: Any] {
         guard let (appEl, app) = appElement(pid: pid, bundleId: bundleId) else {
             return ["error": "app not found"]
         }
-        _ = appEl.role  // wake the tree
+        // When the caller targets one window, walk from that window, not the
+        // whole app, so the read never mixes in the app's other windows.
+        let walkRoot = windowRoot ?? appEl
+        _ = walkRoot.role  // wake the tree
         let snapshotId = Registry.shared.newSnapshotId()
         var nodeCount = 0
         var truncated = false
@@ -169,7 +446,7 @@ enum AXService {
             return node
         }
 
-        let root = emit(appEl, depth: 0)
+        let root = emit(walkRoot, depth: 0)
 
         var result: [String: Any] = [
             "snapshotId": snapshotId,
@@ -189,17 +466,23 @@ enum AXService {
 
     static func find(role: String?, title: String?, identifier: String?,
                      valueContains: String?, pid: pid_t?, bundleId: String?,
-                     limit: Int) -> [String: Any] {
+                     limit: Int, windowRoot: AXUIElement? = nil) -> [String: Any] {
         guard let (appEl, _) = appElement(pid: pid, bundleId: bundleId) else {
             return ["error": "app not found"]
         }
-        _ = appEl.role
+        // Target one window: walk from that window, not the whole app.
+        let walkRoot = windowRoot ?? appEl
+        _ = walkRoot.role
         var matches: [[String: Any]] = []
         var visited = 0
+        var truncated = false
         let maxVisit = 6000
 
         func walk(_ el: AXUIElement, depth: Int) {
-            if matches.count >= limit || visited >= maxVisit || depth > 40 { return }
+            if matches.count >= limit || visited >= maxVisit || depth > 40 {
+                truncated = true
+                return
+            }
             visited += 1
             var ok = true
             if let role { ok = ok && (el.role == role) }
@@ -224,8 +507,8 @@ enum AXService {
             }
             for c in el.children { walk(c, depth: depth + 1) }
         }
-        walk(appEl, depth: 0)
-        return ["matches": matches, "count": matches.count]
+        walk(walkRoot, depth: 0)
+        return ["matches": matches, "count": matches.count, "truncated": truncated]
     }
 
     // MARK: - Hit test / focused
@@ -298,6 +581,13 @@ enum AXService {
 
     // MARK: - Helpers
 
+    /// Put the messaging timeout on one ref and return it. A ref that comes
+    /// from an attribute read does not get the timeout of its app element.
+    static func timed(_ el: AXUIElement) -> AXUIElement {
+        AXUIElementSetMessagingTimeout(el, messagingTimeout)
+        return el
+    }
+
     /// Resolve a handle to a live element, or nil if stale/dead.
     static func liveElement(_ handle: String) -> AXUIElement? {
         guard let el = Registry.shared.get(handle) else { return nil }
@@ -305,7 +595,8 @@ enum AXService {
     }
 
     static func staleError(_ handle: String) -> [String: Any] {
-        ["error": "stale or unknown handle \(handle); re-snapshot", "stale": true]
+        ["error": "stale or unknown handle \(handle); re-snapshot", "stale": true,
+         "code": "stale_element"]
     }
 
     static func describeElement(_ el: AXUIElement, includeAttributes: Bool) -> [String: Any] {
@@ -341,15 +632,17 @@ func clip(_ s: String, _ n: Int) -> String {
 
 func round2(_ v: CGFloat) -> Double { (Double(v) * 100).rounded() / 100 }
 
-/// Union of all active display bounds in CG top-left global coords.
-func unionDisplayBounds() -> CGRect {
+/// The bounds of each active display in CG top-left global coords.
+func activeDisplayBounds() -> [CGRect] {
     let maxDisplays = 16
     var ids = [CGDirectDisplayID](repeating: 0, count: maxDisplays)
     var count: UInt32 = 0
     CGGetActiveDisplayList(UInt32(maxDisplays), &ids, &count)
-    var rect = CGRect.null
-    for i in 0..<Int(count) {
-        rect = rect.union(CGDisplayBounds(ids[i]))
-    }
+    return ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+}
+
+/// Union of all active display bounds in CG top-left global coords.
+func unionDisplayBounds() -> CGRect {
+    let rect = activeDisplayBounds().reduce(CGRect.null) { $0.union($1) }
     return rect.isNull ? CGRect(x: 0, y: 0, width: 100000, height: 100000) : rect
 }

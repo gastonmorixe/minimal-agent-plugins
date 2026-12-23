@@ -32,6 +32,12 @@ enum Geometry {
         return Double(r.width) * Double(r.height)
     }
 
+    /// True when a display contains the point. The union of the displays is not
+    /// enough: displays of different sizes leave gaps in it.
+    static func onDisplay(_ p: CGPoint, displays: [CGRect]) -> Bool {
+        displays.contains { $0.contains(p) }
+    }
+
     /// The index of the display with the largest overlap, or nil for no overlap.
     static func largestOverlap(_ rect: CGRect, displays: [CGRect]) -> Int? {
         var best: Int?

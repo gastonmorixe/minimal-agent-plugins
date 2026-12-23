@@ -61,6 +61,13 @@ enum SelfTest {
         check(Geometry.pickDisplay(for: CGRect(x: 9000, y: 9000, width: 10, height: 10), displays: displays) == nil,
               "pick nil when off all displays")
 
+        // onDisplay: the union of these displays has a gap at 2000,-500.
+        check(Geometry.onDisplay(CGPoint(x: 100, y: 100), displays: displays), "point on main")
+        check(Geometry.onDisplay(CGPoint(x: 100, y: -500), displays: displays), "point on display above")
+        check(!Geometry.onDisplay(CGPoint(x: 2000, y: -500), displays: displays), "point in a gap is on no display")
+        check(!Geometry.onDisplay(CGPoint(x: 100, y: 982), displays: displays), "point on the bottom edge is on no display")
+        check(!Geometry.onDisplay(CGPoint(x: 100, y: 100), displays: []), "no display has no point")
+
         // largestOverlap and bestDisplay
         check(Geometry.largestOverlap(CGRect(x: 1000, y: 0, width: 1000, height: 100), displays: displays) == 0,
               "largest overlap main 512 vs right 488")
@@ -137,6 +144,8 @@ enum SelfTest {
         rangeChecks()
         outputDirChecks()
         occludedChecks()
+        windowMatchChecks()
+        windowTargetChecks()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
@@ -282,6 +291,75 @@ enum SelfTest {
         check(Router.rangeError(Body(["displayId": 5e9])) != nil, "range displayId over UInt32 is 400")
         check(Router.rangeError(Body(["dy": 3e9])) != nil, "range dy over Int32 is 400")
         check(Body(["pid": 1e10]).int("pid").flatMap { Int32(exactly: $0) } == nil, "Int32 exactly does not trap")
+    }
+
+    /// W1: the pure window matcher reports 0, 1 and 2 matches, breaks a tie
+    /// with the title, and flags CG bounds shared by several windows.
+    private static func windowMatchChecks() {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let other = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let one: (bounds: CGRect, title: String?) = (bounds, nil)
+        func kind(_ r: AXService.WindowMatchResult) -> String {
+            switch r {
+            case .index(let i): return "index\(i)"
+            case .ambiguous: return "ambiguous"
+            case .none: return "none"
+            }
+        }
+        check(kind(AXService.matchWindow(cgBounds: bounds, cgTitle: nil, cgWindows: [one],
+                                         axFrames: [other], axTitles: [nil])) == "none",
+              "matchWindow 0 matches is none")
+        check(kind(AXService.matchWindow(cgBounds: bounds, cgTitle: nil, cgWindows: [one],
+                                         axFrames: [bounds], axTitles: ["A"])) == "index0",
+              "matchWindow 1 match is index 0")
+        check(kind(AXService.matchWindow(cgBounds: bounds, cgTitle: nil, cgWindows: [one],
+                                         axFrames: [bounds, bounds], axTitles: [nil, nil])) == "ambiguous",
+              "matchWindow 2 matches no title is ambiguous")
+        check(kind(AXService.matchWindow(cgBounds: bounds, cgTitle: "B", cgWindows: [one],
+                                         axFrames: [bounds, bounds], axTitles: ["A", "B"])) == "index1",
+              "matchWindow title narrows to index 1")
+        check(kind(AXService.matchWindow(cgBounds: bounds, cgTitle: nil, cgWindows: [one, one],
+                                         axFrames: [bounds], axTitles: ["A"])) == "ambiguous",
+              "matchWindow shared CG bounds no title is ambiguous")
+        // N1: shared CG bounds need bounds + title, exactly 1 on each side.
+        func shared(_ target: String?, cg: [String?], ax: [String?]) -> String {
+            kind(AXService.matchWindow(cgBounds: bounds, cgTitle: target,
+                                       cgWindows: cg.map { (bounds: bounds, title: $0) },
+                                       axFrames: ax.map { _ in bounds }, axTitles: ax))
+        }
+        check(shared("B", cg: ["A", "B"], ax: ["A", "B"]) == "index1", "matchWindow shared bounds, title on both sides")
+        check(shared("B", cg: ["A", "B"], ax: ["B"]) == "index0", "matchWindow shared bounds, AX lists only the target")
+        check(shared("B", cg: ["A", "B"], ax: ["A"]) == "ambiguous", "matchWindow shared bounds, AX lists only the other")
+        check(shared("A", cg: ["A", "A"], ax: ["A"]) == "ambiguous", "matchWindow shared bounds, 2 equal CG titles")
+        check(shared("A", cg: ["A", "B"], ax: ["A", "A"]) == "ambiguous", "matchWindow shared bounds, 2 equal AX titles")
+        check(shared("A", cg: ["A", "B"], ax: [nil]) == "ambiguous", "matchWindow shared bounds, AX title unreadable")
+        check(shared("", cg: ["", "B"], ax: [""]) == "ambiguous", "matchWindow shared bounds, empty title")
+    }
+
+    /// N2 to N4: the walk to the window, the focus rule and the read codes.
+    private static func windowTargetChecks() {
+        check(AXService.ancestorStep(role: "AXWindow") == .window, "ancestor step window")
+        check(AXService.ancestorStep(role: "AXMenuBar") == .appLevel, "ancestor step menu bar is app level")
+        check(AXService.ancestorStep(role: "AXApplication") == .appLevel, "ancestor step app is app level")
+        check(AXService.ancestorStep(role: "AXSheet") == .up, "ancestor step sheet goes up")
+        check(AXService.ancestorStep(role: nil) == .failed, "ancestor step unreadable role fails")
+        check(AXService.maxAncestorHops > 40, "ancestor walk is deeper than find")
+
+        for f: AXService.FocusedWindow in [.unreadable, .target, .sheetOfTarget, .other] {
+            check(!AXService.windowHasFocus(mainIsTarget: nil, focused: f), "focus fails closed with no main window: \(f)")
+        }
+        check(AXService.windowHasFocus(mainIsTarget: true, focused: .target), "focus main and focused")
+        check(AXService.windowHasFocus(mainIsTarget: false, focused: .target), "focus panel that is not main")
+        check(AXService.windowHasFocus(mainIsTarget: true, focused: .sheetOfTarget), "focus sheet of the target")
+        check(!AXService.windowHasFocus(mainIsTarget: true, focused: .other), "focus in another panel fails")
+        check(AXService.windowHasFocus(mainIsTarget: true, focused: .unreadable), "focus unreadable, main is the target")
+        check(!AXService.windowHasFocus(mainIsTarget: false, focused: .unreadable), "focus unreadable, main is another")
+
+        check(Router.readTargetCode(.unresolved) == "target_gone", "read code unresolved is target_gone")
+        check(Router.readTargetCode(.windowNotFound) == "window_not_found", "read code windowNotFound is not target_gone")
+        check(Router.readTargetCode(.ambiguous(2)) == "ambiguous_window", "read code ambiguous")
+        check(Router.readTargetCode(.staleElement) == "stale_element", "read code stale")
+        check(Router.readTargetCode(.none) == nil, "read code app level has no error")
     }
 
     /// R6: `~` expands, a relative path is a 400, and the default compare uses
