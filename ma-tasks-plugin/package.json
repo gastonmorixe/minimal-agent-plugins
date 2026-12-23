@@ -1,6 +1,6 @@
 {
   "name": "ma-tasks-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Per-session task list. Plan multi-step work, mark progress as you go, the user sees a live TODO.",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "ma-speak-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "External user plugin for minimal-agent: Speak tool that reads text aloud through a swappable speech backend.",
   "type": "module",

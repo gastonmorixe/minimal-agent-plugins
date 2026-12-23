@@ -1,6 +1,6 @@
 {
   "name": "ma-sideband-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Sideband codec xml-ma-v1 (render, parse, scanner, neutralize, example).",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "ma-acp-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Agent Client Protocol (ACP) host mode for minimal-agent: a hand-rolled, zero-runtime-dependency JSON-RPC-over-stdio agent so editors (Zed, JetBrains, others) can run minimal-agent with no custom glue. Level 1: initialize, session/new, session/prompt, session/cancel.",
   "type": "module",
@@ -16,6 +16,6 @@
     "check": "bun run ../scripts/check.ts"
   },
   "peerDependencies": {
-    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#f66e99330b87c9d462085065cdf5ce20476ccc2b"
+    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#c92119d5ef7a0549bae02acd0a46f9105614b81c"
   }
 }
