@@ -20,7 +20,7 @@
  * @module plugins/diagnostics/lib/tsconfig-scope
  */
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 /** configPath → lightweight include/exclude matcher. */
 const lightweightCache = new Map<string, LightweightProject | null>()
