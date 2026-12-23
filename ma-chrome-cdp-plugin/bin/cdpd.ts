@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null
 /**
  * Control CLI for the CDP daemon: start | stop | restart | status | logs.
  *

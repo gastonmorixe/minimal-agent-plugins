@@ -337,7 +337,7 @@ contain `cookies.json` and `localstorage.json`.
 
 ## Adding a new backend
 
-1. Drop `backends/<name>.ts` (executable, `#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install`).
+1. Drop `backends/<name>.ts` (executable, `#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null`).
 2. Have it read the `MA_FETCH_*` env vars and write page content to
    stdout, diagnostics to stderr, exit 0 on success.
 3. Set `plugins["ma-fetch"].backend = "<name>"` in user config.

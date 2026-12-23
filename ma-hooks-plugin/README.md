@@ -67,8 +67,9 @@ A hook can also observe an event on the plugin EventBus. The config key is
 ```
 
 **Warning:** every command hook starts in the project folder. Bun reads
-`bunfig.toml` and `.env` from the folder where it starts, and a `preload` in
-`bunfig.toml` runs code. A hostile project can thus run its code through your
+`tsconfig.json`, `bunfig.toml` and `.env` from the folder where it starts. The
+`paths` in `tsconfig.json` (also of a parent folder) can replace your script,
+and a `preload` in `bunfig.toml` runs code. A hostile project can thus run its code through your
 user hook, with no trust prompt. Change to a safe folder first (`cd / &&`) and
 give the script as an absolute path. The project path is in `MA_PROJECT_DIR`.
 

@@ -14,9 +14,10 @@ Rex CLI that supports `rex block rename -- <block> <title>` on `PATH`.
    `event.title.saved`. The next title save can rename that block.
 
 Keep the `cd / &&` in the command. A hook starts in the project folder, and
-Bun reads `bunfig.toml` and `.env` from the folder where it starts. Without the
-`cd`, a hostile project can run its own code through a `preload` in
-`bunfig.toml`, with no trust prompt.
+Bun reads `tsconfig.json`, `bunfig.toml` and `.env` from the folder where it
+starts. Without the `cd`, a hostile project can run its own code through the
+`paths` in `tsconfig.json` or a `preload` in `bunfig.toml`, with no trust
+prompt.
 
 ## Limits
 

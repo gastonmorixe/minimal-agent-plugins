@@ -44,8 +44,9 @@ export function runnerPathFor(packageDir: string): string {
  *      a custom runtime from a disk checkout. The value is used as it is. The
  *      runner starts in the project folder, so an override that names `bun`
  *      must carry the core `BUN_ISOLATION_FLAGS` itself, for example
- *      `bun --config=/dev/null --no-env-file --no-install`. Without them, Bun
- *      runs a `bunfig.toml` preload and reads the `.env` of that folder.
+ *      `bun --config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null`.
+ *      Without them, a `tsconfig.json` (`paths`) or `bunfig.toml` (`preload`)
+ *      of that folder runs its code, and Bun reads its `.env`.
  *   2. Core `selfSpawn().script("ma-bg/runner", <pkg>/bin/runner.ts)`:
  *      `[bun, ...BUN_ISOLATION_FLAGS, <pkg>/bin/runner.ts]` from source and
  *      `[<binary>, "__run", "ma-bg/runner"]` from a compiled binary, where

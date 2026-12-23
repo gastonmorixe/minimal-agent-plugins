@@ -36,8 +36,8 @@ export interface AgentBinOptions {
  *      reads it from `env`, so it is applied exactly once, here. An override
  *      that starts `bun` must carry the core `BUN_ISOLATION_FLAGS` itself.
  *   2. Source run: `[execPath, ...BUN_ISOLATION_FLAGS, entry]`, this runtime
- *      (bun), the flags that ignore the project's `bunfig.toml` and `.env`,
- *      and the CLI entry from `argv[1]` (`/…/src/index.ts`).
+ *      (bun), the flags that ignore the project's `tsconfig.json`,
+ *      `bunfig.toml` and `.env`, and the CLI entry from `argv[1]` (`/…/src/index.ts`).
  *   3. Compiled binary: `[execPath]`, the binary itself. `argv` there is
  *      `["bun", "/$bunfs/root/…"]`, which names no runnable file, so it is
  *      never used.

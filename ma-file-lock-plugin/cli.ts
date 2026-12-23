@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null
 /**
  * `file-lock` CLI : inspect/clear cooperative file locks from the shell.
  *

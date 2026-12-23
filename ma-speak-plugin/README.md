@@ -202,7 +202,7 @@ printf 'Hello. This is the speak plugin talking.' | bun backends/macos-say.ts
 
 ## Adding a new backend
 
-1. Drop `backends/<name>.ts` (executable, `#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install`).
+1. Drop `backends/<name>.ts` (executable, `#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null`).
 2. Read the utterance from **stdin**, read the `MA_SPEAK_*` env vars, write
    nothing to stdout, send diagnostics to stderr, exit 0 on success.
 3. Set `plugins["ma-speak"].backend = "<name>"` in user config (and add a

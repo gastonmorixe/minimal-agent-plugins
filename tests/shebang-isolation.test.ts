@@ -1,7 +1,7 @@
 /**
  * A plugin script with a Bun shebang can start by path in an untrusted
- * project. Bun reads `bunfig.toml` and `.env` from that folder, so the
- * shebang must carry the core isolation flags. A shebang cannot import a
+ * project. Bun reads `tsconfig.json`, `bunfig.toml` and `.env` from that
+ * folder, so the shebang must carry the core isolation flags. A shebang cannot import a
  * constant, so this test compares the two.
  *
  * @module tests/shebang-isolation.test

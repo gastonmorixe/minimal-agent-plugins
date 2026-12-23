@@ -355,9 +355,10 @@ The supervisor also publishes presence rows (the lead and each worker) to
 | `MINIMAL_AGENT_LEAD_WATCH_MS`           | `2000`       | Poll interval of the worker-side lead watch, in ms (floor 50).                 |
 
 If `MINIMAL_AGENT_BIN` starts `bun`, put
-`--config=/dev/null --no-env-file --no-install` before the script path. Without
-these flags, Bun runs the `bunfig.toml` preload and reads the `.env` of the
-project where the worker starts.
+`--config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null`
+before the script path. Without these flags, a `tsconfig.json` (`paths`) or
+`bunfig.toml` (`preload`) of the project where the worker starts runs its code,
+and Bun reads the `.env` of that project.
 
 The lead sets these for each worker. Do not set them by hand:
 `MINIMAL_AGENT_SUBAGENT_DEPTH`, `MINIMAL_AGENT_SUBAGENT_LEAD`,
