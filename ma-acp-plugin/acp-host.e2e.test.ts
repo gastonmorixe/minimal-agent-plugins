@@ -666,14 +666,24 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
 
       // The session still works after the cancel. The new effort reaches the model.
       const before = a.model.bodies.length
+      const toolStarts = () =>
+        updates(a).filter(
+          (u) => u.sessionUpdate === "tool_call_update" && u.status === "in_progress",
+        ).length
+      const startsBefore = toolStarts()
       a.send({
         jsonrpc: "2.0",
         id: 6,
         method: "session/prompt",
         params: { sessionId, prompt: [{ type: "text", text: "again" }] },
       })
-      // Cancel after the model request arrives (the answer asks for the same sleep).
-      while (a.model.bodies.length === before) await Bun.sleep(20)
+      // Cancel when the tool of this turn runs. The answer is then complete, so
+      // its usage is known. A cancel before the answer gives a usage of 0.
+      const t1 = Date.now()
+      while (toolStarts() === startsBefore) {
+        if (Date.now() - t1 > 30_000) throw new Error(`second tool never ran: ${a.stderr()}`)
+        await Bun.sleep(20)
+      }
       a.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } })
       expect((await a.reply(6)).result).toEqual({
         stopReason: "cancelled",
