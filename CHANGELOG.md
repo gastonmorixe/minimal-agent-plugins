@@ -12,8 +12,10 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   project in the agent process.** After an edit of a TypeScript file, the
   check for "is this file in the tsconfig" loaded `node_modules/typescript` of
   the project, so a cloned repo could run its own code there. The check now
-  reads `tsconfig.json` itself. It also counts `files` together with
-  `include`. It does not follow `extends`. Not changed: diagnostics still
+  reads `tsconfig.json` itself, with the same `files`, `include` and `exclude`
+  rules as `tsc`. It does not follow `extends`: with a base and no own
+  `include`, a file counts as in the project. A crafted pattern can no longer
+  stop the agent. Not changed: diagnostics still
   starts the tools of the project, for example `node_modules/.bin/biome`, as
   separate processes (umbrella todo 002).
 - `15:22:00 -0500` **Plugin scripts from source ignore the Bun files of the

@@ -133,4 +133,55 @@ describe("isPathInTsconfigScope", () => {
       resetTsconfigScopeCache()
     }
   })
+
+  // Each expected list is the answer of tsc 7.0.2 --listFilesOnly, except for `extends`.
+  const FILES = ["a.ts", "src/a.ts", "src/deep/b.ts", "src/a.test.ts", "build/c.ts", "gen/e.ts"]
+  const SRC = ["src/a.ts", "src/deep/b.ts", "src/a.test.ts"]
+  const cases: [string, object, string[]][] = [
+    ["./src", { include: ["./src"] }, SRC],
+    ["./src/**/*", { include: ["./src/**/*"] }, SRC],
+    ["src/*", { include: ["src/*"] }, ["src/a.ts", "src/a.test.ts"]],
+    ["a dot", { include: ["."] }, FILES],
+    ["configDir", { include: [`\${configDir}/src`] }, SRC],
+    ["a source folder with the name build", {}, FILES],
+    ["outDir", { compilerOptions: { outDir: "./build" } }, FILES.filter((f) => f !== "build/c.ts")],
+    ["an empty exclude", { exclude: [], compilerOptions: { outDir: "build" } }, FILES],
+    [
+      "exclude",
+      { exclude: ["./src/deep", "**/*.test.ts", "gen/"] },
+      ["a.ts", "src/a.ts", "build/c.ts"],
+    ],
+    ["extends with no include (quiet)", { extends: "./base.json", files: ["a.ts"] }, FILES],
+    ["extends with an include", { extends: "./base.json", include: ["gen"] }, ["gen/e.ts"]],
+    ["items that are not strings", { include: [1, null, "gen"] }, ["gen/e.ts"]],
+  ]
+  for (const [name, config, expected] of cases) {
+    it(`matches ${name}`, () => {
+      resetTsconfigScopeCache()
+      const root = fixture({ files: {} })
+      writeFileSync(join(root, "tsconfig.json"), JSON.stringify(config))
+      try {
+        expect(FILES.filter((f) => isPathInTsconfigScope(root, join(root, f)))).toEqual(expected)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+        resetTsconfigScopeCache()
+      }
+    })
+  }
+
+  it("stays fast on patterns that make a RegExp very slow", () => {
+    resetTsconfigScopeCache()
+    const root = fixture({ files: {} })
+    const include = [`${"*a".repeat(30)}b`, `${"**/a/".repeat(30)}b`]
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ include }))
+    try {
+      const start = performance.now()
+      expect(isPathInTsconfigScope(root, join(root, "a".repeat(200)))).toBe(false)
+      expect(isPathInTsconfigScope(root, join(root, `${"a/".repeat(200)}x.ts`))).toBe(false)
+      expect(performance.now() - start).toBeLessThan(1000)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      resetTsconfigScopeCache()
+    }
+  })
 })

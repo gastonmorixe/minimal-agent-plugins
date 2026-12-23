@@ -13,8 +13,7 @@
  *   (TypeScript 7) has no `parseJsonConfigFileContent`.
  * - So this module reads the nearest `tsconfig.json` itself and matches
  *   `files`, `include` and `exclude`. It does not follow `extends`: a config
- *   with no `files` and no `include` covers its whole folder. That is enough
- *   to gate the ad-hoc path, and a wrong answer there is the quiet one.
+ *   that extends a base and has no own `include` counts as in-scope.
  * - If nothing can be resolved, assume **in-scope** (skip noisy ad-hoc).
  *
  * @module plugins/diagnostics/lib/tsconfig-scope
@@ -29,8 +28,11 @@ interface LightweightProject {
   baseDir: string
   /** Absolute paths from `files`. */
   files: string[]
-  include: string[]
-  exclude: string[]
+  /** Patterns as path segments. */
+  include: string[][]
+  exclude: string[][]
+  /** True when a base config can give the `include`. */
+  inheritsInclude: boolean
 }
 
 /** Walk parents from `startDir` up to (and including) `root` for tsconfig.json. */
@@ -99,86 +101,110 @@ function stripJsonc(raw: string): string {
   return out.replace(/,\s*([}\]])/g, "$1")
 }
 
+/** The string items of a config value. A project can put anything there. */
+function strings(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((v) => typeof v === "string") : undefined
+}
+
 function parseTsconfigLite(configPath: string): LightweightProject | null {
   const cached = lightweightCache.get(configPath)
   if (cached !== undefined) return cached
+  let project: LightweightProject | null = null
   try {
-    const raw = readFileSync(configPath, "utf8")
-    const json = JSON.parse(stripJsonc(raw)) as {
-      include?: string[]
-      exclude?: string[]
-      files?: string[]
-      compilerOptions?: { rootDir?: string }
+    const json = JSON.parse(stripJsonc(readFileSync(configPath, "utf8"))) as {
+      extends?: unknown
+      include?: unknown
+      exclude?: unknown
+      files?: unknown
+      compilerOptions?: { outDir?: unknown; declarationDir?: unknown }
     }
     const baseDir = dirname(configPath)
-    // `files` names exact paths, and `exclude` does not apply to them.
-    const files = (json.files ?? []).map((f) => resolve(baseDir, f))
-    const include = json.include ?? (files.length > 0 ? [] : ["**/*"])
-    const exclude =
-      json.exclude && json.exclude.length > 0
-        ? json.exclude
-        : ["node_modules", "bower_components", "jspm_packages", "dist", "out", "build"]
-    const project: LightweightProject = { baseDir, files, include, exclude }
-    lightweightCache.set(configPath, project)
-    return project
+    const files = strings(json.files) ?? []
+    const include = strings(json.include)
+    const { outDir, declarationDir } = json.compilerOptions ?? {}
+    project = {
+      baseDir,
+      // `files` names exact paths, and `exclude` does not apply to them.
+      files: files.map((f) => resolve(baseDir, f.replace(CONFIG_DIR, "."))),
+      include: (include ?? (files.length > 0 ? [] : ["**/*"])).map(patternSegments),
+      // The same defaults as tsc.
+      exclude: (
+        strings(json.exclude) ?? [
+          "node_modules",
+          "bower_components",
+          "jspm_packages",
+          ...(strings([outDir, declarationDir]) ?? []),
+        ]
+      ).map(patternSegments),
+      inheritsInclude: include === undefined && json.extends !== undefined,
+    }
   } catch {
-    lightweightCache.set(configPath, null)
-    return null
+    // An unreadable config gives null, and the caller stays quiet.
   }
+  lightweightCache.set(configPath, project)
+  return project
+}
+
+const CONFIG_DIR = /^\$\{configDir\}/
+
+/** Split a tsconfig pattern in path segments, with no `.` and no empty segment. */
+function patternSegments(pattern: string): string[] {
+  const posix = pattern.replace(CONFIG_DIR, ".").replace(/\\/g, "/")
+  return posix.split("/").filter((part) => part !== "" && part !== ".")
 }
 
 /**
- * Convert a tsconfig glob (relative to baseDir) into a RegExp matching a
- * posix-normalized path relative to baseDir.
- *
- * Supports `*`, `**`, `?`, and trailing directory patterns like `src` (→ `src/**`).
+ * Match `items` against `pattern`, where a `star` item matches any number of
+ * items. It goes back only to the last star, so the time is at most the
+ * product of the two lengths. A RegExp from project text can take exponential
+ * time and stop the agent.
  */
-function globToRegExp(pattern: string): RegExp {
-  let pat = pattern.replace(/\\/g, "/")
-  // Bare directory name without glob → match that tree.
-  if (!pat.includes("*") && !pat.includes("?") && !pat.includes(".")) {
-    // Could still be a file without extension; if it has no slash and looks like a dir pattern
-    // tsconfig treats non-glob include entries as directories (include all under them).
-    if (!pat.endsWith("/")) pat = `${pat}/**/*`
-    else pat = `${pat}**/*`
+function wildcardMatch<T>(
+  pattern: ArrayLike<T>,
+  items: ArrayLike<T>,
+  star: T,
+  same: (p: T, item: T) => boolean,
+): boolean {
+  let p = 0
+  let i = 0
+  let lastStar = -1
+  let resume = 0
+  while (i < items.length) {
+    if (p < pattern.length && pattern[p] === star) {
+      lastStar = p++
+      resume = i
+    } else if (p < pattern.length && same(pattern[p] as T, items[i] as T)) {
+      p++
+      i++
+    } else if (lastStar >= 0) {
+      p = lastStar + 1
+      i = ++resume
+    } else return false
   }
-  // Patterns without ** that don't start with **/ still match from base.
-  let re = "^"
-  for (let i = 0; i < pat.length; i++) {
-    const c = pat[i]
-    if (c === "*") {
-      if (pat[i + 1] === "*") {
-        // ** or **/
-        if (pat[i + 2] === "/") {
-          re += "(?:.*/)?"
-          i += 2
-        } else {
-          re += ".*"
-          i += 1
-        }
-      } else {
-        re += "[^/]*"
-      }
-    } else if (c === "?") {
-      re += "[^/]"
-    } else if ("+|(){}^$[]".includes(c)) {
-      re += `\\${c}`
-    } else if (c === ".") {
-      re += "\\."
-    } else {
-      re += c
-    }
-  }
-  re += "$"
-  return new RegExp(re)
+  while (p < pattern.length && pattern[p] === star) p++
+  return p === pattern.length
 }
 
-function matchAny(globs: string[], relPosix: string): boolean {
-  for (const g of globs) {
-    if (globToRegExp(g).test(relPosix)) return true
-    // Also allow matching when pattern is a prefix directory already handled by globToRegExp
-  }
-  return false
+/** Match one path segment: `*` and `?` as in tsconfig. */
+function segmentMatch(pattern: string, segment: string): boolean {
+  return wildcardMatch(pattern, segment, "*", (p, c) => p === "?" || p === c)
+}
+
+/** Match whole paths, segment by segment: `**` is any number of folders. */
+function pathMatch(pattern: readonly string[], path: readonly string[]): boolean {
+  return wildcardMatch(pattern, path, "**", segmentMatch)
+}
+
+/** True when `include` covers the file. A last segment with no `.`, `*` or `?` is a folder. */
+function included(pattern: readonly string[], path: readonly string[]): boolean {
+  const last = pattern.at(-1)
+  if (last === undefined || !/[.*?]/.test(last)) return pathMatch([...pattern, "**", "*"], path)
+  return pathMatch(pattern, path)
+}
+
+/** True when `exclude` names the file or a folder above it. */
+function excluded(pattern: readonly string[], path: readonly string[]): boolean {
+  return path.some((_, i) => pathMatch(pattern, path.slice(0, i + 1)))
 }
 
 function lightweightInScope(configPath: string, absFile: string): boolean | null {
@@ -187,14 +213,12 @@ function lightweightInScope(configPath: string, absFile: string): boolean | null
   if (project.files.includes(resolve(absFile))) return true
   const rel = relative(project.baseDir, absFile)
   if (rel.startsWith("..") || rel === "") return false
-  const relPosix = rel.split(sep).join("/")
-
-  // Default exclude node_modules etc.
-  if (matchAny(project.exclude, relPosix)) return false
-  // Common: exclude also matches path segments (node_modules anywhere)
-  if (relPosix.split("/").includes("node_modules")) return false
-
-  return matchAny(project.include, relPosix)
+  const path = rel.split(sep)
+  if (path.includes("node_modules")) return false
+  if (project.exclude.some((pattern) => excluded(pattern, path))) return false
+  // The base config can have an `include` that this module does not read.
+  if (project.inheritsInclude) return true
+  return project.include.some((pattern) => included(pattern, path))
 }
 
 /**
