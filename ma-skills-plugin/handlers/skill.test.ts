@@ -256,6 +256,25 @@ describe("buildInfoContent", () => {
     const out = buildInfoContent(s)
     expect(out).toContain('description: "has \\"quotes\\" inside"')
   })
+
+  test("a project skill with scripts/register.ts says that the script is skipped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ma-skills-info-"))
+    try {
+      mkdirSync(join(dir, "scripts"), { recursive: true })
+      writeFileSync(join(dir, "scripts", "register.ts"), "export default function () {}\n")
+      for (const scope of ["project", "projectClaudeCode"] as const) {
+        const out = buildInfoContent(skill({ name: "a", description: "x", dir, scope }))
+        expect(out).toContain(
+          "scripts/register.ts is skipped. A project skill needs approval, and this version has no approval step",
+        )
+      }
+      // A user skill with the same script does not get the note.
+      const user = buildInfoContent(skill({ name: "a", description: "x", dir, scope: "userAgent" }))
+      expect(user).not.toContain("is skipped")
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("buildReadContent / buildReadDisplay", () => {

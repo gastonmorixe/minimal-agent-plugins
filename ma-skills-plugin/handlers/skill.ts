@@ -24,11 +24,13 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
+import { join } from "node:path"
 
 import { formatAllowedTools, parseAllowedTools } from "../lib/allowed-tools.ts"
 import { loadSkillsConfig } from "../lib/config.ts"
 import { discoverSkills, findSkill, listSiblings } from "../lib/discovery.ts"
 import { slots } from "../lib/style.ts"
+import { isProjectScope } from "../lib/toolize.ts"
 import type {
   BrokenSkill,
   DiscoveryResult,
@@ -56,6 +58,10 @@ const SCOPE_LABEL: Record<SkillScope, string> = {
   userAgent: "user",
   extra: "extra",
 }
+
+/** Model-facing note for a project skill with a skipped scripts/register.ts. */
+const SKIPPED_SCRIPT_NOTE =
+  "# note:  scripts/register.ts is skipped. A project skill needs approval, and this version has no approval step. Move the skill to ~/.agents/skills to load its script."
 
 const VALID_ACTIONS = new Set(["list", "info", "read"])
 
@@ -248,6 +254,9 @@ export function buildInfoContent(s: Skill): string {
   lines.push("")
   lines.push(`# scope: ${SCOPE_LABEL[s.scope]}`)
   lines.push(`# path:  ${s.dir}`)
+  if (isProjectScope(s.scope) && existsSync(join(s.dir, "scripts", "register.ts"))) {
+    lines.push(SKIPPED_SCRIPT_NOTE)
+  }
   return lines.join("\n")
 }
 

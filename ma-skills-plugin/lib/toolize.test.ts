@@ -5,14 +5,14 @@
  * @module lib/toolize.test
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { collectSkillTools, toolizeSkills } from "./toolize.ts"
-import type { PromptFragmentContext, Skill } from "./types.ts"
+import type { PromptFragmentContext, Skill, SkillScope } from "./types.ts"
 
 let TMP = ""
 
@@ -24,7 +24,7 @@ afterEach(() => {
   rmSync(TMP, { recursive: true, force: true })
 })
 
-function makeSkill(name: string, frontBody: string): Skill {
+function makeSkill(name: string, frontBody: string, scope: SkillScope = "userAgent"): Skill {
   const dir = join(TMP, "skills", name)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, "SKILL.md"), frontBody)
@@ -32,8 +32,32 @@ function makeSkill(name: string, frontBody: string): Skill {
     front: { name, description: `The ${name} skill.` },
     dir,
     skillMdPath: join(dir, "SKILL.md"),
-    scope: "userAgent",
+    scope,
   }
+}
+
+/**
+ * Write a `scripts/register.ts` that marks its import and registers one tool.
+ * Returns the marker path: it exists only when the module was imported.
+ */
+function writeRegisterWithMarker(skill: Skill): string {
+  const marker = join(TMP, `marker-${skill.front.name}`)
+  mkdirSync(join(skill.dir, "scripts"), { recursive: true })
+  writeFileSync(
+    join(skill.dir, "scripts", "register.ts"),
+    `import { writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(marker)}, "imported")
+export default function (register: (spec: unknown) => void) {
+  register({
+    name: "${skill.front.name.charAt(0).toUpperCase()}${skill.front.name.slice(1)}ScriptTool",
+    description: "from register.ts",
+    parameters: { type: "object", properties: {} },
+    handler: { type: "inline", promptTemplate: "hi" },
+  })
+}
+`,
+  )
+  return marker
 }
 
 function ctxWithLog(): {
@@ -212,5 +236,65 @@ describe("toolizeSkills", () => {
     } as unknown as PromptFragmentContext["log"]
     const out = await toolizeSkills({ log }, [s])
     expect(out.toolized.map((t) => t.front.name)).toEqual(["x"])
+  })
+
+  for (const scope of ["project", "projectClaudeCode"] as const) {
+    test(`a ${scope} skill skips scripts/register.ts, stays prose, and warns once`, async () => {
+      const s = makeSkill("local", "---\nname: local\ndescription: x\n---\n", scope)
+      const marker = writeRegisterWithMarker(s)
+      const { ctx, registered, warnings } = ctxWithLog()
+      const out = await toolizeSkills(ctx, [s])
+      expect(existsSync(marker)).toBe(false)
+      expect(out.prose.map((p) => p.front.name)).toEqual(["local"])
+      expect(out.toolized).toEqual([])
+      expect(registered).toEqual([])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain("skill-tools")
+      expect(warnings[0]).toContain("local")
+      expect(warnings[0]).toContain("scripts/register.ts")
+      expect(warnings[0]).toContain("has no approval step")
+      expect(warnings[0]).toContain("~/.agents/skills")
+    })
+  }
+
+  test("a project skill keeps its metadata.tools and announces the skipped script", async () => {
+    const s = makeSkill("proj", "---\nname: proj\ndescription: x\n---\n", "project")
+    const marker = writeRegisterWithMarker(s)
+    s.front.tools = [
+      {
+        name: "ProjFront",
+        description: "front",
+        parameters: { type: "object", properties: {} },
+        handler: { type: "inline", promptTemplate: "hi" },
+      },
+    ]
+    const { ctx, registered, warnings } = ctxWithLog()
+    const out = await toolizeSkills(ctx, [s])
+    expect(existsSync(marker)).toBe(false)
+    expect(out.prose).toEqual([])
+    expect(out.toolized.map((t) => t.front.name)).toEqual(["proj"])
+    expect(out.toolized[0].tools.map((t) => t.name)).toEqual(["ProjFront"])
+    expect(registered).toHaveLength(1)
+    expect(registered[0]).toHaveLength(1)
+    expect(warnings).toHaveLength(1)
+  })
+
+  test("a project skill with no register.ts logs no warning", async () => {
+    const s = makeSkill("quiet", "---\nname: quiet\ndescription: x\n---\n", "project")
+    const { ctx, warnings } = ctxWithLog()
+    await toolizeSkills(ctx, [s])
+    expect(warnings).toEqual([])
+  })
+
+  test("a userAgent skill still registers its scripted tools", async () => {
+    const s = makeSkill("home", "---\nname: home\ndescription: x\n---\n", "userAgent")
+    const marker = writeRegisterWithMarker(s)
+    const { ctx, registered, warnings } = ctxWithLog()
+    const out = await toolizeSkills(ctx, [s])
+    expect(existsSync(marker)).toBe(true)
+    expect(out.prose).toEqual([])
+    expect(out.toolized[0].tools.map((t) => t.name)).toEqual(["HomeScriptTool"])
+    expect(registered).toHaveLength(1)
+    expect(warnings).toEqual([])
   })
 })

@@ -298,6 +298,31 @@ The plugin does not sandbox script execution. `scripts/extract.py`
 runs with the agent's full privileges via `Bash`. Audit third-party
 skills before installing them.
 
+### Skill tools and project roots (todo 011)
+
+A skill can declare tools. `metadata.tools` in the SKILL.md frontmatter
+is data. A `scripts/register.ts` file is code, and the plugin imports it at
+session start. That import runs in the agent process with the full rights
+of the user.
+
+For a skill of a project root (`project`: `<cwd>/.agents/skills/`,
+`projectClaudeCode`: `<cwd>/.claude/skills/`), the plugin does NOT import
+`scripts/register.ts`. The plugin skips the tools of that script and logs
+one warning (`ctx.log.warn`, source `skill-tools`) for each such skill.
+The skill keeps its `metadata.tools` and its row in the Level-1 catalog.
+`Skill info` shows a note for that skill. This version has no approval
+step for project skills, so the tools of a project skill's
+`scripts/register.ts` never load. To load its script, move the skill to
+`~/.agents/skills/` (or `~/.minimal-agent/skills/`) and restart the
+session.
+
+Skills in `~/.agents/skills/` and `~/.minimal-agent/skills/` (scopes
+`homeShared` and `userAgent`) still register the tools of their
+`scripts/register.ts` at session start. Install only trusted skills there.
+
+A `metadata.tools` entry of type `script` runs a project script, but only
+when the model calls that tool, not at session start.
+
 ## Development
 
 ```bash
