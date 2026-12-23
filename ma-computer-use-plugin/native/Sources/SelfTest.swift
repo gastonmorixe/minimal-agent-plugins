@@ -1,4 +1,4 @@
-import CoreGraphics
+import ApplicationServices
 import Foundation
 
 /// Offline checks of the pure geometry and retention functions. Run with
@@ -146,6 +146,8 @@ enum SelfTest {
         occludedChecks()
         windowMatchChecks()
         windowTargetChecks()
+        targetTypeChecks()
+        inputTargetChecks()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
@@ -360,6 +362,90 @@ enum SelfTest {
         check(Router.readTargetCode(.ambiguous(2)) == "ambiguous_window", "read code ambiguous")
         check(Router.readTargetCode(.staleElement) == "stale_element", "read code stale")
         check(Router.readTargetCode(.none) == nil, "read code app level has no error")
+    }
+
+    /// W1, W2: a target key of a wrong type, and a targeted scroll with no
+    /// point, are a 400 and never input to the front app.
+    private static func targetTypeChecks() {
+        let bad: [(String, Any)] = [("bundleId", 5), ("bundleId", NSNull()), ("el", 7), ("el", ["e1"]),
+                                    ("pid", "abc"), ("pid", [1]), ("windowId", "x"), ("windowId", NSNull())]
+        for (key, value) in bad {
+            check(Router.targetTypeError(Body([key: value]))?.contains(key) == true, "target type \(key)=\(value) is 400")
+        }
+        check(Router.targetTypeError(Body([:])) == nil, "target type absent ok")
+        check(Router.targetTypeError(Body(["pid": 12, "windowId": 3, "bundleId": "a.b", "el": "e1"])) == nil,
+              "target type all valid ok")
+
+        for t: [String: Any] in [["windowId": 3], ["el": "e1"]] {
+            func scroll(_ extra: [String: Any]) -> String? {
+                Router.targetedScrollError("mouse", Body(t.merging(["op": "scroll", "dy": -3]) { a, _ in a }
+                    .merging(extra) { a, _ in a }))
+            }
+            check(scroll([:]) != nil, "targeted scroll with no point is 400: \(t)")
+            check(scroll(["x": 1]) != nil, "targeted scroll with no y is 400: \(t)")
+            check(scroll(["x": 1, "y": 2]) == nil, "targeted scroll with a point ok: \(t)")
+        }
+        check(Router.targetedScrollError("mouse", Body(["op": "scroll", "dy": 1])) == nil, "scroll with no target ok")
+        check(Router.targetedScrollError("mouse", Body(["op": "scroll", "pid": 5])) == nil, "scroll with an app target ok")
+        check(Router.targetedScrollError("mouse", Body(["op": "click", "windowId": 3])) == nil, "scroll rule skips a click")
+    }
+
+    /// W2 to W4: the rules for a press, for keys and for the root of `find`.
+    private static func inputTargetChecks() {
+        typealias N = AXService.PointNode
+        func up(_ role: String?, same: Bool = true) -> N { N(role: role, isTarget: false, samePid: same) }
+        let window = N(role: "AXWindow", isTarget: true, samePid: true)
+        let app = up("AXApplication")
+        func hit(_ path: [N]) -> Bool { AXService.pointIsInWindow(path) }
+        check(hit([window]), "point on the target window")
+        check(hit([up("AXButton"), up("AXGroup"), window, app]), "point on an element of the target window")
+        check(hit([up("AXButton", same: false), window]), "point on an element of a helper process in the window")
+        check(hit([up("AXButton"), up("AXSheet"), window]), "point on a sheet of the target window")
+        check(hit([up("AXMenuItem"), up("AXMenu"), app]), "point on a context menu of the app")
+        check(hit([up("AXMenuItem"), up("AXMenu"), up("AXMenuBarItem"), up("AXMenuBar"), app]),
+              "point on a menu of the menu bar")
+        check(!hit([up("AXButton"), up("AXWindow"), app]), "point on another window fails")
+        check(!hit([up("AXMenuItem"), up("AXMenu"), up("AXWindow"), app]), "point on a menu of another window fails")
+        check(!hit([up("AXMenuBarItem", same: false), up("AXMenuBar", same: false), up("AXApplication", same: false)]),
+              "point on a menu of another app fails")
+        check(!hit([up("AXGroup"), app]), "point with no window and no menu fails")
+        check(!hit([up(nil), window]), "point with an unreadable role fails")
+        check(!hit([up("AXButton"), up("AXGroup")]), "point with a way that stops early fails")
+        check(!hit([]), "point with no element fails")
+
+        func inApp(_ path: [N]) -> Bool { AXService.pointIsInApp(path) }
+        let otherApp = up("AXApplication", same: false)
+        check(inApp([up("AXButton"), up("AXWindow"), app]), "app point on an element of the app")
+        check(inApp([up("AXButton", same: false), up("AXWindow", same: false), app]),
+              "app point on an element of a helper process in the app")
+        check(!inApp([up("AXButton", same: false), up("AXWindow", same: false), otherApp]),
+              "app point on another app fails")
+        check(!inApp([up("AXButton", same: false), up(nil, same: false), app]), "app point with an unreadable role fails")
+        check(!inApp([up("AXButton", same: false)]), "app point with a way that stops early fails")
+        check(!inApp([]), "app point with no element fails")
+
+        func focus(_ f: pid_t?, _ t: pid_t?, _ same: Bool?) -> AXService.KeyFocus {
+            AXService.keyFocus(focusedPid: f, targetPid: t, sameElement: same)
+        }
+        check(focus(10, 10, nil) == .target, "keys to the target app")
+        check(focus(11, 10, true) == .target, "keys to a foreign pid with the same element")
+        check(focus(11, 10, false) == .other, "keys to another app fail")
+        check(focus(11, 10, nil) == .unreadable, "keys with an unreadable app focus fail")
+        check(focus(nil, 10, nil) == .unreadable, "keys with an unreadable focus fail")
+        check(focus(nil, nil, nil) == .unreadable, "keys with no pid fail")
+        check(Router.keyFocusRefusal(.target) == nil, "key focus in the target has no error")
+        check(Router.keyFocusRefusal(.other)?["code"] == "window_not_focused", "key focus code another app")
+        check(Router.keyFocusRefusal(.unreadable)?["code"] == "focus_unreadable", "key focus code unreadable")
+
+        for e: AXError in [.cannotComplete, .failure] {
+            check(AXService.childrenReadFailed(e), "find children read fails: \(axErrorName(e))")
+        }
+        for e: AXError in [.success, .noValue, .attributeUnsupported] {
+            check(!AXService.childrenReadFailed(e), "find children read is no failure: \(axErrorName(e))")
+        }
+
+        check(AXService.findRootError(role: "AXWindow") == nil, "find root readable ok")
+        check(AXService.findRootError(role: nil) != nil, "find root unreadable is an error")
     }
 
     /// R6: `~` expands, a relative path is a 400, and the default compare uses

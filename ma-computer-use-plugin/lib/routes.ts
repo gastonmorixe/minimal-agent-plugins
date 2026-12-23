@@ -268,6 +268,9 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       ok: false,
       error: `${action}: windowId must be an integer from 1 to ${MAX_UINT32}. ${TARGETS_HINT}`,
     }
+  // The daemon reads a bad bundleId as no target, and the front app gets the input.
+  if (body.bundleId !== undefined && !STR(body.bundleId))
+    return { ok: false, error: `${action}: bundleId must be a non-empty string.` }
   if (body.el !== undefined && !STR(body.el))
     return { ok: false, error: `${action}: 'el' must be a non-empty string` }
   // The daemon does not read this field. An error is better than no effect.

@@ -241,6 +241,113 @@ enum AXService {
         onMainSync { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
     }
 
+    /// The app and the window that `activate` found. The input routes check
+    /// them again immediately before the input.
+    struct InputTarget {
+        var pid: pid_t?
+        var window: AXUIElement?  // nil: the target names no window
+    }
+
+    /// One element on the way up from the element at a point.
+    struct PointNode {
+        var role: String?   // nil: the role cannot be read
+        var isTarget: Bool  // this is the target window, or AX names it as the window
+        var samePid: Bool   // the element is in the target app
+    }
+
+    /// Pure rule for a press: true when the way up reaches the target window
+    /// (its sheets are below it), or ends at the target app through a menu.
+    /// Another window, a failed read or a way that stops early gives false.
+    static func pointIsInWindow<S: Sequence>(_ path: S) -> Bool where S.Element == PointNode {
+        var inMenu = false
+        for node in path {
+            if node.isTarget { return true }
+            switch node.role {
+            case nil, "AXWindow": return false
+            case "AXApplication": return inMenu && node.samePid
+            case "AXMenu", "AXMenuBar": inMenu = true
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// The total time for the hit test of one press.
+    static let pointBudget: TimeInterval = 4
+
+    /// Pure rule for a press when the target names only an app: the hit
+    /// element, or the app at the top of its parents, is the target app.
+    static func pointIsInApp<S: Sequence>(_ path: S) -> Bool where S.Element == PointNode {
+        for (i, node) in path.enumerated() {
+            if i == 0, node.samePid { return true }
+            switch node.role {
+            case nil: return false
+            case "AXApplication": return node.samePid
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// Hit-test `p` and apply `pointIsInWindow`, or `pointIsInApp` when there
+    /// is no window. The reads stop when the rule has its answer.
+    static func pointIsInTarget(_ p: CGPoint, window: AXUIElement?, pid: pid_t?) -> Bool {
+        let deadline = DispatchTime.now() + pointBudget
+        var hit: AXUIElement?
+        let sys = timed(AXUIElementCreateSystemWide())
+        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &hit) == .success else { return false }
+        var next = hit
+        var hops = 0
+        let path = AnyIterator<PointNode> {
+            guard let cur = next, hops < maxAncestorHops, DispatchTime.now() < deadline else { return nil }
+            hops += 1
+            let role = timed(cur).role
+            var isTarget = false
+            if let window {
+                isTarget = CFEqual(cur, window)
+                if hops == 1, !isTarget, let w: AXUIElement = cur.value(kAXWindowAttribute as String) {
+                    isTarget = CFEqual(w, window)
+                }
+            }
+            next = isTarget ? nil : cur.parent
+            return PointNode(role: role, isTarget: isTarget, samePid: pid != nil && cur.pid == pid)
+        }
+        return window == nil ? pointIsInApp(path) : pointIsInWindow(path)
+    }
+
+    /// Where the keyboard focus of the Mac is, compared with the target app.
+    enum KeyFocus {
+        case target
+        case other
+        case unreadable
+    }
+
+    /// Pure rule for keys: the element with the keyboard focus must be in the
+    /// target app. Web content can have the pid of a helper process, so a
+    /// different pid also passes when the target app names the same element as
+    /// its focus. `sameElement` is nil when the app gives no focused element.
+    static func keyFocus(focusedPid: pid_t?, targetPid: pid_t?, sameElement: Bool?) -> KeyFocus {
+        guard let focusedPid, let targetPid else { return .unreadable }
+        if focusedPid == targetPid { return .target }
+        guard let sameElement else { return .unreadable }
+        return sameElement ? .target : .other
+    }
+
+    /// Read the system-wide focused element one time and apply `keyFocus`. The
+    /// focus of the app is read only when the pid is different.
+    static func keyFocus(targetPid: pid_t?) -> KeyFocus {
+        let attr = kAXFocusedUIElementAttribute as String
+        guard let targetPid,
+              let focused: AXUIElement = timed(AXUIElementCreateSystemWide()).value(attr) else { return .unreadable }
+        let focusedPid = focused.pid
+        var same: Bool?
+        if focusedPid != targetPid {
+            let own: AXUIElement? = timed(AXUIElementCreateApplication(targetPid)).value(attr)
+            same = own.map { CFEqual($0, focused) }
+        }
+        return keyFocus(focusedPid: focusedPid, targetPid: targetPid, sameElement: same)
+    }
+
     /// Bring an app (and optionally one of its windows) to the foreground so
     /// subsequent keyboard input lands in it. Under macOS 14+ cooperative
     /// activation from an `.accessory` helper, `NSRunningApplication.activate`
@@ -249,9 +356,9 @@ enum AXService {
     /// window gives a slow activation time to take focus before reporting
     /// `notFrontmost`, so a slow but real activation is not mistaken for
     /// "app not found".
-    @discardableResult
-    static func activate(pid: pid_t?, bundleId: String?, windowId: UInt32? = nil,
-                         windowEl: String? = nil) -> ActivateOutcome {
+    /// `resolved` gets the app and the window when the outcome is `ok`.
+    static func activate(pid: pid_t?, bundleId: String?, windowId: UInt32?,
+                         windowEl: String?, resolved: inout InputTarget) -> ActivateOutcome {
         let deadline = DispatchTime.now() + activateBudget
         // Resolve the target app and, when a window is named, that window.
         var appPid: pid_t?
@@ -284,6 +391,7 @@ enum AXService {
             appPid = app.processIdentifier
         }
         guard let finalPid = appPid else { return .notFound }
+        resolved = InputTarget(pid: finalPid, window: targetWindow)
 
         // Cooperative activation on the main thread.
         onMainSync {
@@ -464,6 +572,18 @@ enum AXService {
 
     // MARK: - Find
 
+    /// The error text when the role of the root cannot be read, else nil. A
+    /// search from that root gives 0 matches, and that proves nothing.
+    static func findRootError(role: String?) -> String? {
+        role == nil ? "the search root could not be read; retry" : nil
+    }
+
+    /// True when a read of the children failed, so a part of the tree was not
+    /// searched. An element with no children attribute is not a failure.
+    static func childrenReadFailed(_ err: AXError) -> Bool {
+        err == .cannotComplete || err == .failure
+    }
+
     static func find(role: String?, title: String?, identifier: String?,
                      valueContains: String?, pid: pid_t?, bundleId: String?,
                      limit: Int, windowRoot: AXUIElement? = nil) -> [String: Any] {
@@ -472,7 +592,7 @@ enum AXService {
         }
         // Target one window: walk from that window, not the whole app.
         let walkRoot = windowRoot ?? appEl
-        _ = walkRoot.role
+        if let error = findRootError(role: walkRoot.role) { return ["error": error] }
         var matches: [[String: Any]] = []
         var visited = 0
         var truncated = false
@@ -505,7 +625,9 @@ enum AXService {
                 if !acts.isEmpty { m["actions"] = acts }
                 matches.append(m)
             }
-            for c in el.children { walk(c, depth: depth + 1) }
+            let (err, ref) = el.rawRead(kAXChildrenAttribute as String)
+            if childrenReadFailed(err) { truncated = true }
+            for c in (ref as? [AXUIElement]) ?? [] { walk(c, depth: depth + 1) }
         }
         walk(walkRoot, depth: 0)
         return ["matches": matches, "count": matches.count, "truncated": truncated]

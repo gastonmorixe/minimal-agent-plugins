@@ -120,7 +120,7 @@ enum Router {
         }
 
         // A number that does not fit its native type must not trap the daemon.
-        if let message = rangeError(body) {
+        if let message = rangeError(body) ?? targetTypeError(body) ?? targetedScrollError(route, body) {
             Safety.shared.log(route: route, body: rawBody, status: 400)
             return (400, ["error": message])
         }
@@ -129,11 +129,15 @@ enum Router {
         // keystrokes/clicks land in it. Fail closed: when a target is named but
         // is not frontmost after activation, report it instead of posting input
         // into whichever app happens to be frontmost.
+        var target: AXService.InputTarget?
         if ["type", "key", "keypress", "mouse"].contains(route),
            body.string("bundleId") != nil || body.int("pid") != nil
                || body.int("windowId") != nil || body.string("el") != nil {
+            var resolved = AXService.InputTarget()
             let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
-                                             windowId: windowIdArg(body), windowEl: body.string("el"))
+                                             windowId: windowIdArg(body), windowEl: body.string("el"),
+                                             resolved: &resolved)
+            target = resolved
             if outcome != .ok {
                 Safety.shared.log(route: route, body: rawBody, status: 409)
                 return (409, ["error": activateError(outcome), "code": activateCode(outcome),
@@ -146,8 +150,10 @@ enum Router {
         case "apps":
             result = (200, ["apps": AXService.apps()])
         case "activate":
+            var resolved = AXService.InputTarget()
             let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
-                                             windowId: windowIdArg(body), windowEl: body.string("el"))
+                                             windowId: windowIdArg(body), windowEl: body.string("el"),
+                                             resolved: &resolved)
             switch outcome {
             case .ok:
                 result = (200, ["ok": true])
@@ -200,18 +206,20 @@ enum Router {
             }
             result = wrap(AXService.perform(handle: el, action: action))
         case "mouse":
-            result = handleMouse(body)
+            result = handleMouse(body, target: target)
         case "type":
             guard let text = body.string("text") else { result = (400, ["error": "type requires text"]); break }
             if InputService.secureInputActive() {
                 result = (409, ["error": "secure input is active (password field); keystrokes blocked",
                                 "code": "secure_input"])
+            } else if let refused = keyFocusError(target) {
+                result = refused
             } else {
                 InputService.typeString(text)
                 result = (200, ["ok": true, "typed": text.count])
             }
         case "key", "keypress":
-            result = handleKey(body)
+            result = handleKey(body, target: target)
         case "screenshot":
             result = handleScreenshot(body)
         case "targets":
@@ -228,7 +236,38 @@ enum Router {
 
     // MARK: - Sub-handlers
 
-    private static func handleMouse(_ body: Body) -> (status: Int, json: Any) {
+    /// The 409 when the keys would not go to the target app, else nil. Call it
+    /// immediately before the input.
+    private static func keyFocusError(_ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
+        guard let target, let refused = keyFocusRefusal(AXService.keyFocus(targetPid: target.pid)) else { return nil }
+        return (409, refused)
+    }
+
+    /// The 409 body for a key focus, or nil when the keys can go. Pure.
+    static func keyFocusRefusal(_ focus: AXService.KeyFocus) -> [String: String]? {
+        switch focus {
+        case .target: return nil
+        case .other:
+            return ["error": "the keyboard focus is not in the target app; no input was sent",
+                    "code": "window_not_focused"]
+        case .unreadable:
+            return ["error": "the keyboard focus could not be read, so the target app is not proven to get the keys; no input was sent",
+                    "code": "focus_unreadable"]
+        }
+    }
+
+    /// The 409 when `p` is not in the target window, or not in the target app
+    /// when the target names no window, else nil. Call it immediately before
+    /// the press or the scroll.
+    private static func pointError(_ p: CGPoint, _ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
+        guard let target else { return nil }
+        if AXService.pointIsInTarget(p, window: target.window, pid: target.pid) { return nil }
+        let place = target.window == nil ? "app" : "window"
+        return (409, ["error": "the element at the point is not in the target \(place), or it could not be read; no input was sent",
+                      "code": "point_not_in_window"])
+    }
+
+    private static func handleMouse(_ body: Body, target: AXService.InputTarget?) -> (status: Int, json: Any) {
         let op = body.string("op") ?? "move"
         let button = parseButton(body.string("button"))
         func point() -> CGPoint? {
@@ -242,22 +281,27 @@ enum Router {
             return (200, ["ok": true])
         case "click", "leftclick":
             guard let p = point() else { return (400, ["error": "mouse click requires on-screen x,y"]) }
+            if let refused = pointError(p, target) { return refused }
             InputService.click(at: p, button: button, clicks: body.int("clicks") ?? 1)
             return (200, ["ok": true])
         case "doubleclick":
             guard let p = point() else { return (400, ["error": "mouse doubleclick requires on-screen x,y"]) }
+            if let refused = pointError(p, target) { return refused }
             InputService.click(at: p, button: .left, clicks: 2)
             return (200, ["ok": true])
         case "rightclick":
             guard let p = point() else { return (400, ["error": "mouse rightclick requires on-screen x,y"]) }
+            if let refused = pointError(p, target) { return refused }
             InputService.click(at: p, button: .right, clicks: 1)
             return (200, ["ok": true])
         case "middleclick":
             guard let p = point() else { return (400, ["error": "mouse middleclick requires on-screen x,y"]) }
+            if let refused = pointError(p, target) { return refused }
             InputService.click(at: p, button: .center, clicks: 1)
             return (200, ["ok": true])
         case "down":
             guard let p = point() else { return (400, ["error": "mouse down requires on-screen x,y"]) }
+            if let refused = pointError(p, target) { return refused }
             InputService.mouseDown(at: p, button: button)
             return (200, ["ok": true])
         case "up":
@@ -273,6 +317,7 @@ enum Router {
                   let to = Safety.shared.clamp(CGPoint(x: tx, y: ty)) else {
                 return (400, ["error": "mouse drag points must be on-screen"])
             }
+            if let refused = pointError(from, target) { return refused }
             InputService.drag(from: from, to: to, button: button, steps: body.int("steps") ?? 20)
             return (200, ["ok": true])
         case "scroll":
@@ -283,6 +328,7 @@ enum Router {
             if at == nil, body.cgFloat("x") != nil, body.cgFloat("y") != nil {
                 return (400, ["error": "mouse scroll x,y must be on-screen"])
             }
+            if let at, let refused = pointError(at, target) { return refused }
             InputService.scroll(dyLines: dy, dxLines: dx, at: at)
             return (200, ["ok": true])
         default:
@@ -290,7 +336,7 @@ enum Router {
         }
     }
 
-    private static func handleKey(_ body: Body) -> (status: Int, json: Any) {
+    private static func handleKey(_ body: Body, target: AXService.InputTarget?) -> (status: Int, json: Any) {
         if InputService.secureInputActive() {
             return (409, ["error": "secure input is active; key events blocked", "code": "secure_input"])
         }
@@ -298,6 +344,7 @@ enum Router {
             guard let (code, flags) = Keycodes.parseCombo(combo) else {
                 return (400, ["error": "unrecognized key combo: \(combo)"])
             }
+            if let refused = keyFocusError(target) { return refused }
             InputService.keyPress(code: code, flags: flags, holdMs: body.int("holdMs") ?? 0)
             return (200, ["ok": true])
         }
@@ -309,6 +356,7 @@ enum Router {
             for m in body.stringArray("modifiers") ?? [] {
                 if let f = Keycodes.modifier(for: m) { flags.insert(f) }
             }
+            if let refused = keyFocusError(target) { return refused }
             InputService.keyPress(code: code, flags: flags, holdMs: body.int("holdMs") ?? 0)
             return (200, ["ok": true])
         }
@@ -387,6 +435,27 @@ enum Router {
             return "\(r.key) is out of range: it must be an integer from \(r.range.lowerBound) to \(r.range.upperBound) (\(r.type))"
         }
         return nil
+    }
+
+    /// A 400 error text when a target key is present but has a wrong type,
+    /// else nil. Without it, input goes to the front app. Pure.
+    static func targetTypeError(_ body: Body) -> String? {
+        for key in ["pid", "windowId"] where body.any(key) != nil && body.int(key) == nil {
+            return "\(key) must be an integer"
+        }
+        for key in ["bundleId", "el"] where body.any(key) != nil && body.string(key) == nil {
+            return "\(key) must be a string"
+        }
+        return nil
+    }
+
+    /// A 400 error text for a scroll with a window target and no point, else
+    /// nil: that scroll goes to the window below the pointer. Pure.
+    static func targetedScrollError(_ route: String, _ body: Body) -> String? {
+        guard route == "mouse", body.string("op") == "scroll",
+              body.int("windowId") != nil || body.string("el") != nil,
+              body.cgFloat("x") == nil || body.cgFloat("y") == nil else { return nil }
+        return "mouse scroll with windowId or el requires x and y: a point in that window"
     }
 
     /// The windowId body key as a UInt32, when present and in range.

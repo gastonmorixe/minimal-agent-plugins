@@ -416,7 +416,11 @@ export async function executeWait(
             ...(typeof first?.el === "string" ? { el: first.el } : {}),
           })
         }
-        if (cond === "gone" && matches.length === 0) return matched({ count: 0 })
+        if (cond === "gone" && matches.length === 0) {
+          // A search that stopped early did not see each element: no proof.
+          if (rec?.truncated !== true) return matched({ count: 0 })
+          errors.last = "the search was truncated, so 0 matches is no proof. Use windowId."
+        }
       }
     } else if (cond === "title") {
       // `windows` reads the front app when it gets no app. Find the app that

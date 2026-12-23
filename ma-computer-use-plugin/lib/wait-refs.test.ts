@@ -183,6 +183,30 @@ describe("wait targets", () => {
     expect(r.body).toMatchObject({ ok: true, for: "gone", count: 0 })
   })
 
+  test("gone: 0 matches of a truncated search are not a success (W3)", async () => {
+    const cut = await wait({ for: "gone", role: "AXSheet" }, async () =>
+      ok({ matches: [], count: 0, truncated: true }),
+    )
+    expect(cut.isError).toBe(true)
+    expect(String(cut.body.error)).toContain("truncated")
+    expect(String(cut.body.error)).not.toContain("or el")
+
+    let calls = 0
+    const later = await wait({ for: "gone", role: "AXSheet" }, async () => {
+      calls += 1
+      return ok({ matches: [], count: 0, truncated: calls < 3 })
+    })
+    expect(calls).toBe(3)
+    expect(later.isError).toBe(false)
+  })
+
+  test("gone: an unreadable search root is not a success (W3)", async () => {
+    const r = await wait({ for: "gone", role: "AXSheet", windowId: 77 }, async () =>
+      ok({ error: "the search root could not be read" }),
+    )
+    expect(r.isError).toBe(true)
+  })
+
   test("gone: a 404 with no code is not a success, and element ignores target_gone", async () => {
     const plain = await wait({ for: "gone", role: "AXSheet" }, async () => ({
       status: 404,

@@ -239,6 +239,19 @@ describe("integer ids and sizes (review R3, R10)", () => {
       validateToolInput({ action: "screenshot", mode: "window", windowId: 2 ** 32 - 1 }).ok,
     ).toBe(true)
   })
+  test("bundleId is a non-empty string for each action (W1)", () => {
+    for (const input of [
+      { action: "type", text: "a" },
+      { action: "key", key: "a" },
+      { action: "mouse", op: "click", x: 1, y: 2 },
+      { action: "activate" },
+      { action: "find" },
+    ]) {
+      for (const bundleId of [5, "", true, ["com.apple.finder"], {}])
+        expect(errorOf({ ...input, bundleId })).toContain("bundleId must be a non-empty string")
+      expect(validateToolInput({ ...input, bundleId: "com.apple.finder" }).ok).toBe(true)
+    }
+  })
   test("displayId is an integer from 0 to 2^32-1", () => {
     for (const displayId of [1.5, -1, 2 ** 32])
       expect(errorOf({ action: "screenshot", displayId })).toContain("displayId must be an integer")
