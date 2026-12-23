@@ -9,7 +9,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 ### Security
 
 - `15:22:00 -0500` **Plugin scripts from source ignore the Bun files of the
-  project.** The shebang of each plugin script (`cli.ts` of file-lock,
+  project.** The shebang of each plugin script that is not a development
+  script (`cli.ts` of file-lock,
   history, memory, tasks and web-search, `cdpd.ts`, `cud.ts`, the runner, the
   CDP server, the backends and the slash menu preview) starts Bun with
   `--config=/dev/null --no-env-file --no-install --tsconfig-override=/dev/null`,
@@ -17,7 +18,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   and the `.env` of the project have no effect. The scripts that the
   agent starts get the same flags from core `selfSpawn`. A `bun` override in
   `MINIMAL_AGENT_BG_RUNTIME` or `MINIMAL_AGENT_BIN` must carry the flags
-  itself. Needs a core with `BUN_ISOLATION_FLAGS`.
+  itself. Bun does not install a missing package for these scripts: run `bun
+  install` in the plugin. Needs a core with `BUN_ISOLATION_FLAGS`.
 
 ### Fixed
 
