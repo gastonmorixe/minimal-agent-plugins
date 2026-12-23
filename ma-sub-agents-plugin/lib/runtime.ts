@@ -153,6 +153,23 @@ export function resolveLeadEffort(
 }
 
 /**
+ * Lead's thinking-history mode (`--thinking-history` CLI flag or
+ * `MINIMAL_AGENT_THINKING_HISTORY` env var), or `undefined` when unset. Used as
+ * a fallback when the lead's startup profile is absent or omits
+ * `thinkingHistory`.
+ */
+export function resolveLeadThinkingHistory(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+): "strip" | "keep" | undefined {
+  const fromCli = readLongFlag(argv, "--thinking-history").toLowerCase()
+  if (fromCli === "keep" || fromCli === "strip") return fromCli
+  const fromEnv = env.MINIMAL_AGENT_THINKING_HISTORY?.trim().toLowerCase()
+  if (fromEnv === "keep" || fromEnv === "strip") return fromEnv
+  return undefined
+}
+
+/**
  * Whether to let the active provider auto-pick a per-role model for built-in
  * specialists (scout/balanced/deep tiers), instead of inheriting the lead's
  * model. OFF by default, and that default is deliberate.

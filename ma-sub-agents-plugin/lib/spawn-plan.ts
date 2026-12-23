@@ -201,6 +201,13 @@ export interface SpawnInput {
    * `--no-tools`, because deny-all also blocks `ReportResult`.
    */
   readonly toolArgs?: readonly string[]
+  /**
+   * Explicit `--thinking-history` CLI override (`"strip"` or `"keep"`). Set to
+   * `"strip"` when the lead session is under a persisted failure/heal latch, so
+   * the child overrides its inherited profile/env/config and does not repeat
+   * the failure.
+   */
+  readonly thinkingHistory?: "strip" | "keep"
 }
 
 /** The result of {@link buildSpawnPlan}: everything the shell needs to launch a worker. */
@@ -307,6 +314,9 @@ export function buildSpawnPlan(input: SpawnInput): Result<SpawnPlan> {
   const withProfile = input.inherit !== false && profilePath.length > 0
   if (withProfile) {
     flags.push(STARTUP_PROFILE_FLAG, profilePath)
+  }
+  if (input.thinkingHistory) {
+    flags.push("--thinking-history", input.thinkingHistory)
   }
   // Worker-only disables at the CLI tier: they win over the profile (SPEC 5).
   for (const id of SUBAGENT_DISABLED_PLUGINS) flags.push("--disable-plugin", id)

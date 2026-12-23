@@ -21,6 +21,7 @@ import {
   resolveCredentialName,
   resolveDepth,
   resolveLeadEffort,
+  resolveLeadThinkingHistory,
   resolveModelOverride,
   resolvePolicy,
   resolveSessionsDir,
@@ -257,6 +258,7 @@ export function serviceDepsFromCtx(ctx: TUIContext): ServiceDeps | null {
   // Lead identity for child spawn: credential + effort + provider. Argv is the
   // lead process's own process.argv (workers re-invoke via resolveAgentBin).
   const leadProvider = resolveLeadProvider(ctx)
+  const leadThinkingHistory = resolveLeadThinkingHistory(ctx.env)
   const { credentialName: defaultCredentialName, effort: defaultEffort } =
     resolveLeadCredentialAndEffort(ctx)
   return {
@@ -296,6 +298,7 @@ export function serviceDepsFromCtx(ctx: TUIContext): ServiceDeps | null {
       : {}),
     // The lead startup profile (SPEC 4.5). Older cores lack it (SPEC T8).
     ...(ctx.startupProfile ? { startupProfile: () => ctx.startupProfile?.() } : {}),
+    ...(leadThinkingHistory ? { leadThinkingHistory } : {}),
     // SPEC R11: "0" drops --startup-profile only. The clamps still apply.
     inherit: inheritEnabled(ctx.env),
     warn: (msg: string) => ctx.log.warn(msg),

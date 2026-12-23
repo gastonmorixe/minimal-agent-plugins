@@ -44,6 +44,10 @@ import { credentialFallbackText, ENV_CREDENTIAL_NAME, findKnownStale } from "./s
 import { type SubagentStore } from "./store.ts"
 import { type Effect, spendOf, terminalEffects } from "./supervisor.ts"
 import { childControlOrNone } from "./target-control-lead.ts"
+import {
+  type LeadThinkingPolicy,
+  resolveSubagentThinkingHistoryOverride,
+} from "./thinking-policy.ts"
 import { clampTools } from "./tool-clamp.ts"
 import {
   type EndSpend,
@@ -246,6 +250,13 @@ export interface ServiceDeps {
    * 4.5). Absent or undefined (older core, SPEC T8): no `--startup-profile`.
    */
   readonly startupProfile?: () => { path: string; profile: StartupProfile } | undefined
+  /** Fallback lead `thinkingHistory` from CLI/env when startup profile omits it. */
+  readonly leadThinkingHistory?: "strip" | "keep"
+  /** Read the lead session's latest `thinking_policy` record. Injected for tests. */
+  readonly readLeadThinkingPolicy?: (
+    leadSid: string,
+    sessionsDir: string,
+  ) => LeadThinkingPolicy | undefined
   /** SPEC R11 switch (env `MINIMAL_AGENT_SUBAGENT_INHERIT`). False drops the profile only. Default true. */
   readonly inherit?: boolean
   /** Write a derived profile (SPEC 6.4). Injected for tests. Default {@link writeStartupProfile}. */
@@ -480,6 +491,13 @@ export async function spawnAgent(
   const inherit = deps.inherit !== false
   const profileChoice = inherit && lead ? chooseProfile(lead, provider, childSid, deps) : undefined
   if (profileChoice && "error" in profileChoice) return err(profileChoice.error)
+  const thinkingHistory = resolveSubagentThinkingHistoryOverride({
+    leadSid: deps.leadSid,
+    sessionsDir: deps.sessionsDir,
+    ...(lead?.profile ? { leadProfile: lead.profile } : {}),
+    ...(deps.leadThinkingHistory ? { leadThinkingHistory: deps.leadThinkingHistory } : {}),
+    ...(deps.readLeadThinkingPolicy ? { readPolicy: deps.readLeadThinkingPolicy } : {}),
+  })
   // The worker clock start, taken before the launch (soft budget warnings).
   const budgetStartIso = deps.now().toISOString()
   const planResult = buildSpawnPlan({
@@ -523,6 +541,7 @@ export async function spawnAgent(
     // Used by the plan only when no profile is passed (old env channel).
     ...(deps.disabledPlugins ? { inheritedDisabledPlugins: deps.disabledPlugins } : {}),
     ...(profileChoice ? { startupProfilePath: profileChoice.path } : {}),
+    ...(thinkingHistory ? { thinkingHistory } : {}),
     inherit,
   })
   if (!planResult.ok) return err(planResult.error)
@@ -807,6 +826,13 @@ export async function resumeAgent(
   const inherit = deps.inherit !== false
   const profileChoice = inherit && lead ? chooseProfile(lead, provider, rec.sid, deps) : undefined
   if (profileChoice && "error" in profileChoice) return err(profileChoice.error)
+  const thinkingHistory = resolveSubagentThinkingHistoryOverride({
+    leadSid: deps.leadSid,
+    sessionsDir: deps.sessionsDir,
+    ...(lead?.profile ? { leadProfile: lead.profile } : {}),
+    ...(deps.leadThinkingHistory ? { leadThinkingHistory: deps.leadThinkingHistory } : {}),
+    ...(deps.readLeadThinkingPolicy ? { readPolicy: deps.readLeadThinkingPolicy } : {}),
+  })
 
   const resultPath = `${deps.sessionsDir}/${rec.sid}.result.json`
   const logPath = `${deps.sessionsDir}/${rec.sid}.log`
@@ -843,6 +869,7 @@ export async function resumeAgent(
     budgetEnv: budgetEnv(rec.budget, budgetStartIso),
     ...(deps.disabledPlugins ? { inheritedDisabledPlugins: deps.disabledPlugins } : {}),
     ...(profileChoice ? { startupProfilePath: profileChoice.path } : {}),
+    ...(thinkingHistory ? { thinkingHistory } : {}),
     inherit,
   })
   if (!planResult.ok) return err(planResult.error)
