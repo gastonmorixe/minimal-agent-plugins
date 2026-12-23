@@ -208,6 +208,46 @@ describe("delta SSE error frames", () => {
     expect(response?.text).toBe("hi")
     expect(response?.stopReason).toBe("end_turn")
   })
+
+  it("an unknown provider code marks the error so core stops at the limit (todo 004)", async () => {
+    // content_policy_violation in a 200 stream: the provider ran, the code is
+    // not a known transient fault. The error keeps the transient class (one
+    // effort is fine) but carries unknownProviderCode so the loop stops.
+    const { error } = await runTurn(
+      reply(`${sse(TEXT)}${sse(errorBody("content_policy_violation"))}`),
+    )
+    const c = classified(error)
+    expect(c).toMatchObject({
+      errorClass: "transient",
+      cause: "stream_closed_without_terminal",
+      unknownProviderCode: "content_policy_violation",
+    })
+    // The first failure retries (rows 8 and 9): only a run of them stops.
+    expect(loopDecision(error).kind).toBe("retry")
+    expect(error?.message).toContain("content_policy_violation")
+  })
+
+  it("a known transient code stays unlimited (todo 004)", async () => {
+    // overloaded_error is a known transient fault. It keeps the midstream
+    // curve and gets no limit: the loop retries it with no bound.
+    const { error } = await runTurn(reply(`${sse(TEXT)}${sse(errorBody("overloaded_error"))}`))
+    const c = classified(error)
+    expect(c).toMatchObject({ errorClass: "transient", cause: "stream_closed_without_terminal" })
+    expect(c.unknownProviderCode).toBeUndefined()
+    const decision = decideNext(
+      {
+        aborted: false,
+        streaks: { maxTokens: 0, interrupted: 0 },
+        recoveriesTried: [],
+        unknownCodeRetries: 99,
+      },
+      { kind: "error", error: c },
+    )
+    expect(decision.kind).toBe("retry")
+    // A proxy code (a timeout in disguise) is a known transient too.
+    const timeout = await runTurn(reply(sse(errorBody("upstream_timeout"))))
+    expect(classified(timeout.error).unknownProviderCode).toBeUndefined()
+  })
 })
 
 describe("P3: a fault after a finish_reason", () => {
