@@ -54,7 +54,14 @@ import {
 import { type ExtractResult, extractHelper, isCompiledHost } from "../lib/embedded-helper.ts"
 import { isSourceCheckout, missingHelperText, REBUILD_HINT } from "../lib/missing-helper.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
-import { dim, isErrorBody, red, renderContent, summarize } from "../lib/render.ts"
+import {
+  dim,
+  isErrorBody,
+  red,
+  renderContent,
+  screenshotAttachments,
+  summarize,
+} from "../lib/render.ts"
 import { validateToolInput } from "../lib/routes.ts"
 import { acquireLockWait, SpawnLockBusyError } from "../lib/spawn-lock.ts"
 import type {
@@ -205,6 +212,8 @@ export interface HandlerDeps {
   readDaemonPid?: () => number | undefined
   /** Override session lease behavior (`false` disables, object injects hooks). */
   lease?: LeaseHooks | false
+  /** Override file reader for screenshot PNG attachments (for tests). */
+  readFile?: (path: string) => Uint8Array
 }
 
 /** Injectable dependencies for {@link recoverWithDeps}. */
@@ -437,10 +446,13 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   if (!isErr) {
     resetConsecutiveTimeouts(sock)
   }
+  const attachments =
+    !isErr && v.route === "screenshot" ? screenshotAttachments(res.body, deps.readFile) : []
   return {
     kind: "tool_result",
     content: renderContent(res.body),
     is_error: isErr,
+    ...(attachments.length > 0 ? { attachments } : {}),
     displayHeader: isErr ? red(v.route) : dim(v.route),
     displayFooter: dim(summarize(v.route, res.body)),
   }

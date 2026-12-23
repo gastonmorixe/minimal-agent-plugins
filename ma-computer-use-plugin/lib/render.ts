@@ -5,8 +5,11 @@
  * @module lib/render
  */
 
+import { readFileSync } from "node:fs"
+
 import type { Route } from "./routes.ts"
 import { slots } from "./style.ts"
+import type { ToolAttachment } from "./types.ts"
 
 export interface SgrTokens {
   readonly dim: string
@@ -127,4 +130,45 @@ export function isErrorBody(status: number, body: unknown): boolean {
   if (status >= 400) return true
   if (body && typeof body === "object" && "error" in (body as object)) return true
   return false
+}
+
+/**
+ * Extract viewable PNG attachments from a successful `screenshot` daemon body.
+ *
+ * Works for both `format: "base64"` (decodes the inline base64 payload) and
+ * `format: "path"` (reads the saved PNG bytes from disk). Returns an empty
+ * array when no valid image bytes are available, so mocked paths never throw.
+ */
+export function screenshotAttachments(
+  body: unknown,
+  readFile: (path: string) => Uint8Array = (p) => new Uint8Array(readFileSync(p)),
+): ToolAttachment[] {
+  if (!body || typeof body !== "object") return []
+  const o = body as Record<string, unknown>
+  if ("error" in o) return []
+
+  if (typeof o.base64 === "string" && o.base64.length > 0) {
+    const buf = Buffer.from(o.base64, "base64")
+    if (buf.byteLength === 0) return []
+    const label = screenshotTarget(o) || "screenshot.png"
+    return [
+      {
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+        mimeType: "image/png",
+        label,
+      },
+    ]
+  }
+
+  if (typeof o.path === "string" && o.path.length > 0) {
+    try {
+      const bytes = readFile(o.path)
+      if (bytes.byteLength === 0) return []
+      return [{ bytes, mimeType: "image/png", label: o.path }]
+    } catch {
+      return []
+    }
+  }
+
+  return []
 }

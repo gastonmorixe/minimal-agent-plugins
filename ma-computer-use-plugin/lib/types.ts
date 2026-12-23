@@ -13,13 +13,23 @@
 
 import type {
   PluginLogger,
+  ToolAttachment,
+  ToolAttachmentWire,
   ToolDispose,
   ToolRecover,
   ToolRecoveryContext,
   ToolRecoveryResult,
 } from "@minimal-agent/core/plugin-api/types/plugin"
 
-export type { PluginLogger, ToolDispose, ToolRecover, ToolRecoveryContext, ToolRecoveryResult }
+export type {
+  PluginLogger,
+  ToolAttachment,
+  ToolAttachmentWire,
+  ToolDispose,
+  ToolRecover,
+  ToolRecoveryContext,
+  ToolRecoveryResult,
+}
 
 /** Passive capture health telemetry returned by `/ping` (helperVersion 4 or newer). */
 export interface PingTelemetry {
@@ -61,6 +71,8 @@ export type TUIResult =
       display?: string
       displayHeader?: string
       displayFooter?: string
+      /** Binary image/document attachments delivered by core alongside `content`. */
+      attachments?: ReadonlyArray<ToolAttachment | ToolAttachmentWire>
       /** Machine-readable infrastructure error code triggering core's bounded `recover()` hook. */
       infraError?: string
     }

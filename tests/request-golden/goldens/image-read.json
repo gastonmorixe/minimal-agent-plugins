@@ -608,7 +608,7 @@
                 "type": "boolean"
               },
               "format": {
-                "description": "For `screenshot`: `path` (the default) gives a PNG path. `base64` gives a placeholder, not the image.",
+                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
                 "enum": [
                   "path",
                   "base64"
@@ -2520,7 +2520,7 @@
                 "type": "boolean"
               },
               "format": {
-                "description": "For `screenshot`: `path` (the default) gives a PNG path. `base64` gives a placeholder, not the image.",
+                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
                 "enum": [
                   "path",
                   "base64"
