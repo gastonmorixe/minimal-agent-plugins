@@ -165,6 +165,19 @@ function fromProviderStopReason(reason: ProviderStopReason): StopDecision {
           description: "The provider ended the turn with an error stop reason.",
         },
       }
+    case "schema_enforcement_failed":
+      // The core loop discards this response and retries. It settles here only
+      // when the retries are used up. Report it as end_turn with a warning notice.
+      return {
+        kind: "reply",
+        stopReason: "end_turn",
+        meta: { [META_STOP_REASON]: reason },
+        notice: {
+          severity: "warning",
+          title: "Output is not the same as its schema",
+          description: "The model output was not the same as the output schema after more tries.",
+        },
+      }
     case "max_tokens":
       // Rows 3-4 of the stop table never settle as completed; kept honest if it ever does.
       return { kind: "reply", stopReason: "max_tokens" }

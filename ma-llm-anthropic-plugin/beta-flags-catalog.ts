@@ -152,7 +152,8 @@ export const ANTHROPIC_BETA_FLAGS_CATALOG: readonly BetaFlagInfo[] = [
       'CC/chunk-29cd2nzs.mjs 2.1.325: y3=M("per_message_effort","per-turn-control-2026-07-01")',
     condition:
       "OAuth conversation/subtask requests for models whose CC 2.1.325 catalog lists " +
-      "per_turn_effort (haiku-5-5, sonnet-5-5, opus-5-5, fable-5-1, fable-5-2, mythos-5-2; " +
+      "per_turn_effort (haiku-5-5, sonnet-5-5, opus-5-5, fable-5-1, fable-5-2, mythos-5-2, " +
+      "plus sonnet-5-6 and opus-5-6 by live probe, " +
       "CC/chunk-tbvds061.mjs, gate o4t in CC/chunk-e44qnbvj.mjs). Header only, no " +
       "message-level output_config. Dropped for the process and retried once on a 400 " +
       '"invalid beta flag" naming it. Evidence: research/2026-11-15-cc-2.1.325-oauth-diff/betas-headers.md §2.',
@@ -166,7 +167,8 @@ export const ANTHROPIC_BETA_FLAGS_CATALOG: readonly BetaFlagInfo[] = [
     condition:
       "OAuth conversation/subtask requests, same model gate as mid-conversation-system-clear-at " +
       "narrowed to CC's mid_conv_tool_change catalog list (haiku-5-5, sonnet-5-5, opus-4-8, " +
-      "opus-5, opus-5-5, fable-5/5-1/5-2, mythos-5/5-1/5-2; CC F_e gate). Header only, no " +
+      "opus-5, opus-5-5, fable-5/5-1/5-2, mythos-5/5-1/5-2, plus sonnet-5-6 and opus-5-6 " +
+      "by live probe, CC F_e gate). Header only, no " +
       "tool_addition blocks. Dropped for the process and retried once on a 400 " +
       '"invalid beta flag" naming it. Evidence: betas-headers.md §3.',
   },

@@ -239,6 +239,21 @@ export const ANTHROPIC_SONNET_55: MTokRate = {
 }
 
 /**
+ * Claude Sonnet 5.6 (`claude-sonnet-5-6`): the same rate as Sonnet 5.5.
+ * Verified 2026-12-23 against the platform.claude.com model page: $2 input,
+ * $10 output, $2.50 5m write, $4 1h write, $0.10 cache read (0.05x).
+ */
+export const ANTHROPIC_SONNET_56: MTokRate = { ...ANTHROPIC_SONNET_55 }
+
+/**
+ * Claude Opus 5.6 (`claude-opus-5-6`): the same standard rate as Opus 5.5.
+ * Verified 2026-12-23 against the platform.claude.com model page: $4 input,
+ * $20 output, $5 5m write, $8 1h write, $0.20 cache read (0.05x). It has no
+ * fast tier on the Claude API, so no fast rate.
+ */
+export const ANTHROPIC_OPUS_56: MTokRate = { ...ANTHROPIC_OPUS_55_STANDARD }
+
+/**
  * Claude Haiku 5.5 (`claude-haiku-5-5`) base rate for prompts up to 100,000
  * tokens: $0.10 / 1M input, $0.50 / 1M output. This is a 10x drop from Haiku
  * 4.5 and the cheapest tier in the catalog.

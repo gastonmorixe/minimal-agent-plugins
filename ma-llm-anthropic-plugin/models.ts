@@ -41,9 +41,11 @@ import {
   CAPS_OPUS_47,
   CAPS_OPUS_48,
   CAPS_OPUS_55,
+  CAPS_OPUS_56,
   CAPS_SONNET_5,
   CAPS_SONNET_46,
   CAPS_SONNET_55,
+  CAPS_SONNET_56,
 } from "./capabilities.ts"
 import type { ModelEntry, MTokRate } from "./lib/host-types.ts"
 import { clearLocalCatalog, recordModel } from "./lib/registry.ts"
@@ -59,8 +61,10 @@ import {
   ANTHROPIC_OPUS_48_FAST,
   ANTHROPIC_OPUS_55_FAST,
   ANTHROPIC_OPUS_55_STANDARD,
+  ANTHROPIC_OPUS_56,
   ANTHROPIC_SONNET_5_INTRO,
   ANTHROPIC_SONNET_55,
+  ANTHROPIC_SONNET_56,
   ANTHROPIC_SONNET_STANDARD,
 } from "./pricing.ts"
 
@@ -145,6 +149,9 @@ export function estimatorForAnthropicModel(modelId: string): TokenEstimator {
 // Register
 // ---------------------------------------------------------------------------
 
+/** The model a session with no explicit model starts with. */
+export const ANTHROPIC_DEFAULT_MODEL_ID = "claude-opus-5-6"
+
 /**
  * Populate the canonical model registry with the current Anthropic
  * catalog. Idempotent : safe to call multiple times (re-registration
@@ -200,6 +207,48 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
       anthropicAws: "claude-haiku-5-5",
       mantle: "anthropic.claude-haiku-5-5",
       gateway: "claude-haiku-5-5",
+    },
+  })
+
+  register({
+    id: "claude-sonnet-5-6",
+    aliases: ["claude-sonnet-5-6[1m]"],
+    providerId: "anthropic",
+    surfaceId: "anthropic-messages",
+    displayName: "Claude Sonnet 5.6",
+    knowledgeCutoff: "2026-10",
+    tags: ["sonnet", "1m-context", "flagship", "production"],
+    capabilities: CAPS_SONNET_56,
+    pricing: ANTHROPIC_SONNET_56,
+    vendorIds: {
+      firstParty: "claude-sonnet-5-6",
+      bedrock: "global.anthropic.claude-sonnet-5-6",
+      vertex: "claude-sonnet-5-6",
+      foundry: "claude-sonnet-5-6",
+      anthropicAws: "claude-sonnet-5-6",
+      mantle: "anthropic.claude-sonnet-5-6",
+      gateway: "claude-sonnet-5-6",
+    },
+  })
+
+  register({
+    id: "claude-opus-5-6",
+    aliases: ["claude-opus-5-6[1m]"],
+    providerId: "anthropic",
+    surfaceId: "anthropic-messages",
+    displayName: "Claude Opus 5.6",
+    knowledgeCutoff: "2026-10",
+    tags: ["opus", "1m-context", "flagship", "production"],
+    capabilities: CAPS_OPUS_56,
+    pricing: ANTHROPIC_OPUS_56,
+    vendorIds: {
+      firstParty: "claude-opus-5-6",
+      bedrock: "global.anthropic.claude-opus-5-6",
+      vertex: "claude-opus-5-6",
+      foundry: "claude-opus-5-6",
+      anthropicAws: "claude-opus-5-6",
+      mantle: "anthropic.claude-opus-5-6",
+      gateway: "claude-opus-5-6",
     },
   })
 
@@ -486,8 +535,14 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     },
   })
 
+  // The default for a session with no explicit model. Without this the host
+  // takes the first registered model (Haiku 5.5, the utility model).
+  registrar.setDefault(ANTHROPIC_DEFAULT_MODEL_ID)
+
   return [
     "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
     "claude-sonnet-5-5",
     "claude-opus-5-5",
     "claude-opus-5",

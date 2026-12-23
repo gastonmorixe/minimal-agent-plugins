@@ -217,6 +217,28 @@ export const CAPS_OPUS_55: Capabilities = {
 }
 
 /**
+ * Claude Opus 5.6 (`claude-opus-5-6`), released 2026-12-21. The live
+ * `GET /v1/models/claude-opus-5-6?beta=true` (2026-12-23, OAuth) gives the
+ * same capability set as Opus 5.5: 1M input, 128k output, adaptive-only
+ * thinking, effort low..max, image + pdf input, structured outputs, batch,
+ * context management, server tools. The default effort stays `medium` (docs).
+ *
+ * Two deltas from "What's new in Claude Opus 5.6" (platform.claude.com):
+ * - No fast mode on the Claude API (Google Cloud only), so `speedFast` is
+ *   false. A `speed:"fast"` request returns an error.
+ * - The `output-300k-2026-03-24` batch beta has no effect, so the batch
+ *   output limit is the standard 128k.
+ *
+ * Google Cloud has a fast tier ($8/$40). The plugin sends no `speed:"fast"`
+ * for this model, so it has no fast rate picker.
+ */
+export const CAPS_OPUS_56: Capabilities = {
+  ...CAPS_OPUS_55,
+  maxOutputTokensBatch: 128_000,
+  speedFast: false,
+}
+
+/**
  * Claude Opus 4.5 (`claude-opus-4-5-20251101`), live 2025-11-24 per
  * `GET /v1/models`. Older 200k/64k tier: extended thinking (enabled type)
  * with no adaptive support, effort low/medium/high (no xhigh/max),
@@ -417,6 +439,26 @@ export const CAPS_SONNET_55: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+}
+
+/**
+ * Claude Sonnet 5.6 (`claude-sonnet-5-6`), released 2026-12-21. The live
+ * `GET /v1/models/claude-sonnet-5-6?beta=true` (2026-12-23, OAuth) gives the
+ * same capability set as Opus 5.6 (1M input, 128k output, adaptive-only
+ * thinking, effort low..max). No fast tier. The docs list only Sonnet 5.5
+ * and older for the 300k batch output beta, so the batch output limit is the
+ * standard 128k.
+ *
+ * Deltas from Sonnet 5.5 ("What's new in Claude Sonnet 5.6"):
+ * - `thinking:{type:"between_tools"}` returns a 400. The plugin never sends
+ *   it (adaptive only).
+ * - The docs give the default effort as `medium` (Sonnet 5.5: `high`).
+ * - Its thinking blocks carry over only to Opus 5.6. The API drops them on
+ *   a switch to other models, so `keep-all` stays correct.
+ */
+export const CAPS_SONNET_56: Capabilities = {
+  ...CAPS_SONNET_55,
+  maxOutputTokensBatch: 128_000,
 }
 
 // ---------------------------------------------------------------------------

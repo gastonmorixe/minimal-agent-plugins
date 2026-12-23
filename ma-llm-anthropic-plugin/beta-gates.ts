@@ -126,11 +126,16 @@ function matchesFamily(modelId: string, family: string): boolean {
  * fable-5-2, mythos-5-2. CC gates `per-turn-control-2026-07-01` on it:
  * `o4t(...)=OS()&&VY(..)&&yw(n,"per_turn_effort",…)===!0` (CC/chunk-e44qnbvj.mjs,
  * research/2026-11-15-cc-2.1.325-oauth-diff/betas-headers.md §2).
+ * Sonnet 5.6 and Opus 5.6 (2026-12-21) are not in that CC catalog. They take
+ * the same effort and thinking settings as their 5.5 siblings (docs), and a
+ * live OAuth request with this beta passed on 2026-12-23.
  */
 export const CC_PER_TURN_EFFORT_MODELS = [
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "claude-opus-5-5",
+  "claude-opus-5-6",
   "claude-fable-5-1",
   "claude-fable-5-2",
   "claude-mythos-5-2",
@@ -150,14 +155,17 @@ export function wantsPerTurnControl(modelId: string | undefined): boolean {
  * mid-conversation system support (`AS(e)`) and returns true for
  * `claude-mythos-5` (CC/chunk-e44qnbvj.mjs, betas-headers.md §3). So Sonnet 5,
  * Sonnet 4.6, Opus 4.6/4.7 do NOT get it even though they take role:system
- * messages.
+ * messages. Sonnet 5.6 and Opus 5.6 follow their 5.5 siblings (live OAuth
+ * request with this beta passed on 2026-12-23).
  */
 export const CC_MID_CONV_TOOL_CHANGE_MODELS = [
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
+  "claude-sonnet-5-6",
   "claude-opus-4-8",
   "claude-opus-5",
   "claude-opus-5-5",
+  "claude-opus-5-6",
   "claude-fable-5",
   "claude-fable-5-1",
   "claude-fable-5-2",

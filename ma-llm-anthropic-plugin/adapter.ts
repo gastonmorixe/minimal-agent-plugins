@@ -31,7 +31,12 @@ import type { UtilityModelRecommendation } from "@minimal-agent/core/plugin-api/
 import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { fetchAnthropicAccountPlan } from "./account-plan.ts"
-import { ANTHROPIC_BETA_FLAGS, buildBetaFlags, classifyRequest } from "./beta-flags.ts"
+import {
+  ANTHROPIC_BETA_FLAGS,
+  bodyCarriesThinking,
+  buildBetaFlags,
+  classifyRequest,
+} from "./beta-flags.ts"
 import { ANTHROPIC_BETA_FLAGS_CATALOG } from "./beta-flags-catalog.ts"
 import { applyBootstrapOverrides, fetchBootstrap } from "./bootstrap.ts"
 import {
@@ -135,11 +140,132 @@ const HEADER_ONLY_BETAS = [
 /** Header-only betas the server rejected in this process (never resent). */
 const rejectedHeaderOnlyBetas = new Set<string>()
 
+/**
+ * Sessions that got a 400 "bound to a different conversation" for a thinking
+ * block signature. Something before a sent thinking block changed (compaction,
+ * a tool list change, a system prompt change). A plain resend cannot pass.
+ * For each session in this set, every later request sends
+ * `thinking.block_binding.prefix_mismatch_behavior:"drop_block"` and the beta
+ * thinking-binding-controls-2026-08-01. The API then drops the bad blocks and
+ * lists them in `input_transformations`. The API does not keep this setting,
+ * so we must send it on each request of the session. Doc:
+ * https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/fix-bound-to-a-different-conversation.md
+ * We send it only when the body carries thinking and the model supports the
+ * setting (see supportsBlockBinding).
+ * Shared keys (a run with no session id, and the core compaction ids
+ * "compact" and "compact-local") are never put in the set, because many
+ * different conversations use them. For these keys, the heal applies only to
+ * the one request that got the 400.
+ * The set is in insertion order. A read or a latch moves the key to the end.
+ * We remove the oldest entry above the cap, so a long-lived web server
+ * process does not grow it forever.
+ */
+const dropBlockSessions = new Set<string>()
+const DROP_BLOCK_SESSIONS_MAX = 256
+/** Key for a run with no session id. */
+const NO_SESSION_KEY = "<no-session>"
+/**
+ * Keys that many conversations share. The two compaction ids are the
+ * constants in core src/agent/run-compact.ts.
+ */
+const SHARED_BINDING_KEYS: ReadonlySet<string> = new Set([
+  NO_SESSION_KEY,
+  "compact",
+  "compact-local",
+])
+
+function dropBlockKey(sessionId: string | undefined): string {
+  return sessionId ? sessionId : NO_SESSION_KEY
+}
+
+/** True when the key belongs to one session, so a latch is safe. */
+function canLatchDropBlock(key: string): boolean {
+  return !SHARED_BINDING_KEYS.has(key)
+}
+
+function latchDropBlock(key: string): void {
+  if (!canLatchDropBlock(key)) return
+  dropBlockSessions.delete(key)
+  dropBlockSessions.add(key)
+  while (dropBlockSessions.size > DROP_BLOCK_SESSIONS_MAX) {
+    const oldest = dropBlockSessions.values().next().value
+    if (oldest === undefined) break
+    dropBlockSessions.delete(oldest)
+  }
+}
+
+/** Test seam: latch a key directly (for the cap and race tests). */
+export function _latchDropBlockForTest(key: string): void {
+  latchDropBlock(key)
+}
+
+/** Test seam: true when the key is in the latch set. */
+export function _isDropBlockLatchedForTest(key: string): boolean {
+  return dropBlockSessions.has(key)
+}
+
+/** The model ids in the supported list of the doc above (see supportsBlockBinding). */
+const BLOCK_BINDING_MODEL_RE =
+  /^claude-(?:(?:fable|mythos)-5-[12]|(?:opus|sonnet)-5-[56]|haiku-5-5)(?:-\d{8})?$/
+
+/**
+ * True for the models that accept `thinking.block_binding` (the supported list
+ * in the doc above): fable-5-2, mythos-5-2, fable-5-1, mythos-5-1, opus-5-6,
+ * opus-5-5, sonnet-5-6, sonnet-5-5 and haiku-5-5. A dated suffix and a
+ * `[1m]` suffix are accepted. Plain claude-opus-5, claude-sonnet-5 and
+ * claude-fable-5 are not in the list.
+ */
+export function supportsBlockBinding(modelId: string): boolean {
+  return BLOCK_BINDING_MODEL_RE.test(modelId.replace(/\[1m\]$/i, ""))
+}
+
+/**
+ * True for the 400 that says a thinking block signature is bound to a
+ * different conversation. The doc says to match only this sentence.
+ */
+export function isThinkingBindingRejection(status: number, text: string): boolean {
+  return status === 400 && /bound to a different conversation/i.test(text)
+}
+
+/**
+ * A copy of the request with each thinking and redacted_thinking block
+ * removed from the assistant messages. An assistant message that then has no
+ * blocks gets one short text block (the same text as core stripStaleThinking).
+ * The caller's request and messages are not changed.
+ */
+function withoutThinkingBlocks(req: CanonicalRequest): CanonicalRequest {
+  let changed = false
+  const messages = req.messages.map((m) => {
+    if (m.role !== "assistant") return m
+    const kept = m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking")
+    if (kept.length === m.content.length) return m
+    changed = true
+    if (kept.length === 0) {
+      return { ...m, content: [{ type: "text" as const, text: THINKING_OMITTED_TEXT }] }
+    }
+    return { ...m, content: kept }
+  })
+  return changed ? { ...req, messages } : req
+}
+
+/** True when an assistant message in the request has a thinking block. */
+function hasThinkingBlocks(req: CanonicalRequest): boolean {
+  return req.messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      m.content.some((b) => b.type === "thinking" || b.type === "redacted_thinking"),
+  )
+}
+
+/** Text for an all-thinking assistant message (core cache.ts THINKING_OMITTED_TEXT). */
+const THINKING_OMITTED_TEXT = "(thinking omitted)"
+
 /** Test seam: forget the cache-diagnosis chain and the beta-heal latches. */
 export function _resetCacheDiagnosisForTest(): void {
   resetChainForTest()
   thinkingTokenCountRejected = false
   rejectedHeaderOnlyBetas.clear()
+  dropBlockSessions.clear()
 }
 
 /**
@@ -482,6 +608,24 @@ function applyWireExtras(
   }
 }
 
+/**
+ * Add `block_binding.prefix_mismatch_behavior:"drop_block"` to an adaptive or
+ * enabled `thinking` field. The core body type has no `block_binding`, so a
+ * local type widens it. A body with no thinking (or disabled) stays the same.
+ */
+function applyDropBlock(body: AnthropicRequestBody): void {
+  const thinking = body.thinking
+  if (thinking?.type !== "adaptive" && thinking?.type !== "enabled") return
+  type WithBinding = NonNullable<AnthropicRequestBody["thinking"]> & {
+    block_binding?: { prefix_mismatch_behavior: "drop_block" }
+  }
+  const widened: WithBinding = {
+    ...thinking,
+    block_binding: { prefix_mismatch_behavior: "drop_block" },
+  }
+  body.thinking = widened
+}
+
 // ---------------------------------------------------------------------------
 // Adapter
 // ---------------------------------------------------------------------------
@@ -566,18 +710,43 @@ export const anthropicAdapter: ProviderAdapter & {
     const uploads = await prepareMediaUploads(req, model, ctx, networkClient)
     let baseReq = uploads.req
 
+    const bindingKey = dropBlockKey(ctx.sessionId)
+    const BINDING = ANTHROPIC_BETA_FLAGS.THINKING_BINDING_CONTROLS
+    // drop_block for this run only. A shared key (see SHARED_BINDING_KEYS)
+    // uses it in place of the session latch.
+    let runDropBlock = false
+    // At most one binding heal of each kind in a run.
+    let bindingDropHealed = false
+    let thinkingStripped = false
+
     /** Build + POST one attempt. Returns the response and the beta set sent. */
     const send = async () => {
       const processDropped = [
         ...(thinkingTokenCountRejected ? [TTC] : []),
         ...rejectedHeaderOnlyBetas,
       ]
+      // A latched session sends the binding beta on every auth kind and
+      // request class, unless the server rejected that beta in this process.
+      // Send it only when the body carries thinking and the model supports it.
+      const sessionLatched = dropBlockSessions.has(bindingKey)
+      // Move a latched key to the end of the set, so the cap removes the
+      // sessions that are not in use first.
+      if (sessionLatched) latchDropBlock(bindingKey)
+      const dropBlock =
+        (sessionLatched || runDropBlock) &&
+        !rejectedHeaderOnlyBetas.has(BINDING) &&
+        bodyCarriesThinking(baseReq, model) &&
+        supportsBlockBinding(model.id)
+      const overrides = req.vendor?.anthropic?.betaOverrides
       const removeBetas =
         processDropped.length > 0
-          ? [...(req.vendor?.anthropic?.betaOverrides?.remove ?? []), ...processDropped]
-          : req.vendor?.anthropic?.betaOverrides?.remove
+          ? [...(overrides?.remove ?? []), ...processDropped]
+          : overrides?.remove
+      const addBetas = dropBlock ? [...(overrides?.add ?? []), BINDING] : overrides?.add
       const wireReq0: CanonicalRequest =
-        (cacheDiagnosis && !req.vendor?.anthropic?.cacheDiagnostics) || processDropped.length > 0
+        (cacheDiagnosis && !req.vendor?.anthropic?.cacheDiagnostics) ||
+        processDropped.length > 0 ||
+        dropBlock
           ? {
               ...baseReq,
               vendor: {
@@ -585,8 +754,12 @@ export const anthropicAdapter: ProviderAdapter & {
                 anthropic: {
                   ...req.vendor?.anthropic,
                   ...(cacheDiagnosis && { cacheDiagnostics: true }),
-                  ...(removeBetas && {
-                    betaOverrides: { ...req.vendor?.anthropic?.betaOverrides, remove: removeBetas },
+                  ...((removeBetas || addBetas) && {
+                    betaOverrides: {
+                      ...overrides,
+                      ...(addBetas && { add: addBetas }),
+                      ...(removeBetas && { remove: removeBetas }),
+                    },
                   }),
                 },
               },
@@ -599,6 +772,12 @@ export const anthropicAdapter: ProviderAdapter & {
         auth,
         sessionId: ctx.sessionId,
       })
+      // The api-key header path sends no `anthropic-beta`. A latched session
+      // must still carry the binding beta, so add only that flag here.
+      if (dropBlock && betaFlags.includes(BINDING)) {
+        const list = (headers["anthropic-beta"] ?? "").split(",").filter((b) => b !== "")
+        if (!list.includes(BINDING)) headers["anthropic-beta"] = [...list, BINDING].join(",")
+      }
       const body = buildAnthropicRequestBody(wireReq, model)
       // Only with the beta actually on the wire (betaOverrides.remove may drop
       // it). The leaf body builder pre-fills `diagnostics` from
@@ -611,7 +790,10 @@ export const anthropicAdapter: ProviderAdapter & {
       // The block marks come from the canonical blocks (they never reach the wire).
       if (auth.kind === "oauth") applyBillingPromptHash(body, markedWireBlocks(wireReq, body))
       applyWireExtras(body, betaFlags, auth, ctx.sessionId)
+      // Only with the beta on the wire. Without it the API rejects the field.
+      if (dropBlock && betaFlags.includes(BINDING)) applyDropBlock(body)
       const serialized = JSON.stringify(body)
+      const hadThinking = body.thinking !== undefined && body.thinking.type !== "disabled"
 
       ctx.debug?.header(`POST ${MESSAGES_URL}`)
       ctx.debug?.kv("model", body.model)
@@ -648,10 +830,16 @@ export const anthropicAdapter: ProviderAdapter & {
           })
         } else {
           // A real 400 unrelated to compression: hand the body to the heal step.
-          return { response, betaFlags, errText }
+          return { response, betaFlags, errText, hadThinking, sentDropBlock: dropBlock }
         }
       }
-      return { response, betaFlags, errText: undefined as string | undefined }
+      return {
+        response,
+        betaFlags,
+        errText: undefined as string | undefined,
+        hadThinking,
+        sentDropBlock: dropBlock,
+      }
     }
 
     let attempt = await send()
@@ -665,11 +853,16 @@ export const anthropicAdapter: ProviderAdapter & {
     // - a header-only beta (per-turn-control, mid-conversation-tool-changes,
     //   tool-provenance, thinking-binding-controls) named in an "invalid beta
     //   flag" 400 → drop it for the process and resend.
+    // - a thinking block signature "bound to a different conversation" →
+    //   latch drop_block for the session (see dropBlockSessions) and resend.
+    //   When drop_block cannot apply (no thinking in the body, a model that
+    //   does not support it, or a rejected beta), resend once with the
+    //   thinking blocks removed from the history of this request.
     // - a 404 for an uploaded file id the server no longer knows (deleted,
     //   expired, other workspace) → evict it from the upload cache and resend
     //   those items inline.
     let fileRetried = false
-    for (let heals = 0; heals < 4 + HEADER_ONLY_BETAS.length && !attempt.response.ok; heals++) {
+    for (let heals = 0; heals < 5 + HEADER_ONLY_BETAS.length && !attempt.response.ok; heals++) {
       const status = attempt.response.status
       if (status !== 400 && status !== 404) break
       const errText = attempt.errText ?? (await attempt.response.text().catch(() => ""))
@@ -698,6 +891,39 @@ export const anthropicAdapter: ProviderAdapter & {
         isClearAtRejection(400, errText)
       ) {
         clearAtRejected = true
+      } else if (
+        attempt.hadThinking &&
+        !attempt.sentDropBlock &&
+        !bindingDropHealed &&
+        !rejectedHeaderOnlyBetas.has(BINDING) &&
+        supportsBlockBinding(model.id) &&
+        isThinkingBindingRejection(400, errText)
+      ) {
+        // Gate on this attempt, not on the set: a parallel run of the same
+        // session can latch it after this attempt left without drop_block.
+        // A binding 400 on an attempt that had drop_block does not match
+        // here, so it falls through to the throw.
+        bindingDropHealed = true
+        runDropBlock = true
+        latchDropBlock(bindingKey)
+        ctx.debug?.kv(
+          "thinking.binding",
+          "bound to a different conversation, resend with drop_block",
+        )
+      } else if (
+        !thinkingStripped &&
+        !attempt.sentDropBlock &&
+        isThinkingBindingRejection(400, errText) &&
+        hasThinkingBlocks(baseReq)
+      ) {
+        // drop_block cannot apply here. Remove the thinking blocks from a
+        // copy of this request and resend once. Nothing is latched.
+        thinkingStripped = true
+        baseReq = withoutThinkingBlocks(baseReq)
+        ctx.debug?.kv(
+          "thinking.binding",
+          "bound to a different conversation, resend with no thinking blocks",
+        )
       } else {
         const beta = rejectedHeaderOnlyBeta(400, errText, attempt.betaFlags)
         if (beta === undefined) break

@@ -25,12 +25,14 @@ describe("capabilities.priorThinking", () => {
 
   test("keep-all models", () => {
     for (const id of [
+      "claude-opus-5-6",
       "claude-opus-5-5",
       "claude-opus-5",
       "claude-opus-4-8",
       "claude-opus-4-7",
       "claude-opus-4-6",
       "claude-opus-4-5-20251101",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-sonnet-5",
       "claude-sonnet-4-6",

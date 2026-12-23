@@ -8,6 +8,14 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `13:10:23 -0500` **Claude 5.6 self-heal** (`ma-llm-anthropic-plugin`). On the
+  400 "thinking block is bound to a different conversation", the adapter sends
+  again one time with `thinking.block_binding.prefix_mismatch_behavior:
+  "drop_block"` and the `thinking-binding-controls-2026-08-01` beta (also on
+  api-key auth). The session stays latched, so each later request sends
+  `drop_block` too. A second such 400 on a latched session does not loop.
+  `ma-acp-plugin` maps the new `schema_enforcement_failed` stop reason.
+
 - `15:06:34 -0500` Core `9bde081` restores child process launches after a Bun upgrade.
 
 - `14:51:57 -0500` ChromeCDP now finds headless Chrome on a fixed port and falls back to `DevToolsActivePort`. After a disconnect, the daemon reconnects on the next request without repeating the failed command.
@@ -20,6 +28,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   transcript) and `renderBlock` (standalone CLI) match.
 
 ### Changed
+
+- `13:10:23 -0500` **Claude Opus 5.6 and Sonnet 5.6** (`ma-llm-anthropic-plugin`).
+  Both are registered from the live `GET /v1/models` data and the
+  platform.claude.com pages: 1M context, 128k output, adaptive thinking,
+  default effort `medium`, no fast tier on the Claude API, 128k batch output.
+  Opus 5.6 is $4/$20, Sonnet 5.6 is $2/$10 (cache read 0.05x). The provider
+  default model is now `claude-opus-5-6`, and the `balanced` and `deep`
+  sub-agent roles resolve to the 5.6 models. The per-turn-control and
+  mid-conversation tool-change betas include the 5.6 ids (live probe passed).
 
 - 2026-12-12: **Refresh LLM model catalogs from live lists**
   (`ma-llm-ollama-plugin`, `ma-llm-openai-plugin`,

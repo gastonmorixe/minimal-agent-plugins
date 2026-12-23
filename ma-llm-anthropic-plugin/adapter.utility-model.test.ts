@@ -114,15 +114,15 @@ describe("main-model selection does not change", () => {
       (anthropicAdapter.recommendSubagentModels?.() ?? []).map((r) => [r.role, r.modelId]),
     )
     expect(byRole.get("scout")).toBe("claude-haiku-5-5")
-    expect(byRole.get("balanced")).toBe("claude-sonnet-5-5")
-    expect(byRole.get("deep")).toBe("claude-opus-5-5")
+    expect(byRole.get("balanced")).toBe("claude-sonnet-5-6")
+    expect(byRole.get("deep")).toBe("claude-opus-5-6")
   })
 
   it("the tier tag lookups keep their first model", () => {
     setup()
     expect(findModelByTags(["haiku", "production"])?.id).toBe("claude-haiku-5-5")
-    expect(findModelByTags(["sonnet", "production"])?.id).toBe("claude-sonnet-5-5")
-    expect(findModelByTags(["opus", "production"])?.id).toBe("claude-opus-5-5")
+    expect(findModelByTags(["sonnet", "production"])?.id).toBe("claude-sonnet-5-6")
+    expect(findModelByTags(["opus", "production"])?.id).toBe("claude-opus-5-6")
     expect(findModelByTags(["fast"])?.id).toBe("claude-haiku-5-5")
   })
 })
