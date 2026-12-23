@@ -115,7 +115,9 @@ test("an event that first sees a config change still runs, once, in every sessio
   await b.emit({ n: 1 })
   await asyncQueue()?.idle()
   expect(engineFor(sb.project)).not.toBe(before)
-  expect(calls().map((c) => c.sid)).toEqual(["A", "B"])
+  // Two sessions run at the same time, so either one can write first.
+  const sids = calls().map((c) => c.sid)
+  expect(sids.sort()).toEqual(["A", "B"])
   expect([a.listeners.size, b.listeners.size]).toEqual([1, 1])
   await a.emit({ n: 2 })
   await asyncQueue()?.idle()
