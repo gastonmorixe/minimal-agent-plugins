@@ -125,6 +125,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `17:28:44 -0500` **Thinking-history keep mode Phase 2**
+  (`ma-llm-anthropic-plugin`, `ma-sub-agents-plugin`). `thinkingHistoryKeep:
+  true` is an explicit 5.x allowlist: Opus 5/5.5/5.6, Sonnet 5/5.5/5.6,
+  Haiku 5.5 and Fable 5.2; 4.x models (including Opus 4.8), Fable 5/5.1 and
+  all ad-hoc fallbacks stay false. The `withoutThinkingBlocks` heal tags
+  `message_start` with `thinkingStripped: true` (stateless plugin, no plugin
+  latch). `ma-sub-agents-plugin` overrides `--thinking-history` to `strip`
+  when the lead session has a persisted failure latch. Added real
+  `claude-opus-5-6` HTTP 400 fixtures and tests.
 - `18:14:59 -0500` **Cache misses are sorted by cause and one summary is
   reported** (`ma-cache-plugin`, todo 009). Each break is sorted into the
   action group `fixable`, `expected`, `external` or `unknown` (new
