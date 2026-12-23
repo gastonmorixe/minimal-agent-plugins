@@ -13,6 +13,11 @@ Rex CLI that supports `rex block rename -- <block> <title>` on `PATH`.
 3. Start minimal-agent inside the Rex block. Check `/hooks list` for
    `event.title.saved`. The next title save can rename that block.
 
+Keep the `cd / &&` in the command. A hook starts in the project folder, and
+Bun reads `bunfig.toml` and `.env` from the folder where it starts. Without the
+`cd`, a hostile project can run its own code through a `preload` in
+`bunfig.toml`, with no trust prompt.
+
 ## Limits
 
 A session resume does not emit `title.saved`, so only a new title save

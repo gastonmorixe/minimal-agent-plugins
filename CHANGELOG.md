@@ -80,6 +80,9 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   reason, and the exit code of a hook that failed. `examples/rex` sets the
   label of a Rex block from the session title. Needs a core with
   `ctx.hookEvents`. On an older core, event hooks show as unsupported.
+  Config warnings and hook errors now reach the log also when `startup.rows`
+  builds the engine first, so an existing hook that fails can now show
+  warnings.
 
 `ma-sub-agents-plugin` now supports `--subagent-unclamped-tools` on the lead.
 It lets specialists use their role tools outside the lead's list on spawn

@@ -2,7 +2,9 @@
   "hooks": {
     "event.title.saved": [
       {
-        "hooks": [{ "type": "command", "command": "bun \"$HOME/.agents/hooks/rex-title.ts\"" }]
+        "hooks": [
+          { "type": "command", "command": "cd / && bun \"$HOME/.agents/hooks/rex-title.ts\"" }
+        ]
       }
     ]
   }

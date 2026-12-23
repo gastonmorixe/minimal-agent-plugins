@@ -587,11 +587,13 @@ export class HooksEngine {
       result = observation
         ? { decision: "none", context: [] }
         : adapter.decodeOutput(hook, channel, run, payload)
-      if (observation && run.exitCode && !run.error) {
+      // A run that we stop (session end, config change) did not fail.
+      const stopped = observation && abort?.aborted === true && !run.timedOut
+      if (observation && !stopped && run.exitCode && !run.error) {
         const line = run.stderr.trim().split("\n")[0]?.slice(0, 500)
         result = { ...result, error: `exit ${run.exitCode}${line ? `: ${line}` : ""}` }
       }
-      if (run.error && !result.error) result = { ...result, error: run.error }
+      if (run.error && !stopped && !result.error) result = { ...result, error: run.error }
     } catch (e) {
       result = { decision: "none", context: [], error: String(e) }
     }

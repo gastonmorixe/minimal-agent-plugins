@@ -413,3 +413,28 @@ test("the session limit drops the least recently used session and logs once", ()
   expect(extra.map((c) => c.listeners.size)).toEqual([1, 1])
   expect(log.filter((l) => l.includes("least recently used"))).toHaveLength(1)
 })
+
+test("a waiting observation does not run after its hook loses trust, and another hook still runs", async () => {
+  // The trusted hook keeps the listener, so only the check at delivery stops the other one.
+  sb.write(project, nativeConfig(channel, ["keep", "drop"]))
+  const { eng, events } = setup()
+  eng.trust.trustHooks(eng.projectRoot, eng.all)
+  const ctx = context()
+  const calls: string[] = []
+  const gate = Promise.withResolvers<void>()
+  eng.runOne = async (hook, _channel, payload) => {
+    const command = hook.handler.type === "command" ? hook.handler.command : ""
+    calls.push(`${command}:${String(payload)}`)
+    await gate.promise
+    return { decision: "none", context: [] }
+  }
+  events.sync(ctx, eng)
+  const emit = ctx.listeners.get("title.saved")
+  await emit?.(1)
+  await emit?.(2)
+  runHooksCommand(eng, `untrust ${eng.all[1]?.trustKey ?? ""}`)
+  gate.resolve()
+  await eng.asyncQueue.idle()
+  expect(ctx.listeners.size).toBe(1)
+  expect(calls).toEqual(["keep:1", "drop:1", "keep:2"])
+})

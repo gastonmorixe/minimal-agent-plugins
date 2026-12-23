@@ -133,16 +133,23 @@ describe("async queue", () => {
     const seen: string[] = []
     let signal: AbortSignal | undefined
     q.observe(
-      async (s) => {
-        signal = s
+      async () => {
         await Bun.sleep(10)
         seen.push("old")
       },
       "new",
       "hook",
     )
-    q.observe(async () => void seen.push("new"), "new", "hook")
-    await Bun.sleep(30)
+    const second = Promise.withResolvers<void>()
+    q.observe(
+      async () => {
+        seen.push("new")
+        second.resolve()
+      },
+      "new",
+      "hook",
+    )
+    await second.promise
     expect(seen).toEqual(["old", "new"])
     q.observe(
       async (s) => {
@@ -150,7 +157,8 @@ describe("async queue", () => {
         await gate.promise
       },
       "new",
-      "hook",
+      // Another series, so it starts now and not after the one that just ends.
+      "other hook",
     )
     q.abort("new")
     expect(signal?.aborted).toBe(true)

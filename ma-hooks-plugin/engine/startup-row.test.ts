@@ -160,6 +160,10 @@ describe("commandBasename", () => {
     ['sh -c "/opt/bin/guard.sh --strict"', "guard.sh"],
     ["bash -e -c 'FOO=1 ./y.sh arg'", "y.sh"],
     ["bash -c ''", "bash"],
+    ['cd / && bun "$HOME/.agents/hooks/rex-title.ts"', "rex-title.ts"],
+    ['cd "/my dir" && FOO=1 ./x.sh', "x.sh"],
+    ["cd /tmp", "cd"],
+    ["cd / &&", "cd"],
   ])("%s -> %s", (cmd, want) => {
     expect(commandBasename(cmd)).toBe(want)
   })

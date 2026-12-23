@@ -104,7 +104,8 @@ function skipEnv(list: readonly string[], i: number): number {
 
 /** Display name from a word list (see {@link commandBasename}). */
 function nameOf(list: readonly string[], fallback: string): string {
-  let i = 0
+  // `cd <dir> && X`: X is the real program.
+  let i = list[0] === "cd" && list[2] === "&&" && list.length > 3 ? 3 : 0
   while (i < list.length - 1 && ENV_ASSIGN.test(list[i] ?? "")) i++
   let first = list[i]
   if (first !== undefined && lastSegment(first) === "env" && i < list.length - 1) {
@@ -128,8 +129,9 @@ function nameOf(list: readonly string[], fallback: string): string {
 
 /**
  * The display name of a command: the basename of its first word after any
- * `NAME=value` prefix. An `env` prefix (`/usr/bin/env X`, `env -i A=1 X`)
- * is skipped with its flags and assignments. When the word is an
+ * `NAME=value` prefix. A `cd <dir> &&` at the start is skipped. An `env`
+ * prefix (`/usr/bin/env X`, `env -i A=1 X`) is skipped with its flags and
+ * assignments. When the word is an
  * interpreter (sh, bash, zsh, python, python3, node, bun), the first
  * argument that is not a flag is used instead, else the interpreter name.
  * For a shell with `-c '<script>'` the basename of the first word inside

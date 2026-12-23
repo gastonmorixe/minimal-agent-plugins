@@ -55,10 +55,22 @@ A hook can also observe an event on the plugin EventBus. The config key is
 ```json
 {
   "hooks": {
-    "event.title.saved": [{ "hooks": [{ "type": "command", "command": "bun x.ts", "timeout": 5 }] }]
+    "event.title.saved": [
+      {
+        "hooks": [
+          { "type": "command", "command": "cd / && bun \"$HOME/.agents/hooks/x.ts\"", "timeout": 5 }
+        ]
+      }
+    ]
   }
 }
 ```
+
+**Warning:** every command hook starts in the project folder. Bun reads
+`bunfig.toml` and `.env` from the folder where it starts, and a `preload` in
+`bunfig.toml` runs code. A hostile project can thus run its code through your
+user hook, with no trust prompt. Change to a safe folder first (`cd / &&`) and
+give the script as an absolute path. The project path is in `MA_PROJECT_DIR`.
 
 [examples/rex](examples/rex/README.md) is a full example: it uses the saved
 session title as a Rex block name.
@@ -105,7 +117,9 @@ The env variables are the same as for the other native hooks.
    `agent.didStop` and `instructions.didLoad`. For `agent.willStop` and
    `instructions.didLoad`, use the native channel with the same name.
    A change of the plugin config file also stops the runs and drops the events
-   that wait. The event that finds the change still runs, on the new config.
+   that wait. An arriving event that finds the change still runs, on the new
+   config. An event that waits is dropped, also when it is the one that finds
+   the change.
 5. **Private events.** Core keeps these events private: `editor.key`,
    `editor.buffer.set`, `editor.buffer.changed`, `editor.submitted`,
    `history.edit.expanded`, `prompt.input.changed`, `prompt.inject`,

@@ -175,7 +175,9 @@ export default async function dispatch(
   const sid = ctx.agent?.sessionId ?? ""
   const stop = ctx.channel === "agent.willStop"
   events.sync(ctx, eng, stop, modeOf(ctx.channel, payload))
-  noticeUntrusted(eng, sid, ctx)
+  // The notice comes back to this handler as `notification.emit`, and that
+  // dispatch would subscribe the session again after its end.
+  if (!stop) noticeUntrusted(eng, sid, ctx)
   // Session end: kill the async runs of this session (process group) now,
   // not at their timeout. Async hooks of agent.willStop itself start in a
   // fresh lane; the runner's exit cleanup kills them at process exit.

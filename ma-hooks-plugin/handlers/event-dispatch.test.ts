@@ -214,3 +214,63 @@ test("agent.willStop unsubscribes, and aborts the runs of both session ids", asy
   await asyncQueue()?.idle()
   expect(calls()).toEqual([])
 })
+
+test("agent.willStop gives no notice, so the session does not subscribe again", async () => {
+  writeHooks(nativeConfig(channel, ["true"]))
+  const s = session("A")
+  const notices: string[] = []
+  const hook = (name: string): HookHandlerContext => ({
+    ...s.hook(name),
+    // Core sends notification.emit to this plugin too, in the same tick.
+    emit: (event, payload) => {
+      notices.push(event)
+      void dispatch(payload, s.hook(event))
+    },
+  })
+  const project = join(sb.project, ".minimal-agent", "hooks.json")
+  sb.write(project, nativeConfig("turn.willStart", ["true"]))
+  await dispatch({ text: "x" }, hook("turn.willStart"))
+  expect(notices).toEqual(["notification.emit"])
+  expect(s.listeners.size).toBe(1)
+  // A hook that nobody reviewed appears just before the end.
+  sb.write(project, nativeConfig("turn.willStart", ["true", "echo new"]))
+  await dispatch({}, hook("agent.willStop"))
+  expect(notices).toHaveLength(1)
+  expect(s.listeners.size).toBe(0)
+  expect(events.size).toBe(0)
+})
+
+test.each([
+  ["command", "session end"],
+  ["command", "config change"],
+  ["http", "session end"],
+])("a %s event run that a %s aborts gives no error", async (type, cause) => {
+  const started = Promise.withResolvers<void>()
+  const never = Promise.withResolvers<Response>()
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch() {
+      started.resolve()
+      return never.promise
+    },
+  })
+  try {
+    const hang = sb.script("hang", `echo > "$HOME/started"; exec sleep 30`)
+    writeHooks(nativeConfig(channel, [type === "http" ? { type, url: server.url.href } : hang]))
+    const s = session("A")
+    await dispatch({ text: "x" }, s.hook("turn.willStart"))
+    const eng = engineFor(sb.project)
+    await s.emit({})
+    if (type === "http") await started.promise
+    else while (!existsSync(join(sb.home, "started"))) await Bun.sleep(5)
+    if (cause === "config change") writeConfig({ maxAsync: 3 })
+    await dispatch({}, s.hook(cause === "session end" ? "agent.willStop" : "turn.willStart"))
+    await eng.asyncQueue.idle()
+    expect(eng.runs).toHaveLength(1)
+    expect(eng.runs[0]?.error).toBeUndefined()
+    expect(warnings).toEqual([])
+  } finally {
+    await server.stop(true)
+  }
+})
