@@ -8,160 +8,29 @@
  * false TS2307s on path aliases like `@/…`.
  *
  * Implementation notes:
- * - Prefer the project's own `typescript` package **when it still exposes**
- *   the classic `findConfigFile` / `parseJsonConfigFileContent` API (TS ≤ 6).
- * - TypeScript 7 ships a different public surface (`typescript/unstable/*`)
- *   without those helpers, so we fall back to a lightweight include/exclude
- *   match against the nearest `tsconfig.json`. That is enough to gate the
- *   ad-hoc path; it does not need to be a full project program.
+ * - Never load the `typescript` package of the project: its code would run in
+ *   the agent process, and a cloned repo can bring its own copy. Our own copy
+ *   (TypeScript 7) has no `parseJsonConfigFileContent`.
+ * - So this module reads the nearest `tsconfig.json` itself and matches
+ *   `files`, `include` and `exclude`. It does not follow `extends`: a config
+ *   with no `files` and no `include` covers its whole folder. That is enough
+ *   to gate the ad-hoc path, and a wrong answer there is the quiet one.
  * - If nothing can be resolved, assume **in-scope** (skip noisy ad-hoc).
  *
  * @module plugins/diagnostics/lib/tsconfig-scope
  */
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { createRequire } from "node:module"
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path"
 
-/** Minimal surface of the classic (TS ≤ 6) TypeScript package we touch. */
-interface ClassicTsModule {
-  sys: {
-    readFile(path: string): string | undefined
-    fileExists(path: string): boolean
-    readDirectory?(
-      path: string,
-      extensions?: readonly string[],
-      exclude?: readonly string[],
-      include?: readonly string[],
-      depth?: number,
-    ): string[]
-    directoryExists?(path: string): boolean
-    getCurrentDirectory?(): string
-    getDirectories?(path: string): string[]
-    realpath?(path: string): string
-  }
-  findConfigFile(
-    searchPath: string,
-    fileExists: (path: string) => boolean,
-    configName?: string,
-  ): string | undefined
-  readConfigFile(
-    fileName: string,
-    readFile: (path: string) => string | undefined,
-  ): { config?: unknown; error?: unknown }
-  parseJsonConfigFileContent(
-    json: unknown,
-    host: {
-      useCaseSensitiveFileNames: boolean
-      readDirectory: (
-        path: string,
-        extensions?: readonly string[],
-        exclude?: readonly string[],
-        include?: readonly string[],
-        depth?: number,
-      ) => string[]
-      fileExists: (path: string) => boolean
-      readFile: (path: string) => string | undefined
-      directoryExists?: (path: string) => boolean
-      getCurrentDirectory?: () => string
-      getDirectories?: (path: string) => string[]
-      realpath?: (path: string) => string
-    },
-    basePath: string,
-    existingOptions?: unknown,
-    configFileName?: string,
-  ): { fileNames: string[]; errors: unknown[] }
-}
-
-const classicTsCache = new Map<string, ClassicTsModule | null>()
-/** configPath → normalized absolute fileNames (classic API only). */
-const projectFilesCache = new Map<string, Set<string> | null>()
 /** configPath → lightweight include/exclude matcher. */
 const lightweightCache = new Map<string, LightweightProject | null>()
 
 interface LightweightProject {
   baseDir: string
+  /** Absolute paths from `files`. */
+  files: string[]
   include: string[]
   exclude: string[]
-}
-
-function normalizePath(p: string): string {
-  return normalize(resolve(p)).split(sep).join("/")
-}
-
-function tryLoadClassicTypescript(from: string): ClassicTsModule | null {
-  try {
-    const require = createRequire(join(from, "package.json"))
-    const ts = require("typescript") as Partial<ClassicTsModule>
-    if (
-      typeof ts.findConfigFile === "function" &&
-      typeof ts.readConfigFile === "function" &&
-      typeof ts.parseJsonConfigFileContent === "function" &&
-      ts.sys &&
-      typeof ts.sys.fileExists === "function"
-    ) {
-      return ts as ClassicTsModule
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-function loadClassicTypescript(root: string): ClassicTsModule | null {
-  const hit = classicTsCache.get(root)
-  if (hit !== undefined) return hit
-
-  // Project-local typescript first (many apps still pin TS ≤ 6 with classic API).
-  let ts = tryLoadClassicTypescript(root)
-  if (!ts) {
-    // Plugin workspace may be on TS 7 (no classic API) — try anyway.
-    try {
-      const require = createRequire(import.meta.url)
-      const resolved = require.resolve("typescript/package.json")
-      ts = tryLoadClassicTypescript(dirname(resolved))
-    } catch {
-      ts = null
-    }
-  }
-  classicTsCache.set(root, ts)
-  return ts
-}
-
-function loadClassicProjectFiles(ts: ClassicTsModule, configPath: string): Set<string> | null {
-  const cached = projectFilesCache.get(configPath)
-  if (cached !== undefined) return cached
-
-  try {
-    const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile)
-    if (error || config == null) {
-      projectFilesCache.set(configPath, null)
-      return null
-    }
-    const basePath = dirname(configPath)
-    const host = {
-      useCaseSensitiveFileNames: process.platform !== "win32",
-      readDirectory: (
-        path: string,
-        extensions?: readonly string[],
-        exclude?: readonly string[],
-        include?: readonly string[],
-        depth?: number,
-      ) => ts.sys.readDirectory?.(path, extensions, exclude, include, depth) ?? [],
-      fileExists: (p: string) => ts.sys.fileExists(p),
-      readFile: (p: string) => ts.sys.readFile(p),
-      directoryExists: ts.sys.directoryExists?.bind(ts.sys),
-      getCurrentDirectory: ts.sys.getCurrentDirectory?.bind(ts.sys),
-      getDirectories: ts.sys.getDirectories?.bind(ts.sys),
-      realpath: ts.sys.realpath?.bind(ts.sys),
-    }
-    const parsed = ts.parseJsonConfigFileContent(config, host, basePath, undefined, configPath)
-    const files = new Set(parsed.fileNames.map(normalizePath))
-    projectFilesCache.set(configPath, files)
-    return files
-  } catch {
-    projectFilesCache.set(configPath, null)
-    return null
-  }
 }
 
 /** Walk parents from `startDir` up to (and including) `root` for tsconfig.json. */
@@ -242,19 +111,14 @@ function parseTsconfigLite(configPath: string): LightweightProject | null {
       compilerOptions?: { rootDir?: string }
     }
     const baseDir = dirname(configPath)
-    // When `files` is set without include, only those files are in the program.
-    // We treat explicit files[] as additional includes of exact paths.
-    const include =
-      json.include && json.include.length > 0
-        ? json.include
-        : json.files && json.files.length > 0
-          ? json.files
-          : ["**/*"]
+    // `files` names exact paths, and `exclude` does not apply to them.
+    const files = (json.files ?? []).map((f) => resolve(baseDir, f))
+    const include = json.include ?? (files.length > 0 ? [] : ["**/*"])
     const exclude =
       json.exclude && json.exclude.length > 0
         ? json.exclude
         : ["node_modules", "bower_components", "jspm_packages", "dist", "out", "build"]
-    const project: LightweightProject = { baseDir, include, exclude }
+    const project: LightweightProject = { baseDir, files, include, exclude }
     lightweightCache.set(configPath, project)
     return project
   } catch {
@@ -320,6 +184,7 @@ function matchAny(globs: string[], relPosix: string): boolean {
 function lightweightInScope(configPath: string, absFile: string): boolean | null {
   const project = parseTsconfigLite(configPath)
   if (!project) return null
+  if (project.files.includes(resolve(absFile))) return true
   const rel = relative(project.baseDir, absFile)
   if (rel.startsWith("..") || rel === "") return false
   const relPosix = rel.split(sep).join("/")
@@ -339,31 +204,11 @@ function lightweightInScope(configPath: string, absFile: string): boolean | null
  */
 export function isPathInTsconfigScope(root: string, filePath: string): boolean {
   const abs = isAbsolute(filePath) ? filePath : resolve(root, filePath)
-  const absNorm = normalizePath(abs)
   const rootAbs = resolve(root)
 
   const relToRoot = relative(rootAbs, abs)
   if (relToRoot.startsWith("..")) return false
 
-  // Classic API path (TS ≤ 6 in the target project).
-  const ts = loadClassicTypescript(root)
-  if (ts) {
-    const searchStart = dirname(abs)
-    let configPath =
-      ts.findConfigFile(searchStart, (p) => ts.sys.fileExists(p), "tsconfig.json") ?? undefined
-    if (!configPath) {
-      const rootConfig = join(root, "tsconfig.json")
-      if (ts.sys.fileExists(rootConfig)) configPath = rootConfig
-    }
-    if (!configPath) return false
-    const cfgRel = relative(rootAbs, configPath)
-    if (cfgRel.startsWith("..")) return false
-    const files = loadClassicProjectFiles(ts, configPath)
-    if (files) return files.has(absNorm)
-    // Classic parse failed → lightweight below.
-  }
-
-  // Lightweight include/exclude (TS 7 / no classic API / classic parse failed).
   const configPath =
     findTsconfigUp(dirname(abs), root) ??
     (existsSync(join(root, "tsconfig.json")) ? join(root, "tsconfig.json") : null)
@@ -378,7 +223,5 @@ export function isPathInTsconfigScope(root: string, filePath: string): boolean {
 
 /** Test helper: drop caches between fixtures. */
 export function resetTsconfigScopeCache(): void {
-  classicTsCache.clear()
-  projectFilesCache.clear()
   lightweightCache.clear()
 }

@@ -1,11 +1,10 @@
 /**
  * Unit tests for {@link isPathInTsconfigScope}.
  *
- * These exercise the lightweight include/exclude path (plugin workspace is on
- * TypeScript 7 without the classic programmatic API). Classic-API coverage is
- * exercised indirectly when the target project pins TS ≤ 6.
+ * The check reads `tsconfig.json` itself. It must never load the `typescript`
+ * package of the project.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -89,6 +88,46 @@ describe("isPathInTsconfigScope", () => {
     const root = fixture({ files: { "src/a.ts": "export {}\n" } })
     try {
       expect(isPathInTsconfigScope(root, "/tmp/unrelated.ts")).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      resetTsconfigScopeCache()
+    }
+  })
+
+  for (const version of ["5.9.0", "7.0.2"]) {
+    it(`never runs the typescript ${version} package of the project`, () => {
+      resetTsconfigScopeCache()
+      const root = fixture({ files: { "src/a.ts": "export {}\n", "b.ts": "export {}\n" } })
+      const mark = join(root, "mark")
+      const pkg = join(root, "node_modules", "typescript")
+      mkdirSync(pkg, { recursive: true })
+      writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "typescript", version }))
+      writeFileSync(
+        join(pkg, "index.js"),
+        `require("node:fs").writeFileSync(${JSON.stringify(mark)}, "ran")\n`,
+      )
+      try {
+        expect(isPathInTsconfigScope(root, join(root, "src/a.ts"))).toBe(true)
+        expect(isPathInTsconfigScope(root, join(root, "b.ts"))).toBe(false)
+        expect(existsSync(mark)).toBe(false)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+        resetTsconfigScopeCache()
+      }
+    })
+  }
+
+  it("counts files together with include, and files wins over exclude", () => {
+    resetTsconfigScopeCache()
+    const root = fixture({ files: { "src/a.ts": "", "gen/b.ts": "", "gen/c.ts": "" } })
+    writeFileSync(
+      join(root, "tsconfig.json"),
+      JSON.stringify({ files: ["./gen/b.ts"], include: ["src"], exclude: ["gen"] }),
+    )
+    try {
+      expect(isPathInTsconfigScope(root, join(root, "src/a.ts"))).toBe(true)
+      expect(isPathInTsconfigScope(root, join(root, "gen/b.ts"))).toBe(true)
+      expect(isPathInTsconfigScope(root, join(root, "gen/c.ts"))).toBe(false)
     } finally {
       rmSync(root, { recursive: true, force: true })
       resetTsconfigScopeCache()

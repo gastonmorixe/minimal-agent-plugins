@@ -102,6 +102,14 @@ TS17004 / TS6142 / TS2307 on React and `@/` imports).
 
 Type providers also implement `inScope()` (via `lib/tsconfig-scope.ts`) so
 in-project files never fall through to ad-hoc when the project check is clean.
+That check reads the nearest `tsconfig.json` itself (`files`, `include`,
+`exclude`, not `extends`). It never loads the `typescript` package of the
+project.
+
+> **Warning:** The tools in the table above come from the project
+> (`node_modules/.bin`, `vendor/bin`) and run with all your rights after an
+> edit, with no question. In a project that you do not trust, start with
+> `MINIMAL_AGENT_DIAGNOSTICS_DISABLED=1`.
 
 ## How it looks
 
