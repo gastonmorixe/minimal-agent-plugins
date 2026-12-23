@@ -30,7 +30,9 @@ snapshot) must survive `--no-system-session-context` /
   (`placement: "afterInstructions"`).
 - `gather.sh`: collects the host facts and emits the full `# Host values`
   markdown (heading + note + plain `key=value` lines). Designed to be fast, never
-  network-touching, and to fail closed (empty output, never a crash).
+  network-touching, and to fail closed (empty output, never a crash). It starts
+  in a neutral folder: `cwd` and the git probes use `MINIMAL_AGENT_CWD` (core
+  gives the project folder there). Outside the agent it falls back to `$PWD`.
 
 ## Format
 

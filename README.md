@@ -32,6 +32,18 @@ full workflow. The parts that matter for plugins:
 - **`bun run pins`** at the monorepo root shows the state of every pin and
   the next command to run.
 
+## Plugin subprocesses
+
+A manifest `subprocess` handler (tool, event or prompt fragment) starts in a
+neutral empty folder, not in the project folder. Bun therefore reads no
+`tsconfig.json`, `jsconfig.json`, `bunfig.toml` or `.env` of the project. A
+command whose first line names Bun also gets the core isolation flags. Core
+gives the project folder in `MINIMAL_AGENT_CWD` and the package directory in
+`TUI_PLUGIN_DIR`. A probe that needs the project folder reads
+`MINIMAL_AGENT_CWD`, not `$PWD`. Plugins that read `$PWD` today:
+`ma-env-info-plugin` (`gather.sh`) and `ma-intercom-plugin` (moved to
+`MINIMAL_AGENT_CWD`).
+
 ## How the CLI finds plugins
 
 The CLI gives core three plugin roots. For one plugin id, project wins, then

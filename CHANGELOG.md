@@ -8,6 +8,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Security
 
+- `todo 003` **Plugin subprocesses read the project folder from
+  `MINIMAL_AGENT_CWD`.** Core starts every plugin subprocess in a neutral
+  empty folder, so Bun reads no `tsconfig.json`, `jsconfig.json`,
+  `bunfig.toml` or `.env` of the project. `ma-env-info-plugin/gather.sh`
+  takes `cwd` and its git probes from `MINIMAL_AGENT_CWD` (falls back to
+  `$PWD` outside the agent). `ma-intercom-plugin` reads
+  `MINIMAL_AGENT_CWD` before `PWD`. Any other plugin subprocess that needs
+  the project folder must read `MINIMAL_AGENT_CWD`; `$PWD` is the neutral
+  folder.
 - `17:06:15 -0500` **Diagnostics no longer runs the `typescript` package of the
   project in the agent process.** After an edit of a TypeScript file, the
   check for "is this file in the tsconfig" loaded `node_modules/typescript` of

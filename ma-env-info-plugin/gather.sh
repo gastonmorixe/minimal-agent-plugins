@@ -16,6 +16,12 @@
 
 set -u
 
+# A plugin subprocess starts in a neutral folder, not in the project folder.
+# Core gives the project folder in MINIMAL_AGENT_CWD. Fall back to $PWD when
+# this script runs outside the agent.
+PROJECT="${MINIMAL_AGENT_CWD:-$PWD}"
+export PROJECT
+
 # A consumer that closes its pipe early (e.g. a test that cancels the
 # loader before reading stdout) causes SIGPIPE on write. Silence the
 # resulting "broken pipe" diagnostics so they don't pollute test output.
@@ -48,7 +54,7 @@ probe() {
   probe user           bash -c 'echo "${USER:-$(id -un)}"' &
   probe home           bash -c 'echo "$HOME"' &
   probe shell          bash -c 'echo "$SHELL"' &
-  probe cwd            bash -c 'echo "$PWD"' &
+  probe cwd            bash -c 'echo "$PROJECT"' &
   probe term           bash -c 'echo "$TERM"' &
   probe term_program   bash -c 'echo "${TERM_PROGRAM:-}"' &
   probe colorterm      bash -c 'echo "${COLORTERM:-}"' &
@@ -77,9 +83,9 @@ probe() {
       *) echo unknown ;;
     esac
   ' &
-  probe git_branch     git symbolic-ref --short HEAD &
-  probe git_dirty      bash -c '[ -n "$(git status --porcelain 2>/dev/null | head -1)" ] && echo yes || echo no' &
-  probe git_default    bash -c 'git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s|refs/remotes/origin/||"' &
+  probe git_branch     git -C "$PROJECT" symbolic-ref --short HEAD &
+  probe git_dirty      bash -c '[ -n "$(git -C "$PROJECT" status --porcelain 2>/dev/null | head -1)" ] && echo yes || echo no' &
+  probe git_default    bash -c 'git -C "$PROJECT" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed "s|refs/remotes/origin/||"' &
   # Agent-supplied identifier. MINIMAL_AGENT_SESSION_ID is set by the
   # loader when the agent passes a sessionId to PluginLoader.load.
   probe session_id     bash -c 'echo "${MINIMAL_AGENT_SESSION_ID:-}"' &

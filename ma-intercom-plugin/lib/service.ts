@@ -244,7 +244,7 @@ export function selfFrom(deps: ServiceDeps): EnvelopeFrom {
     short: deps.self.short,
     pid: deps.self.pid,
     host: deps.self.host,
-    cwd: deps.env.PWD ?? "",
+    cwd: deps.env.MINIMAL_AGENT_CWD ?? deps.env.PWD ?? "",
     model: deps.self.model,
     ...(deps.self.name ? { name: deps.self.name } : {}),
   }
@@ -299,7 +299,7 @@ export function send(deps: ServiceDeps, input: SendInput): SendOutcome {
   if (lower === "all" || lower === "*" || lower === "broadcast") {
     recipients = liveRecipients(deps)
   } else if (lower === "project" || lower === "project:.") {
-    const root = deps.env.PWD ?? input.fromCwd ?? ""
+    const root = deps.env.MINIMAL_AGENT_CWD ?? deps.env.PWD ?? input.fromCwd ?? ""
     recipients = liveRecipients(deps).filter(
       (r) => r.record.projectRoot === root || r.record.cwd === root,
     )
