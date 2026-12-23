@@ -1,0 +1,321 @@
+/**
+ * Delta-proxy cache errors, incomplete streams, and `cache_durable`.
+ *
+ * Each turn runs through the core stream assembler, and each failure through
+ * the core retry policy and stop table. So the tests check what the agent loop
+ * does with the error, not only the shape of the error.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+
+import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
+import type { NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
+
+import { assembleStreamedResponse } from "../node_modules/@minimal-agent/core/src/llm/codec/stream-assembler.ts"
+import {
+  type ClassifiedError,
+  classifyError,
+  retryDelayMs,
+} from "../node_modules/@minimal-agent/core/src/llm/transport/retry-policy.ts"
+import { decideNext } from "../node_modules/@minimal-agent/core/src/sdk/stop-policy.ts"
+
+import { bootstrapGenericEndpoint, genericEndpointAdapter } from "./adapter.ts"
+import {
+  clearDeltaSessions,
+  DELTA_SURFACE_ID,
+  getDeltaSession,
+  openAIChatDeltaCodec,
+} from "./delta-codec.ts"
+import type { ModelEntry } from "./lib/host-types.ts"
+import { makeTestRegistry } from "./lib/test-registry.ts"
+
+const SID = "sess-errors"
+
+const MODEL: ModelEntry = {
+  id: "delta-model",
+  providerId: "generic-endpoint",
+  surfaceId: DELTA_SURFACE_ID,
+  displayName: "delta-model",
+  capabilities: openAIChatDeltaCodec.defaultCapabilities,
+  pricing: openAIChatDeltaCodec.defaultPricing,
+  vendorIds: { firstParty: "delta-model" },
+}
+
+function reply(body: string, status = 200): NetworkResponse {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: new Headers(),
+    body: new Blob([body]).stream(),
+    transport: { id: "test" },
+    async text() {
+      return body
+    },
+    async json() {
+      return JSON.parse(body)
+    },
+  }
+}
+
+function chunk(delta: Record<string, unknown>, finishReason: string | null = null): unknown {
+  return {
+    id: "c1",
+    object: "chat.completion.chunk",
+    created: 1,
+    model: "delta-model",
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  }
+}
+
+function errorBody(code: unknown, message = "proxy detail"): string {
+  return JSON.stringify({ error: { code, message } })
+}
+
+/** An SSE body: a string is a raw payload, any other value is JSON. */
+function sse(...payloads: unknown[]): string {
+  return payloads.map((p) => `data: ${typeof p === "string" ? p : JSON.stringify(p)}\n\n`).join("")
+}
+
+const TEXT = chunk({ role: "assistant", content: "hi" })
+const STOP = chunk({}, "stop")
+const TOOL = chunk({
+  tool_calls: [{ index: 0, id: "call_a", function: { name: "Read", arguments: "{}" } }],
+})
+const TOOL_STOP = chunk({}, "tool_calls")
+
+function deltaDone(extra: Record<string, unknown> = {}): unknown {
+  return { type: "delta.done", turn_id: "t", prefix_hash: "h1", prefix_len: 2, ...extra }
+}
+
+/** Run one turn against the given replies, in order. */
+async function runTurn(...replies: NetworkResponse[]) {
+  let calls = 0
+  const req: CanonicalRequest = {
+    modelId: "delta-model",
+    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+  }
+  const events = genericEndpointAdapter.run(req, MODEL, {
+    auth: { kind: "custom", headers: {} },
+    sessionId: SID,
+    networkClient: {
+      async request() {
+        const next = replies[calls++]
+        if (!next) throw new Error("test: no more replies")
+        return next
+      },
+    },
+  })
+  const turn = assembleStreamedResponse(events)
+  try {
+    let step = await turn.next()
+    while (!step.done) step = await turn.next()
+    return { response: step.value, calls }
+  } catch (err) {
+    return { error: err as Error & { code?: string }, calls }
+  }
+}
+
+function classified(err: unknown): ClassifiedError {
+  const c = classifyError(err)
+  if (!c) throw new Error(`the error has no class: ${String(err)}`)
+  return c
+}
+
+/** What the agent loop does with a failed attempt. */
+function loopDecision(err: unknown) {
+  return decideNext(
+    { aborted: false, streaks: { maxTokens: 0, interrupted: 0 }, recoveriesTried: [] },
+    { kind: "error", error: classified(err) },
+  )
+}
+
+const ENV: Record<string, string> = {
+  MINIMAL_AGENT_ENDPOINT: "http://localhost:8787",
+  MINIMAL_AGENT_FORMAT: DELTA_SURFACE_ID,
+}
+const savedEnv: Record<string, string | undefined> = {}
+
+beforeEach(() => {
+  for (const [key, value] of Object.entries(ENV)) {
+    savedEnv[key] = process.env[key]
+    process.env[key] = value
+  }
+  clearDeltaSessions()
+  const registry = makeTestRegistry()
+  bootstrapGenericEndpoint({
+    models: registry.models,
+    providers: registry.providers,
+    surfaceCodecs: {
+      register() {},
+      find: () => openAIChatDeltaCodec,
+      list: () => [openAIChatDeltaCodec],
+    },
+  })
+})
+
+afterEach(() => {
+  for (const key of Object.keys(ENV)) {
+    if (savedEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = savedEnv[key]
+  }
+})
+
+describe("delta cache errors before the headers", () => {
+  it("507 cache_capacity stops the run and names the cause and the remedy", async () => {
+    const { error, calls } = await runTurn(reply(errorBody("cache_capacity"), 507))
+    expect(calls).toBe(1)
+    expect(loopDecision(error)).toMatchObject({ kind: "stop", outcome: "waiting" })
+    expect(error?.message).toContain("507")
+    expect(error?.message).toContain("cache_capacity")
+    expect(error?.message).toContain("proxy detail")
+    expect(error?.message).toMatch(/raise the proxy cache limits or shorten the conversation/i)
+  })
+
+  it("503 cache_unavailable stays transient", async () => {
+    const { error, calls } = await runTurn(reply(errorBody("cache_unavailable"), 503))
+    expect(calls).toBe(1)
+    expect(classified(error).errorClass).toBe("transient")
+    expect(loopDecision(error).kind).toBe("retry")
+  })
+})
+
+describe("delta SSE error frames", () => {
+  const RETRYABLE = [
+    "cache_unavailable",
+    "upstream_timeout",
+    "upstream_error",
+    "upstream_too_large",
+  ]
+
+  for (const code of RETRYABLE) {
+    it(`${code} fails the turn, stays recoverable, and waits before a repeat`, async () => {
+      const { error, response } = await runTurn(reply(`${sse(TEXT)}${sse(errorBody(code))}`))
+      expect(response).toBeUndefined()
+      expect(error?.code).toBe(code)
+      expect(error?.message).toContain(code)
+      expect(error?.message).toContain("proxy detail")
+      expect(loopDecision(error).kind).toBe("retry")
+      // Jitter 0 gives the shortest wait. The provider was billed: no instant repeat.
+      expect(
+        retryDelayMs(classified(error), 1, { random: () => 0 }).delayMs,
+      ).toBeGreaterThanOrEqual(1000)
+      expect(getDeltaSession(SID)?.dirty).toBe(true)
+      expect(getDeltaSession(SID)?.inFlight).toBe(false)
+    })
+  }
+
+  it("fails the turn when the commit fails after a complete answer", async () => {
+    const body = sse(TEXT, STOP, "[DONE]", errorBody("cache_unavailable"))
+    const { error, response } = await runTurn(reply(body))
+    expect(response).toBeUndefined()
+    expect(error?.code).toBe("cache_unavailable")
+    expect(loopDecision(error).kind).toBe("retry")
+  })
+
+  it("stays recoverable after a complete tool call", async () => {
+    const body = sse(TOOL, TOOL_STOP, "[DONE]", errorBody("cache_unavailable"))
+    const { error, response } = await runTurn(reply(body))
+    expect(response).toBeUndefined()
+    expect(loopDecision(error).kind).toBe("retry")
+  })
+
+  it("cache_capacity stops the run and names the remedy", async () => {
+    const { error } = await runTurn(reply(sse(TEXT, STOP, "[DONE]", errorBody("cache_capacity"))))
+    expect(loopDecision(error)).toMatchObject({ kind: "stop", outcome: "waiting" })
+    expect(error?.code).toBe("cache_capacity")
+    expect(error?.message).toMatch(/raise the proxy cache limits or shorten the conversation/i)
+  })
+
+  it("reads an error frame with no final newline", async () => {
+    const { error } = await runTurn(reply(`data: ${errorBody("upstream_error")}`))
+    expect(error?.code).toBe("upstream_error")
+  })
+
+  it("uses the core class of a known provider error that the proxy relays", async () => {
+    const quota = await runTurn(reply(sse(errorBody("insufficient_quota"))))
+    expect(classified(quota.error).errorClass).toBe("permanent")
+    const limited = await runTurn(reply(sse(errorBody(429))))
+    expect(classified(limited.error)).toMatchObject({
+      errorClass: "transient",
+      cause: "rate_limit_error",
+    })
+  })
+
+  it("waits before it repeats a relayed 5xx frame", async () => {
+    const { error } = await runTurn(reply(sse(TEXT, errorBody(502))))
+    const c = classified(error)
+    expect(c.errorClass).toBe("transient")
+    expect(retryDelayMs(c, 1, { random: () => 0 }).delayMs).toBeGreaterThanOrEqual(1000)
+  })
+
+  it("ignores a null error field on a chat chunk", async () => {
+    const body = sse({ ...(TEXT as object), error: null }, STOP, "[DONE]", deltaDone())
+    const { response } = await runTurn(reply(body))
+    expect(response?.text).toBe("hi")
+    expect(response?.stopReason).toBe("end_turn")
+  })
+})
+
+describe("delta stream end", () => {
+  it("does not report a cut answer as complete", async () => {
+    for (const body of [sse(TEXT), sse(TEXT, "[DONE]")]) {
+      const { response } = await runTurn(reply(body))
+      // Core keeps the text and marks the response, so the loop continues the turn.
+      expect(response?.stopDetails?.type).toBe("stream_closed_without_terminal")
+      expect(getDeltaSession(SID)?.dirty).toBe(true)
+    }
+  })
+
+  it("retries an empty stream", async () => {
+    const { error, response } = await runTurn(reply(""))
+    expect(response).toBeUndefined()
+    expect(loopDecision(error)).toMatchObject({ row: 8, kind: "retry" })
+  })
+
+  it("accepts finish_reason with no delta.done (plain passthrough)", async () => {
+    const { response } = await runTurn(reply(sse(TEXT, STOP, "[DONE]")))
+    expect(response).toMatchObject({ text: "hi", stopReason: "end_turn", stopDetails: null })
+    expect(getDeltaSession(SID)?.dirty).toBe(true)
+  })
+
+  it("accepts delta.done with no finish_reason (the proxy committed the turn)", async () => {
+    const { response } = await runTurn(reply(sse(TEXT, "[DONE]", deltaDone())))
+    expect(response).toMatchObject({ text: "hi", stopDetails: null })
+    expect(getDeltaSession(SID)?.serverPrefixHash).toBe("h1")
+    expect(getDeltaSession(SID)?.dirty).toBe(false)
+  })
+})
+
+describe("delta cache_durable", () => {
+  for (const value of [true, false, undefined]) {
+    it(`records ${value} from delta.done`, async () => {
+      const done = deltaDone(value === undefined ? {} : { cache_durable: value })
+      await runTurn(reply(sse(TEXT, STOP, "[DONE]", done)))
+      expect(getDeltaSession(SID)?.dirty).toBe(false)
+      expect(getDeltaSession(SID)?.cacheDurable).toBe(value)
+    })
+  }
+})
+
+describe("delta conflict recovery (regression)", () => {
+  const CONFLICTS: Array<[number, string]> = [
+    [409, "session_unknown"],
+    [409, "prefix_mismatch"],
+    [422, "media_missing"],
+  ]
+  for (const [status, code] of CONFLICTS) {
+    it(`${status} ${code} recovers inline, and stops after 2 retries`, async () => {
+      const ok = await runTurn(
+        reply(errorBody(code), status),
+        reply(sse(TEXT, STOP, "[DONE]", deltaDone())),
+      )
+      expect(ok.calls).toBe(2)
+      expect(ok.response?.text).toBe("hi")
+
+      const conflict = () => reply(errorBody(code), status)
+      const failed = await runTurn(conflict(), conflict(), conflict())
+      expect(failed.calls).toBe(3)
+      expect(classified(failed.error).errorClass).toBe("permanent")
+    })
+  }
+})

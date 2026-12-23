@@ -11,6 +11,7 @@ import type { OpenAIChatChunk } from "@minimal-agent/core/plugin-api/llm/openai-
 import { assertDecodableEncoding } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import type { DeltaDone } from "./delta-codec.ts"
+import { deltaFrameError } from "./delta-errors.ts"
 
 const MAX_SSE_BUFFER_LENGTH = 5 * 1024 * 1024
 const GZIP_MAGIC_0 = 0x1f
@@ -118,13 +119,14 @@ function parseDeltaSseLine(
   } catch {
     return undefined
   }
-  if (
-    parsed !== null &&
-    typeof parsed === "object" &&
-    (parsed as { type?: unknown }).type === "delta.done"
-  ) {
-    onDeltaDone(parsed as DeltaDone)
-    return undefined
+  if (parsed !== null && typeof parsed === "object") {
+    const frame = parsed as { type?: unknown; error?: unknown }
+    if (frame.type === "delta.done") {
+      onDeltaDone(parsed as DeltaDone)
+      return undefined
+    }
+    // Some servers put `error: null` on normal chunks.
+    if (frame.error) throw deltaFrameError(frame.error)
   }
   return parsed as OpenAIChatChunk
 }
@@ -134,7 +136,8 @@ function parseDeltaSseLine(
  *
  * Enforces identity/gzip encoding, handles chunk boundaries and `\r\n` / `\n`,
  * skips `[DONE]` without stopping early, invokes `onDeltaDone` for `delta.done`
- * frames, and yields all other frames as OpenAI Chat chunks.
+ * frames, throws on an `error` frame, and yields all other frames as OpenAI Chat
+ * chunks.
  */
 export async function* parseDeltaSse(
   body: ReadableStream<Uint8Array>,

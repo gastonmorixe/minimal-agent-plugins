@@ -13,7 +13,9 @@
  * - `delta.done` arrives AFTER `data: [DONE]`, so the SSE reader reads to EOF
  *   to capture it.
  * - 409 `session_unknown` / `prefix_mismatch` / `turn_in_flight`, 422
- *   `media_missing`.
+ *   `media_missing`. The codec recovers from these inline.
+ * - 503 `cache_unavailable` is temporary. 507 `cache_capacity` is permanent.
+ * - After the headers, a failure is an SSE `error` frame with no `delta.done`.
  *
  * @module llm/providers/generic-endpoint/delta-codec
  */
@@ -51,6 +53,7 @@ import type {
 import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
+import { CACHE_CAPACITY, cacheCapacityError, TERMINAL_LESS_TAG } from "./delta-errors.ts"
 import { parseDeltaSse } from "./delta-sse.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
@@ -168,6 +171,8 @@ export interface DeltaDone {
   prefix_hash: string
   prefix_len: number
   usage?: unknown
+  /** True: saved to disk. False: RAM only, a proxy restart loses it. Absent: an older proxy. */
+  cache_durable?: boolean
 }
 
 /** Per-session state of the client: the server's committed prefix and uploaded media. */
@@ -190,6 +195,8 @@ export interface DeltaSessionState {
   dirty: boolean
   /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
   checkpoints: Map<number, string>
+  /** `cache_durable` of the last `delta.done`. Undefined for an older proxy. */
+  cacheDurable?: boolean
 }
 
 /** Options for {@link buildDeltaEnvelope}. */
@@ -571,6 +578,7 @@ export function commitDeltaTurn(
     inFlight: false,
     dirty: false,
     checkpoints,
+    cacheDurable: done.cache_durable,
   })
 }
 
@@ -822,7 +830,24 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     }
 
     try {
-      yield* translateOpenAIChatStream(observedChunks())
+      for await (const event of translateOpenAIChatStream(observedChunks())) {
+        // The translator sends `message_delta` only at EOF. No `finish_reason`
+        // and no `delta.done` there means that the answer was cut. With text,
+        // core keeps it and continues the turn. With no text, core retries.
+        // One of the two is enough: a plain passthrough has no `delta.done`,
+        // and some upstreams send no `finish_reason`.
+        if (event.type === "message_delta" && event.stopReason === null && !deltaDone) {
+          yield {
+            type: "stream_error",
+            retryable: true,
+            category: "api",
+            upstreamType: TERMINAL_LESS_TAG,
+            cause: new Error("Delta proxy stream closed with no finish_reason and no delta.done"),
+          }
+          return
+        }
+        yield event
+      }
       if (!isFork) {
         if (deltaDone) {
           const fullMessages =
@@ -851,6 +876,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
 
   classifyError(status: number, body: string) {
     const upstreamCode = conflictCode(status, body)
+    if (upstreamCode === CACHE_CAPACITY) return cacheCapacityError(String(status), body)
     return tagUpstreamError(
       new Error(`Delta proxy ${status}: ${body}`),
       classifyUpstreamError({ httpStatus: status, upstreamCode }),
