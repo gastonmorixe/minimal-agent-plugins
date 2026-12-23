@@ -580,23 +580,30 @@ interface FamilyDefault {
  * Infer the {@link FamilyDefault} for an arbitrary Claude id by family token.
  * Order matters only in that each branch is mutually exclusive on the family
  * word. Falls back to the Sonnet profile (the mid-tier, most-common default)
- * for an id that names no recognized family. The returned tables are the same
- * objects the static catalog uses, so ad-hoc models stay consistent with their
- * cataloged siblings and cost accounting is as accurate as the family allows.
+ * for an id that names no recognized family. Ad-hoc models always keep
+ * `thinkingHistoryKeep: false` until explicitly cataloged.
  */
-/** Ad-hoc Mythos ids: the Fable 5 surface, but keep-all prior thinking. */
-const CAPS_MYTHOS_ADHOC: Capabilities = { ...CAPS_FABLE_5, priorThinking: "keep-all" }
+/** Ad-hoc Mythos ids: the Fable 5 surface, keep-all prior thinking, strip-only history gate. */
+const CAPS_MYTHOS_ADHOC: Capabilities = {
+  ...CAPS_FABLE_5,
+  priorThinking: "keep-all",
+  thinkingHistoryKeep: false,
+}
 
 function familyDefaultFor(modelId: string): FamilyDefault {
   if (modelId.includes("opus")) {
     return {
-      capabilities: CAPS_OPUS_48,
+      capabilities: { ...CAPS_OPUS_48, thinkingHistoryKeep: false },
       pricing: ANTHROPIC_OPUS_4X_STANDARD,
       tags: ["opus", "adhoc"],
     }
   }
   if (modelId.includes("haiku")) {
-    return { capabilities: CAPS_HAIKU_45, pricing: ANTHROPIC_HAIKU_45, tags: ["haiku", "adhoc"] }
+    return {
+      capabilities: { ...CAPS_HAIKU_45, thinkingHistoryKeep: false },
+      pricing: ANTHROPIC_HAIKU_45,
+      tags: ["haiku", "adhoc"],
+    }
   }
   if (modelId.includes("mythos")) {
     // Mythos keeps all prior thinking turns (Anthropic thinking docs), unlike Fable 5.
@@ -607,11 +614,15 @@ function familyDefaultFor(modelId: string): FamilyDefault {
     }
   }
   if (modelId.includes("fable")) {
-    return { capabilities: CAPS_FABLE_5, pricing: ANTHROPIC_FABLE_5, tags: ["fable", "adhoc"] }
+    return {
+      capabilities: { ...CAPS_FABLE_5, thinkingHistoryKeep: false },
+      pricing: ANTHROPIC_FABLE_5,
+      tags: ["fable", "adhoc"],
+    }
   }
-  // Default + explicit "sonnet": assume the current Sonnet-class surface.
+  // Default + explicit "sonnet": assume the current Sonnet-class surface, never keep-gated.
   return {
-    capabilities: CAPS_SONNET_5,
+    capabilities: { ...CAPS_SONNET_5, thinkingHistoryKeep: false },
     pricing: ANTHROPIC_SONNET_5_INTRO,
     tags: ["sonnet", "adhoc"],
   }

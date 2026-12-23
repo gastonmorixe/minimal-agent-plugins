@@ -185,10 +185,14 @@ export const CAPS_OPUS_48: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: false,
 }
 
 /** Opus 4.7 — identical request surface to 4.8 (the announcement). */
-export const CAPS_OPUS_47: Capabilities = { ...CAPS_OPUS_48 }
+export const CAPS_OPUS_47: Capabilities = {
+  ...CAPS_OPUS_48,
+  thinkingHistoryKeep: false,
+}
 
 /**
  * Claude Opus 5 (`claude-opus-5`), live 2026-07-24 per `GET /v1/models`.
@@ -198,7 +202,10 @@ export const CAPS_OPUS_47: Capabilities = { ...CAPS_OPUS_48 }
  * stays $5/$25 standard (verified against platform.claude.com pricing).
  * Knowledge cutoff: May 2026 per the 2.1.323 baked catalog.
  */
-export const CAPS_OPUS_5: Capabilities = { ...CAPS_OPUS_48 }
+export const CAPS_OPUS_5: Capabilities = {
+  ...CAPS_OPUS_48,
+  thinkingHistoryKeep: true,
+}
 
 /**
  * Claude Opus 5.5 (`claude-opus-5-5`), released 2026-09-22. Same request
@@ -214,6 +221,7 @@ export const CAPS_OPUS_5: Capabilities = { ...CAPS_OPUS_48 }
 export const CAPS_OPUS_55: Capabilities = {
   ...CAPS_OPUS_48,
   effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
+  thinkingHistoryKeep: true,
 }
 
 /**
@@ -236,6 +244,7 @@ export const CAPS_OPUS_56: Capabilities = {
   ...CAPS_OPUS_55,
   maxOutputTokensBatch: 128_000,
   speedFast: false,
+  thinkingHistoryKeep: true,
 }
 
 /**
@@ -274,6 +283,7 @@ export const CAPS_OPUS_45: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_BASIC],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: false,
 }
 
 /**
@@ -305,6 +315,7 @@ export const CAPS_FABLE_5: Capabilities = {
   speedFast: false,
   // The thinking docs name only Fable 5.2 as keep-all; stay on today's strip.
   priorThinking: PRIOR_THINKING_LAST_TURN,
+  thinkingHistoryKeep: false,
 }
 
 /**
@@ -317,6 +328,7 @@ export const CAPS_FABLE_5_1: Capabilities = {
   ...CAPS_OPUS_48,
   speedFast: false,
   priorThinking: PRIOR_THINKING_LAST_TURN,
+  thinkingHistoryKeep: false,
 }
 
 /**
@@ -349,6 +361,7 @@ export const CAPS_FABLE_5_2: Capabilities = {
   maxOutputTokens: 128_000,
   effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
   speedFast: true,
+  thinkingHistoryKeep: true,
 }
 
 // ---------------------------------------------------------------------------
@@ -378,6 +391,7 @@ export const CAPS_OPUS_46: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: false,
 }
 
 // Haiku 5.5 (first 1M Haiku; adaptive thinking; full effort ladder)
@@ -405,6 +419,7 @@ export const CAPS_HAIKU_55: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: true,
 }
 
 /**
@@ -439,6 +454,7 @@ export const CAPS_SONNET_55: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: true,
 }
 
 /**
@@ -459,6 +475,7 @@ export const CAPS_SONNET_55: Capabilities = {
 export const CAPS_SONNET_56: Capabilities = {
   ...CAPS_SONNET_55,
   maxOutputTokensBatch: 128_000,
+  thinkingHistoryKeep: true,
 }
 
 // ---------------------------------------------------------------------------
@@ -503,6 +520,7 @@ export const CAPS_SONNET_5: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: true,
 }
 
 // ---------------------------------------------------------------------------
@@ -532,6 +550,7 @@ export const CAPS_SONNET_46: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_FULL],
   priorThinking: PRIOR_THINKING_KEEP_ALL,
+  thinkingHistoryKeep: false,
 }
 
 // ---------------------------------------------------------------------------
@@ -567,6 +586,7 @@ export const CAPS_SONNET_45: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_BASIC],
   priorThinking: PRIOR_THINKING_LAST_TURN,
+  thinkingHistoryKeep: false,
 }
 
 // ---------------------------------------------------------------------------
@@ -606,4 +626,5 @@ export const CAPS_HAIKU_45: Capabilities = {
   serverSideHistory: false,
   serverTools: [...SERVER_TOOLS_BASIC],
   priorThinking: PRIOR_THINKING_LAST_TURN,
+  thinkingHistoryKeep: false,
 }
