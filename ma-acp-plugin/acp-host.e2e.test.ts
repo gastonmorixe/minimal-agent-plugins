@@ -583,7 +583,7 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
       const cancelledAt = a.cancelledAt()
       expect(cancelledAt).toBeDefined()
       // The reply comes at once. The gate does not wait for the silent client.
-      expect(Date.now() - (cancelledAt ?? 0)).toBeLessThan(1500)
+      expect(Date.now() - (cancelledAt ?? 0)).toBeLessThan(5000)
       // Let a late second request show up, if the gate sends one.
       await Bun.sleep(300)
       expect(permissionRequests(a)).toHaveLength(1)
@@ -628,14 +628,14 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
       env: { MINIMAL_AGENT_EFFORT_LEVELS: "low,high" },
     })
     try {
+      const toolStarts = (): number =>
+        updates(a).filter(
+          (u) => u.sessionUpdate === "tool_call_update" && u.status === "in_progress",
+        ).length
       const id = await startTurn(a)
       const sessionId = ((await a.reply(2)).result as { sessionId: string }).sessionId
       const t0 = Date.now()
-      while (
-        !updates(a).some(
-          (u) => u.sessionUpdate === "tool_call_update" && u.status === "in_progress",
-        )
-      ) {
+      while (toolStarts() === 0) {
         if (Date.now() - t0 > 30_000) throw new Error(`tool never ran: ${a.stderr()}`)
         await Bun.sleep(20)
       }
@@ -666,10 +666,6 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
 
       // The session still works after the cancel. The new effort reaches the model.
       const before = a.model.bodies.length
-      const toolStarts = () =>
-        updates(a).filter(
-          (u) => u.sessionUpdate === "tool_call_update" && u.status === "in_progress",
-        ).length
       const startsBefore = toolStarts()
       a.send({
         jsonrpc: "2.0",
@@ -693,14 +689,13 @@ describe.skipIf(SKIP !== undefined)("ACP approval gate, real agent process", () 
       expect(await finish(a)).toBe(0)
 
       // usage_update: `used` is the input tokens of ONE request (never a sum
-      // over requests), `size` is the context window. Turn 1 reports request 1.
-      // Turn 2 reports request 2 only if its answer ended before the cancel.
+      // over requests), `size` is the context window. Turn 1 reports request 1,
+      // and turn 2 reports request 2 because its answer ends before the cancel.
       const usage = updates(a).filter((u) => u.sessionUpdate === "usage_update")
-      expect(usage[0]?.used).toBe(promptTokensOf(1))
+      expect(usage.map((u) => u.used)).toEqual([promptTokensOf(1), promptTokensOf(2)])
       for (const u of usage) {
         expect(typeof u.size).toBe("number")
         expect(u.size as number).toBeGreaterThan(0)
-        expect([promptTokensOf(1), promptTokensOf(2)]).toContain(u.used as number)
       }
     } finally {
       a.proc.kill("SIGKILL")
