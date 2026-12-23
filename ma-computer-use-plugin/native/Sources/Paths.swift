@@ -22,13 +22,50 @@ enum Paths {
 
     static func actionLogPath(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let s = env["CUD_ACTION_LOG"], !s.isEmpty { return s }
-        let logsDir = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Logs/ma-computer-use")
-        return (logsDir as NSString).appendingPathComponent("actions.log")
+        return (defaultLogsDir as NSString).appendingPathComponent("actions.log")
+    }
+
+    static var defaultLogsDir: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/ma-computer-use")
     }
 
     static func defaultShotDir(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
         (supportDir(env: env) as NSString).appendingPathComponent("screenshots")
+    }
+
+    // MARK: - Private files (H-06)
+
+    static let privateDirMode: mode_t = 0o700
+    static let privateFileMode: mode_t = 0o600
+
+    /// True for a folder that belongs to the helper. Only such a folder gets a
+    /// new mode when it exists: `CUD_SOCK` or `CUD_ACTION_LOG` can name a file
+    /// in the home folder or in another shared folder.
+    static func ownsDir(_ dir: String, env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        let path = (dir as NSString).standardizingPath
+        return [supportDir(env: env), defaultLogsDir, defaultShotDir(env: env)]
+            .contains { ($0 as NSString).standardizingPath == path }
+    }
+
+    /// Make a folder that only the user can open. A folder that exists gets
+    /// the mode only when it is `owned`. A failed mode change is ignored.
+    static func makePrivateDir(_ dir: String, owned: Bool) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: dir)
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: Int(privateDirMode)])
+        if owned || !existed { _ = chmod(dir, privateDirMode) }
+    }
+
+    /// Append to a file that only the user can read. A file that exists gets
+    /// the mode too, before the write. A failed mode change is ignored.
+    static func appendPrivate(_ data: Data, to path: String) {
+        let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, privateFileMode)
+        guard fd >= 0 else { return }
+        _ = fchmod(fd, privateFileMode)
+        let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try? fh.write(contentsOf: data)
+        try? fh.close()
     }
 
     /// Daemon lifetime flock file (`<sock>.lock`). Distinct from the TS client's

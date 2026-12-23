@@ -65,7 +65,8 @@ final class Safety {
         Geometry.onDisplay(p, displays: activeDisplayBounds()) ? p : nil
     }
 
-    /// Append a JSONL audit record. Typed text is redacted by default.
+    /// Append a JSONL audit record. Typed text, values and typed keys are
+    /// redacted, and only the user can read the file.
     func log(route: String, body: [String: Any], status: Int) {
         logLock.lock()
         defer { logLock.unlock() }
@@ -74,22 +75,11 @@ final class Safety {
             "route": route,
             "status": status,
         ]
-        var safeBody = body
-        if route == "type", safeBody["text"] != nil {
-            let len = (safeBody["text"] as? String)?.count ?? 0
-            safeBody["text"] = "<redacted \(len) chars>"
-        }
-        record["body"] = safeBody
+        record["body"] = SecureField.logBody(body)
         guard let data = try? JSONSerialization.data(withJSONObject: record) else { return }
         let line = data + Data("\n".utf8)
         let dir = (actionLogPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if let fh = FileHandle(forWritingAtPath: actionLogPath) {
-            fh.seekToEndOfFile()
-            fh.write(line)
-            try? fh.close()
-        } else {
-            try? line.write(to: URL(fileURLWithPath: actionLogPath))
-        }
+        try? Paths.makePrivateDir(dir, owned: Paths.ownsDir(dir))
+        Paths.appendPrivate(line, to: actionLogPath)
     }
 }

@@ -148,6 +148,10 @@ enum SelfTest {
         windowTargetChecks()
         targetTypeChecks()
         inputTargetChecks()
+        secureFieldChecks()
+        logBodyChecks()
+        privateModeChecks()
+        privateFilesOnDisk()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
@@ -446,6 +450,209 @@ enum SelfTest {
 
         check(AXService.findRootError(role: "AXWindow") == nil, "find root readable ok")
         check(AXService.findRootError(role: nil) != nil, "find root unreadable is an error")
+    }
+
+    /// H-06: the value of a secure field is in no response.
+    private static func secureFieldChecks() {
+        typealias S = SecureField
+        let sec = "AXSecureTextField"
+        check(S.verdict(role: .text(sec), subrole: .absent) == .secure, "secure by role")
+        check(S.verdict(role: .text("AXTextField"), subrole: .text(sec)) == .secure, "secure by subrole")
+        check(S.verdict(role: .text(sec), subrole: .failed) == .secure, "secure by role, subrole failed")
+        check(S.verdict(role: .text("AXTextField"), subrole: .absent) == .plain, "plain field with no subrole")
+        check(S.verdict(role: .failed, subrole: .absent) == .unreadable, "failed role is unreadable")
+        check(S.verdict(role: .absent, subrole: .absent) == .unreadable, "absent role is unreadable")
+
+        // W1: a failed subrole read hides a possible field, not a container.
+        for r in ["AXTextField", "AXTextArea", "AXStaticText", "AXComboBox", "AXUnknown"] {
+            check(S.verdict(role: .text(r), subrole: .failed) == .unreadable, "failed subrole is unreadable: \(r)")
+        }
+        for r in ["AXApplication", "AXWindow", "AXSheet", "AXGroup", "AXWebArea", "AXScrollArea", "AXSplitGroup",
+                  "AXToolbar", "AXMenuBar", "AXTable", "AXOutline", "AXRow", "AXCell"] {
+            check(S.verdict(role: .text(r), subrole: .failed) == .plain, "failed subrole of a container is plain: \(r)")
+        }
+        check(S.verdict(role: .text("AXGroup"), subrole: .text(sec)) == .secure, "container with a secure subrole")
+
+        // W2: a wrong type is a failed read.
+        check(S.textRead(.success, "AXGroup") == .text("AXGroup"), "text read string")
+        check(S.textRead(.success, 5) == .failed, "text read of a wrong type fails")
+        check(S.textRead(.success, nil) == .failed, "text read of nil fails")
+        check(S.textRead(.cannotComplete, nil) == .failed, "text read error fails")
+        for e: AXError in [.noValue, .attributeUnsupported] {
+            check(S.textRead(e, nil) == .absent && S.secretRead(e, nil) == .absent, "missing attribute is absent: \(e.rawValue)")
+        }
+        check(S.secretRead(.success, "ab") == .text("ab"), "secret read string")
+        check(S.secretRead(.success, NSAttributedString(string: "ab")) == .text("ab"), "secret read attributed string")
+        check(S.secretRead(.success, NSNumber(value: 1234)) == .text("1234"), "secret read number")
+        check(S.secretRead(.success, [1]) == .failed, "secret read of a wrong type fails")
+        check(S.secretRead(.cannotComplete, nil) == .failed, "secret read error fails")
+
+        // The secure subrole counts on each role, also on a container.
+        for r in ["AXGroup", "AXCell", "AXTextField"] {
+            let kind = S.kind(role: .text(r), subrole: .text(sec))
+            check(kind.role == r && kind.subrole == sec && kind.verdict == .secure, "kind gives role, subrole and verdict: \(r)")
+        }
+
+        var reads = 0
+        func up(_ chain: [S.Parent], own: S.Verdict = .plain) -> S.Verdict {
+            reads = 0
+            return S.verdict(own: own) { i in reads += 1; return i < chain.count ? chain[i] : .none }
+        }
+        let group = S.Parent.element(role: .text("AXGroup"), subrole: .absent)
+        let window = S.Parent.element(role: .text("AXWindow"), subrole: .absent)
+        let field = S.Parent.element(role: .text("AXTextField"), subrole: .text(sec))
+        check(up([field]) == .insideSecure, "direct secure parent")
+        check(up(Array(repeating: group, count: S.maxHops - 1) + [field]) == .insideSecure, "secure ancestor at the limit")
+        check(S.maxHops >= 4, "ancestor limit is not too small")
+        check(up([group]) == .plain, "no secure ancestor is plain")
+        check(up(Array(repeating: group, count: 50)) == .plain && reads == S.maxHops, "ancestor walk stops at the limit")
+        check(up([window, field]) == .plain && reads == 1, "ancestor walk stops at the window")
+        check(up([group, .failed]) == .unreadable, "failed parent is unreadable")
+        check(up([.element(role: .failed, subrole: .absent)]) == .unreadable, "parent with a failed role is unreadable")
+        check(up([.element(role: .text("AXGroup"), subrole: .failed), field]) == .insideSecure,
+              "ancestor walk continues over a container with a failed subrole")
+        check(up([], own: .secure) == .secure && reads == 0, "own secure verdict stays")
+        check(up([], own: .unreadable) == .unreadable, "own unreadable verdict stays")
+        // W2: an element with no parent is plain only at the top of a tree.
+        for r in ["AXWindow", "AXApplication"] {
+            check(up([S.missingParent(ofRole: r)]) == .plain, "no parent at the top is plain: \(r)")
+        }
+        for r in ["AXStaticText", "AXGroup", nil] {
+            check(up([S.missingParent(ofRole: r)]) == .unreadable, "no parent below the top is unreadable: \(r ?? "nil")")
+        }
+
+        let hidden: [S.Verdict] = [.secure, .insideSecure, .unreadable]
+        for v in hidden {
+            check(S.shown("hunter2", v) == "[redacted]", "value redacted: \(v)")
+            check(S.shown(nil, v) == "[redacted]", "nil value redacted, no raw fallback: \(v)")
+            check(!S.matches("hunter2", contains: "hunter2", v), "valueContains never matches: \(v)")
+            check(!S.walksChildren(v), "no walk into children: \(v)")
+            check(S.setValueError(v)?["code"] as? String == "secure_field", "setValue blocked: \(v)")
+            // W3: 0 matches is no proof when the value test is not possible.
+            check(S.valueTestIsBlind("a", othersMatch: true, v), "value test is blind: \(v)")
+            check(!S.valueTestIsBlind("a", othersMatch: false, v), "value test not blind, other filter fails: \(v)")
+            check(!S.valueTestIsBlind(nil, othersMatch: true, v), "value test not blind, no value filter: \(v)")
+        }
+        check(!S.valueTestIsBlind("a", othersMatch: true, .plain), "value test of a plain value is not blind")
+        check(S.shown("abc", .plain) == "abc" && S.shown(nil, .plain) == nil, "plain value kept")
+        check(S.matches("Hello", contains: "hell", .plain), "plain valueContains matches")
+        check(!S.matches(nil, contains: "a", .plain), "plain nil value does not match")
+        check(S.walksChildren(.plain) && S.setValueError(.plain) == nil, "plain walks and sets")
+
+        let secret = S.Read.text("hunter2")
+        check(S.label("Password", secret: secret, .secure) == "Password", "secure label kept")
+        check(S.label("Password: Hunter2", secret: secret, .secure) == nil, "secure label with the value removed")
+        // W4: a short secret removes a label only when it is a full word.
+        for short in ["", "p", "pa", "pas"] {
+            check(S.label("Password", secret: .text(short), .secure) == "Password", "short secret keeps the label: \(short.count)")
+        }
+        check(S.label("Password", secret: .text("pass"), .secure) == nil, "secret of 4 characters is compared")
+        check(S.label("Password", secret: .text("word"), .secure) == nil, "secret of 4 characters matches in a word")
+        for (s, short) in [("now: s", "s"), ("S", "s"), ("(ab)", "AB"), ("s now", "s"), ("Password s", "s"),
+                           ("aa a", "a"), ("x 12.", "12"), ("a\n b", "a b"), ("-a-a", "a-a")] {
+            check(S.label(s, secret: .text(short), .secure) == nil, "short secret as a word removes the label: \(s)")
+        }
+        for (s, short) in [("Password", "s"), ("s1", "s"), ("1s", "s"), ("és", "s"), ("112", "12"), ("PIN 123", "12")] {
+            check(S.label(s, secret: .text(short), .secure) == s, "short secret in a word keeps the label: \(s)")
+        }
+        check(S.label("now:  my \n pass", secret: .text("my pass"), .secure) == nil, "whitespace of the label is joined")
+        check(S.label("now: my pass", secret: .text(" my\t\tpass "), .secure) == nil, "whitespace of the secret is joined")
+        check(S.label("a  b", secret: .text("    "), .secure) == "a  b", "blank secret keeps the label")
+        check(S.label("Password", secret: .text("a   "), .secure) == "Password", "spaces do not make a short secret long")
+        check(S.label("Password", secret: .absent, .secure) == "Password", "absent secret keeps the label")
+        check(S.label("Password", secret: .failed, .secure) == nil, "failed secret read removes the label")
+        check(S.label("x", secret: .absent, .insideSecure) == nil, "label inside a secure field removed")
+        check(S.label("x", secret: .absent, .unreadable) == nil, "label of an unreadable element removed")
+        var asked = false
+        func ask() -> S.Read { asked = true; return secret }
+        check(S.label("hunter2", secret: ask(), .plain) == "hunter2" && !asked, "plain label kept, no secret read")
+        check(S.fixedLabel("password", .secure) == "password", "identifier of a secure field kept")
+        check(S.fixedLabel("x", .plain) == "x", "plain identifier kept")
+        check(S.fixedLabel("x", .insideSecure) == nil, "identifier inside a secure field removed")
+        check(S.fixedLabel("x", .unreadable) == nil, "identifier of an unreadable element removed")
+    }
+
+    /// W5: the action log has no typed text, value or typed key.
+    private static func logBodyChecks() {
+        func log(_ body: [String: Any], _ name: String) -> String? { SecureField.logBody(body)[name] as? String }
+        let hidden = "<redacted>"
+        check(log(["text": "hunter2"], "text") == "<redacted 7 chars>", "log redacts text")
+        check(log(["text": 1234], "text") == "<redacted 0 chars>", "log redacts text of a wrong type")
+        check(log(["el": "e1", "value": "hunter2"], "value") == hidden, "log redacts value")
+        check(log(["value": 1234], "value") == hidden, "log redacts a number value")
+        check(log(["valueContains": "hunter2"], "valueContains") == hidden, "log redacts valueContains")
+        check(log(["title": "a", "el": "e1"], "title") == "a", "log keeps other fields")
+        check(SecureField.logBody(["el": "e1"]).count == 1, "log adds no field")
+
+        for key in ["h", "H", "2", ";", "é", "space", "kp5", "kpplus", "hunter2", ""] {
+            check(log(["key": key], "key") == hidden, "log redacts key: \(key)")
+            check(log(["key": key, "modifiers": ["shift"]], "key") == hidden, "log redacts key with shift: \(key)")
+            check(log(["combo": key], "combo") == hidden, "log redacts combo: \(key)")
+            check(log(["combo": "shift+" + key], "combo") == hidden, "log redacts combo with shift: \(key)")
+        }
+        check(log(["key": 5], "key") == hidden, "log redacts a key of a wrong type")
+        check(log(["combo": 5], "combo") == hidden, "log redacts a combo of a wrong type")
+        check(log(["key": "h", "modifiers": "cmd"], "key") == hidden, "log ignores modifiers of a wrong type")
+        check(log(["key": "hunter2", "modifiers": ["cmd"]], "key") == hidden, "log redacts an unknown key with cmd")
+        check(log(["combo": "cmd+h+u"], "combo") == hidden, "log redacts a combo with 2 keys")
+        for m in ["alt", "option"] {
+            check(log(["key": "s", "modifiers": [m]], "key") == hidden, "log redacts a key with \(m)")
+            check(log(["combo": "\(m)+shift+4"], "combo") == hidden, "log redacts a combo with \(m)")
+        }
+        for m in ["cmd", "ctrl", "cmd+alt"] {
+            let mods = m.split(separator: "+").map(String.init)
+            check(log(["key": "s", "modifiers": mods], "key") == "s", "log keeps a shortcut key: \(m)")
+            check(log(["combo": "\(m)+shift+4"], "combo") == "\(m)+shift+4", "log keeps a shortcut combo: \(m)")
+        }
+        for key in ["return", "Tab", "escape", "left", "f5", "kpenter", "kpclear"] {
+            check(log(["key": key], "key") == key, "log keeps a named key: \(key)")
+            check(log(["combo": "shift+" + key], "combo") == "shift+" + key, "log keeps a named key combo: \(key)")
+        }
+    }
+
+    /// W6: the modes, and the folders that get a mode when they exist.
+    private static func privateModeChecks() {
+        check(Paths.privateDirMode == 0o700 && Paths.privateFileMode == 0o600, "private modes")
+        let env = ["CUD_DIR": "/custom/cud", "CUD_SOCK": "/shared/s.sock", "CUD_ACTION_LOG": "/shared/a.log"]
+        check(Paths.ownsDir("/custom/cud", env: env), "owned support folder")
+        check(Paths.ownsDir("/custom/cud/", env: env), "owned support folder with a slash")
+        check(Paths.ownsDir("/custom/cud/screenshots", env: env), "owned screenshot folder")
+        check(Paths.ownsDir(Paths.supportDir(env: [:]), env: [:]), "owned default support folder")
+        check(Paths.ownsDir((Paths.actionLogPath(env: [:]) as NSString).deletingLastPathComponent, env: [:]),
+              "owned default log folder")
+        check(!Paths.ownsDir("/shared", env: env), "folder of a custom socket or log is not owned")
+        check(!Paths.ownsDir(NSHomeDirectory(), env: [:]), "home folder is not owned")
+    }
+
+    /// W6: the modes on a real folder and file, new and present.
+    private static func privateFilesOnDisk() {
+        let fm = FileManager.default
+        let root = (NSTemporaryDirectory() as NSString)
+            .appendingPathComponent("ma-cu-selftest-modes-\(UUID().uuidString)")
+        defer { try? fm.removeItem(atPath: root) }
+        func mode(_ path: String) -> Int {
+            ((try? fm.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        }
+        do {
+            let new = (root as NSString).appendingPathComponent("new")
+            try Paths.makePrivateDir(new, owned: false)
+            check(mode(new) == 0o700, "new folder is private")
+            chmod(new, 0o755)
+            try Paths.makePrivateDir(new, owned: false)
+            check(mode(new) == 0o755, "present folder that is not owned keeps its mode")
+            try Paths.makePrivateDir(new, owned: true)
+            check(mode(new) == 0o700, "present owned folder gets private")
+
+            let log = (new as NSString).appendingPathComponent("actions.log")
+            Paths.appendPrivate(Data("a\n".utf8), to: log)
+            check(mode(log) == 0o600, "new log is private")
+            chmod(log, 0o644)
+            Paths.appendPrivate(Data("b\n".utf8), to: log)
+            check(mode(log) == 0o600, "present log gets private")
+            check((try? String(contentsOfFile: log, encoding: .utf8)) == "a\nb\n", "log append keeps the old lines")
+        } catch {
+            check(false, "private files setup: \(error.localizedDescription)")
+        }
     }
 
     /// R6: `~` expands, a relative path is a 400, and the default compare uses

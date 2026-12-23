@@ -524,12 +524,17 @@ enum AXService {
             nodeCount += 1
             let handle = Registry.shared.put(el)
             var node: [String: Any] = ["el": handle]
-            if let r = el.role { node["role"] = r }
-            if let sr = el.subrole { node["subrole"] = sr }
-            if let t = el.title, !t.isEmpty { node["title"] = t }
-            if let v = el.valueString, !v.isEmpty { node["value"] = clip(v, 500) }
-            if let d = el.axDescription, !d.isEmpty { node["desc"] = clip(d, 200) }
-            if let id = el.identifier, !id.isEmpty { node["id"] = id }
+            let kind = el.ownKind()
+            let sec = kind.verdict
+            if sec == .unreadable { truncated = true; node["unreadable"] = true }
+            func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
+            func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
+            if let r = kind.role { node["role"] = r }
+            if let sr = kind.subrole { node["subrole"] = sr }
+            if let t = label(el.title), !t.isEmpty { node["title"] = t }
+            if let v = SecureField.shown(el.rawValueString, sec), !v.isEmpty { node["value"] = clip(v, 500) }
+            if let d = label(el.axDescription), !d.isEmpty { node["desc"] = clip(d, 200) }
+            if let id = fixedLabel(el.identifier), !id.isEmpty { node["id"] = id }
             node["enabled"] = el.isEnabled
             if let f = el.frame {
                 node["bbox"] = [round2(f.origin.x), round2(f.origin.y),
@@ -538,7 +543,9 @@ enum AXService {
             let acts = el.actionNames()
             if !acts.isEmpty { node["actions"] = acts }
 
-            if depth < options.maxDepth {
+            if !SecureField.walksChildren(sec) {
+                // H-06: a child text can hold the value.
+            } else if depth < options.maxDepth {
                 var childNodes: [[String: Any]] = []
                 for c in el.children {
                     if nodeCount >= options.maxNodes { truncated = true; break }
@@ -604,19 +611,26 @@ enum AXService {
                 return
             }
             visited += 1
+            let kind = el.ownKind()
+            let sec = kind.verdict
+            if sec == .unreadable { truncated = true }
+            func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
+            func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
             var ok = true
-            if let role { ok = ok && (el.role == role) }
-            if let title { ok = ok && (el.title?.localizedCaseInsensitiveContains(title) ?? false) }
-            if let identifier { ok = ok && (el.identifier == identifier) }
+            if let role { ok = ok && (kind.role == role) }
+            if let title { ok = ok && (label(el.title)?.localizedCaseInsensitiveContains(title) ?? false) }
+            if let identifier { ok = ok && (fixedLabel(el.identifier) == identifier) }
+            if SecureField.valueTestIsBlind(valueContains, othersMatch: ok, sec) { truncated = true }
             if let valueContains {
-                ok = ok && (el.valueString?.localizedCaseInsensitiveContains(valueContains) ?? false)
+                ok = ok && SecureField.matches(el.rawValueString, contains: valueContains, sec)
             }
             if ok {
                 let handle = Registry.shared.put(el)
                 var m: [String: Any] = ["el": handle]
-                if let r = el.role { m["role"] = r }
-                if let t = el.title { m["title"] = t }
-                if let v = el.valueString { m["value"] = clip(v, 300) }
+                if sec == .unreadable { m["unreadable"] = true }
+                if let r = kind.role { m["role"] = r }
+                if let t = label(el.title) { m["title"] = t }
+                if let v = SecureField.shown(el.rawValueString, sec) { m["value"] = clip(v, 300) }
                 if let f = el.frame {
                     m["bbox"] = [round2(f.origin.x), round2(f.origin.y),
                                  round2(f.size.width), round2(f.size.height)]
@@ -625,6 +639,7 @@ enum AXService {
                 if !acts.isEmpty { m["actions"] = acts }
                 matches.append(m)
             }
+            guard SecureField.walksChildren(sec) else { return }
             let (err, ref) = el.rawRead(kAXChildrenAttribute as String)
             if childrenReadFailed(err) { truncated = true }
             for c in (ref as? [AXUIElement]) ?? [] { walk(c, depth: depth + 1) }
@@ -664,7 +679,9 @@ enum AXService {
 
     static func getValue(handle: String) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
-        if let v = el.valueString { return ["value": v] }
+        let sec = el.secureKind().verdict
+        if let v = SecureField.shown(el.rawValueString, sec) { return ["value": v] }
+        // `shown` is never nil for a secure field, so this is a plain value.
         if let v: CFTypeRef = el.value(kAXValueAttribute as String) {
             return ["value": String(describing: v)]
         }
@@ -673,6 +690,7 @@ enum AXService {
 
     static func setValue(handle: String, value: Any) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
+        if let blocked = SecureField.setValueError(el.secureKind().verdict) { return blocked }
         let attr = kAXValueAttribute as String
         guard el.isSettable(attr) else {
             return ["error": "value not settable on this element"]
@@ -724,14 +742,19 @@ enum AXService {
     static func describeElement(_ el: AXUIElement, includeAttributes: Bool) -> [String: Any] {
         let handle = Registry.shared.put(el)
         var d: [String: Any] = ["el": handle]
-        if let r = el.role { d["role"] = r }
-        if let sr = el.subrole { d["subrole"] = sr }
-        if let t = el.title { d["title"] = t }
-        if let rd = el.roleDescription { d["roleDescription"] = rd }
-        if let v = el.valueString { d["value"] = clip(v, 1000) }
-        if let desc = el.axDescription { d["desc"] = desc }
-        if let id = el.identifier { d["id"] = id }
-        if let h = el.help { d["help"] = h }
+        let kind = el.secureKind()
+        let sec = kind.verdict
+        if sec == .unreadable { d["unreadable"] = true }
+        func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
+        func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
+        if let r = kind.role { d["role"] = r }
+        if let sr = kind.subrole { d["subrole"] = sr }
+        if let t = label(el.title) { d["title"] = t }
+        if let rd = fixedLabel(el.roleDescription) { d["roleDescription"] = rd }
+        if let v = SecureField.shown(el.rawValueString, sec) { d["value"] = clip(v, 1000) }
+        if let desc = label(el.axDescription) { d["desc"] = desc }
+        if let id = fixedLabel(el.identifier) { d["id"] = id }
+        if let h = label(el.help) { d["help"] = h }
         d["enabled"] = el.isEnabled
         d["focused"] = el.isFocused
         if let f = el.frame {

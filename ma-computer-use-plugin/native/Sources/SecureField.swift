@@ -1,0 +1,236 @@
+import ApplicationServices
+import Foundation
+
+/// H-06: the decisions that keep the value of a password field out of each
+/// response and out of the action log. Pure: the AX reads are in
+/// AXElement.swift, and SelfTest.swift checks each rule. Nothing here logs.
+enum SecureField {
+    static let redacted = "[redacted]"
+    static let role = "AXSecureTextField"
+
+    /// The parents that a direct read (`describe`, `getValue`, `focused`,
+    /// `elementAtPoint`, `setValue`) checks. `snapshot` and `find` do not need
+    /// it: they never walk into a secure element.
+    static let maxHops = 6
+
+    /// The top of a tree: only these can have no parent.
+    static let topRoles: Set<String> = ["AXApplication", "AXWindow"]
+
+    /// Roles that hold other elements and are never a text field. When only
+    /// the subrole read of one fails, its subtree stays readable.
+    static let containerRoles: Set<String> = topRoles.union([
+        "AXSheet", "AXGroup", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXToolbar",
+        "AXMenuBar", "AXTable", "AXOutline", "AXRow", "AXCell",
+    ])
+
+    /// A shorter secret hides a label only as a full word. Else the label
+    /// "Password" goes away while the user has typed "p", and that is a hint.
+    static let minCompareLength = 4
+
+    /// One attribute read. `failed` is an AX error or a wrong type, not a
+    /// missing attribute.
+    enum Read: Equatable {
+        case text(String)
+        case absent
+        case failed
+    }
+
+    enum Verdict: Equatable {
+        case plain
+        case secure        // the field itself
+        case insideSecure  // a near ancestor is a secure field
+        case unreadable    // the role, subrole or parent cannot be read
+    }
+
+    /// The role, the subrole and the verdict from one set of reads.
+    struct Kind {
+        var role: String?
+        var subrole: String?
+        var verdict: Verdict
+    }
+
+    /// One step up from an element.
+    enum Parent {
+        case element(role: Read, subrole: Read)
+        case none
+        case failed
+    }
+
+    /// The result of a role or subrole read.
+    static func textRead(_ err: AXError, _ value: Any?) -> Read {
+        switch err {
+        case .success: return (value as? String).map { .text($0) } ?? .failed
+        case .noValue, .attributeUnsupported: return .absent
+        default: return .failed
+        }
+    }
+
+    /// The result of a value read, for the compare in `label` only.
+    static func secretRead(_ err: AXError, _ value: Any?) -> Read {
+        guard err == .success else { return textRead(err, nil) }
+        if let s = value as? String { return .text(s) }
+        if let a = value as? NSAttributedString { return .text(a.string) }
+        if let n = value as? NSNumber { return .text(n.stringValue) }
+        return .failed
+    }
+
+    static func isSecure(role r: String?, subrole: String?) -> Bool {
+        r == role || subrole == role
+    }
+
+    /// The verdict for one element alone. Chromium can give the secure type in
+    /// the subrole only, so a failed subrole read is not `plain`, but for a
+    /// container it is.
+    static func verdict(role: Read, subrole: Read) -> Verdict {
+        if isSecure(role: text(role), subrole: text(subrole)) { return .secure }
+        guard let r = text(role) else { return .unreadable }
+        if subrole == .failed, !containerRoles.contains(r) { return .unreadable }
+        return .plain
+    }
+
+    /// The kind of one element alone. Each caller needs the subrole, also of a
+    /// container: an app can put the secure subrole on it.
+    static func kind(role: Read, subrole: Read) -> Kind {
+        Kind(role: text(role), subrole: text(subrole), verdict: verdict(role: role, subrole: subrole))
+    }
+
+    /// The step for an element that gives no parent. Only the top of a tree
+    /// has none. Another element is detached, possibly from a secure field.
+    static func missingParent(ofRole role: String?) -> Parent {
+        role.map(topRoles.contains) == true ? .none : .failed
+    }
+
+    /// The verdict with the near ancestors. `parent(i)` reads ancestor `i`
+    /// (0 is the direct parent), and is called only while it is necessary.
+    static func verdict(own: Verdict, parent: (Int) -> Parent) -> Verdict {
+        guard own == .plain else { return own }
+        for i in 0..<maxHops {
+            switch parent(i) {
+            case .none: return .plain
+            case .failed: return .unreadable
+            case .element(let role, let subrole):
+                switch verdict(role: role, subrole: subrole) {
+                case .secure, .insideSecure: return .insideSecure
+                case .unreadable: return .unreadable
+                case .plain:
+                    if topRoles.contains(text(role) ?? "") { return .plain }
+                }
+            }
+        }
+        return .plain
+    }
+
+    /// The value for a response. Never nil when it is not plain: a nil would
+    /// start the raw fallback in `getValue`.
+    static func shown(_ value: @autoclosure () -> String?, _ v: Verdict) -> String? {
+        v == .plain ? value() : redacted
+    }
+
+    /// `find valueContains`. Only a plain value can match, so a caller cannot
+    /// test a guess.
+    static func matches(_ value: @autoclosure () -> String?, contains needle: String, _ v: Verdict) -> Bool {
+        guard v == .plain else { return false }
+        return value()?.localizedCaseInsensitiveContains(needle) ?? false
+    }
+
+    /// True when `find` cannot answer the value test for an element that the
+    /// other filters accept. Then the search is not complete, so `wait gone`
+    /// does not take 0 matches as proof. It does not depend on the value.
+    static func valueTestIsBlind(_ needle: String?, othersMatch: Bool, _ v: Verdict) -> Bool {
+        needle != nil && othersMatch && v != .plain
+    }
+
+    static func walksChildren(_ v: Verdict) -> Bool { v == .plain }
+
+    /// The only label filter: a title, description or help for a response. On
+    /// a secure field, nil when it shows the value or when the value cannot be
+    /// read for the compare. In the other cases that are not plain, always nil.
+    static func label(_ s: String?, secret: @autoclosure () -> Read, _ v: Verdict) -> String? {
+        guard let s, !s.isEmpty, v != .plain else { return s }
+        guard v == .secure else { return nil }
+        switch secret() {
+        case .failed: return nil
+        case .absent: return s
+        case .text(let raw):
+            return holds(s, secret: raw) ? nil : s
+        }
+    }
+
+    /// True when `s` shows the secret. Case and the length of each whitespace
+    /// run do not count. A short secret must be a full word of `s`: the
+    /// characters before and after it are not letters or digits.
+    private static func holds(_ s: String, secret raw: String) -> Bool {
+        func joined(_ t: String) -> String { t.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let text = joined(s)
+        let secret = joined(raw)
+        if secret.isEmpty { return false }
+        func isWord(_ c: Character?) -> Bool { c.map { $0.isLetter || $0.isNumber } ?? false }
+        var from = text.startIndex
+        while let r = text.range(of: secret, options: .caseInsensitive, range: from..<text.endIndex) {
+            if secret.count >= minCompareLength { return true }
+            if !isWord(text[..<r.lowerBound].last), !isWord(text[r.upperBound...].first) { return true }
+            from = text.index(after: r.lowerBound)
+        }
+        return false
+    }
+
+    /// An identifier or role description. The app sets it, not the user, so a
+    /// secure field shows it with no compare.
+    static func fixedLabel(_ s: String?, _ v: Verdict) -> String? {
+        v == .plain || v == .secure ? s : nil
+    }
+
+    /// The error of `setValue`, or nil when the write can start.
+    static func setValueError(_ v: Verdict) -> [String: Any]? {
+        switch v {
+        case .plain: return nil
+        case .secure, .insideSecure:
+            return ["error": "secure (password) field; setValue is blocked. Ask the user to type it",
+                    "code": "secure_field"]
+        case .unreadable:
+            return ["error": "cannot check if this is a secure (password) field; setValue is blocked. Try again",
+                    "code": "secure_field"]
+        }
+    }
+
+    // MARK: - Action log
+
+    static let logRedacted = "<redacted>"
+
+    /// The request for the action log, with no typed text, value or typed key.
+    /// It goes by the key name, so a new route cannot miss the rule.
+    static func logBody(_ body: [String: Any]) -> [String: Any] {
+        var out = body
+        if let text = body["text"] { out["text"] = "<redacted \((text as? String)?.count ?? 0) chars>" }
+        for name in ["value", "valueContains"] where body[name] != nil { out[name] = logRedacted }
+        if let key = body["key"] {
+            let mods = body["modifiers"] as? [String] ?? []
+            if !keyIsLoggable(key as? String, modifiers: mods) { out["key"] = logRedacted }
+        }
+        if let combo = body["combo"] {
+            let tokens = (combo as? String ?? "").split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+            let keys = tokens.filter { Keycodes.modifier(for: $0) == nil }
+            let mods = tokens.filter { Keycodes.modifier(for: $0) != nil }
+            if keys.count != 1 || !keyIsLoggable(keys[0], modifiers: mods) { out["combo"] = logRedacted }
+        }
+        return out
+    }
+
+    /// True when a key press does not type a character: a known named key such
+    /// as "return", or a shortcut with Command or Control. Option alone can
+    /// type a character. An unknown name is false, because it can be a full
+    /// password.
+    static func keyIsLoggable(_ key: String?, modifiers: [String]) -> Bool {
+        guard let key = key?.lowercased() else { return false }
+        guard key.count == 1 || Keycodes.keycode(for: key) != nil else { return false }
+        let shortcut: CGEventFlags = [.maskCommand, .maskControl]
+        if modifiers.contains(where: { !(Keycodes.modifier(for: $0) ?? []).isDisjoint(with: shortcut) }) { return true }
+        if ["kpenter", "kpclear"].contains(key) { return true }
+        return key.count > 1 && key != "space" && !key.hasPrefix("kp")
+    }
+
+    static func text(_ r: Read) -> String? {
+        if case .text(let s) = r { return s }
+        return nil
+    }
+}

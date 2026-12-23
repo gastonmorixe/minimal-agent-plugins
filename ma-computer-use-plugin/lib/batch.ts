@@ -256,6 +256,9 @@ function buildFindFilter(body: Record<string, unknown>): Record<string, unknown>
   return out
 }
 
+/** The value that the helper gives for a secure field (`SecureField.redacted` in Swift). */
+const REDACTED_VALUE = "[redacted]"
+
 function matchesFocusedFilter(
   el: Record<string, unknown>,
   filter: Record<string, unknown>,
@@ -268,6 +271,8 @@ function matchesFocusedFilter(
     if (!t.includes(filter.title.toLowerCase())) return false
   }
   if (typeof filter.valueContains === "string") {
+    // Not the text of the field, so no text can match it.
+    if (el.value === REDACTED_VALUE) return false
     const v = typeof el.value === "string" ? el.value.toLowerCase() : ""
     if (!v.includes(filter.valueContains.toLowerCase())) return false
   }
@@ -419,7 +424,8 @@ export async function executeWait(
         if (cond === "gone" && matches.length === 0) {
           // A search that stopped early did not see each element: no proof.
           if (rec?.truncated !== true) return matched({ count: 0 })
-          errors.last = "the search was truncated, so 0 matches is no proof. Use windowId."
+          errors.last =
+            "the search was truncated, so 0 matches is no proof. Use windowId. With valueContains, also use role: a password field cannot be checked."
         }
       }
     } else if (cond === "title") {

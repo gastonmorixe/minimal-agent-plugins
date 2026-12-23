@@ -68,8 +68,45 @@ extension AXUIElement {
     var windows: [AXUIElement] { value(kAXWindowsAttribute as String) ?? [] }
     var parent: AXUIElement? { value(kAXParentAttribute as String) }
 
+    /// The role, subrole and secure verdict (H-06) of this element alone, for
+    /// a walk from the top.
+    func ownKind() -> SecureField.Kind {
+        let (roleErr, role) = rawRead(kAXRoleAttribute as String)
+        let (subErr, subrole) = rawRead(kAXSubroleAttribute as String)
+        return SecureField.kind(role: SecureField.textRead(roleErr, role),
+                                subrole: SecureField.textRead(subErr, subrole))
+    }
+
+    /// `ownKind` with a verdict that includes the near ancestors, for a direct
+    /// read.
+    func secureKind() -> SecureField.Kind {
+        var kind = ownKind()
+        var cur = self
+        var curRole = kind.role
+        kind.verdict = SecureField.verdict(own: kind.verdict) { _ in
+            let (err, ref) = cur.rawRead(kAXParentAttribute as String)
+            if err == .noValue || err == .attributeUnsupported { return SecureField.missingParent(ofRole: curRole) }
+            guard err == .success, let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return .failed }
+            cur = AXService.timed(ref as! AXUIElement)
+            let (roleErr, role) = cur.rawRead(kAXRoleAttribute as String)
+            let (subErr, subrole) = cur.rawRead(kAXSubroleAttribute as String)
+            let roleRead = SecureField.textRead(roleErr, role)
+            curRole = SecureField.text(roleRead)
+            return .element(role: roleRead, subrole: SecureField.textRead(subErr, subrole))
+        }
+        return kind
+    }
+
+    /// The raw value of a secure field, in memory only, for the compare in
+    /// `SecureField.label`. Never log it and never put it in a response.
+    func secretForCompare() -> SecureField.Read {
+        let (err, ref) = rawRead(kAXValueAttribute as String)
+        return SecureField.secretRead(err, ref)
+    }
+
     /// Stringified kAXValueAttribute (text content / slider value / etc).
-    var valueString: String? {
+    /// Not redacted: use it only with `SecureField.shown` or `matches`.
+    var rawValueString: String? {
         guard let v: CFTypeRef = value(kAXValueAttribute as String) else { return nil }
         if let s = v as? String { return s }
         if CFGetTypeID(v) == AXValueGetTypeID() { return nil }  // geometry, not text

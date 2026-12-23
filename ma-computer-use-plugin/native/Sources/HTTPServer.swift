@@ -52,8 +52,7 @@ final class HTTPServer {
     /// Acquire `<sock>.lock` flock, bind + listen, record inode, and start socket monitor.
     func start() throws {
         let dir = (socketPath as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(
-            atPath: dir, withIntermediateDirectories: true)
+        try Paths.makePrivateDir(dir, owned: Paths.ownsDir(dir))
 
         // 1. Acquire exclusive non-blocking flock BEFORE touching socketPath.
         let lockPath = Paths.lockPath(socketPath: socketPath)

@@ -558,7 +558,7 @@ enum Router {
 
     private static func wrap(_ dict: [String: Any]) -> (status: Int, json: Any) {
         if let _ = dict["error"] {
-            if dict["stale"] as? Bool == true { return (409, dict) }
+            if dict["stale"] as? Bool == true || dict["code"] as? String == "secure_field" { return (409, dict) }
             return (200, dict)  // soft errors (app not found etc) returned 200 with error field
         }
         return (200, dict)

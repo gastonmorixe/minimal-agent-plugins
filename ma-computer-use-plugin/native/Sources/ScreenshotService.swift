@@ -399,7 +399,11 @@ enum ScreenshotService {
             out["base64"] = data.base64EncodedString()
             return out
         }
-        try FileManager.default.createDirectory(atPath: req.outputDir, withIntermediateDirectories: true)
+        if req.defaultDir {
+            try Paths.makePrivateDir(req.outputDir, owned: true)
+        } else {
+            try FileManager.default.createDirectory(atPath: req.outputDir, withIntermediateDirectories: true)
+        }
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let path = (req.outputDir as NSString).appendingPathComponent("shot-\(stamp).png")
         try data.write(to: URL(fileURLWithPath: path))
