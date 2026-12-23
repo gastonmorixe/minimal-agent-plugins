@@ -23,6 +23,7 @@ import { resumeAgent, type ServiceDeps, spawnAgent } from "./service.ts"
 import { SubagentStore } from "./store.ts"
 import {
   isFailureLatchedThinkingPolicy,
+  readLeadThinkingPolicy,
   resolveSubagentThinkingHistoryOverride,
 } from "./thinking-policy.ts"
 import { sessionId } from "./types.ts"
@@ -289,5 +290,17 @@ describe("sub-agent thinkingHistory latch inheritance", () => {
     const resumed = await resumeAgent(spawned.value.id, "step 2", deps)
     expect(resumed.ok).toBe(true)
     expect(argAfter(deps.launched[1]!, "--thinking-history")).toBe("strip")
+  })
+
+  it("returns undefined without throwing for empty or whitespace leadSid", () => {
+    expect(readLeadThinkingPolicy("", dir)).toBeUndefined()
+    expect(readLeadThinkingPolicy("   ", dir)).toBeUndefined()
+    expect(
+      resolveSubagentThinkingHistoryOverride({
+        leadSid: "",
+        sessionsDir: dir,
+        leadProfile: KEEP_PROFILE,
+      }),
+    ).toBeUndefined()
   })
 })

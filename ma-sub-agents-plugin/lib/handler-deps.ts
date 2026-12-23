@@ -255,8 +255,9 @@ export function serviceDepsFromCtx(ctx: TUIContext): ServiceDeps | null {
   const resolveProvider = makeResolveProvider(ctx)
   const effortLevelsForModel = makeEffortLevelsForModel(ctx)
   const renderPrompt = promptRenderFromCtx(ctx)
-  // Lead identity for child spawn: credential + effort + provider. Argv is the
-  // lead process's own process.argv (workers re-invoke via resolveAgentBin).
+  // Lead identity for child spawn: credential + effort + provider. `argv` is
+  // the lead process's own `process.argv` (plugin runs in-process; `TUIContext`
+  // has no argv field), and workers re-invoke via `resolveAgentBin`.
   const leadProvider = resolveLeadProvider(ctx)
   const leadThinkingHistory = resolveLeadThinkingHistory(ctx.env)
   const { credentialName: defaultCredentialName, effort: defaultEffort } =

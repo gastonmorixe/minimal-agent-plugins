@@ -42,6 +42,7 @@ export function readLeadThinkingPolicy(
   leadSid: string,
   sessionsDir: string,
 ): ThinkingPolicyRecord | undefined {
+  if (leadSid.trim() === "") return undefined
   try {
     return lastThinkingPolicy(loadSession(leadSid, sessionsDir).records)
   } catch {
