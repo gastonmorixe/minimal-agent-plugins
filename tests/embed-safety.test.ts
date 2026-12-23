@@ -92,14 +92,6 @@ interface AllowEntry {
 
 const ALLOWLIST: readonly AllowEntry[] = [
   {
-    file: "ma-diagnostics-plugin/lib/tsconfig-scope.ts",
-    rule: "import-meta-path",
-    line: "createRequire(import.meta.url)",
-    reason:
-      "createRequire(import.meta.url) resolves the optional `typescript` package, not a plugin " +
-      "file. It sits in a try/catch and degrades when absent (embedded or not).",
-  },
-  {
     file: "ma-config-plugin/handlers/cmd_config.ts",
     rule: "import-meta-path",
     line: 'new URL("..", import.meta.url)',
