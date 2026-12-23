@@ -22,7 +22,7 @@ import type { HookHandlerContext } from "@minimal-agent/core/plugin-api/types/pl
 
 import { buildHooksStartupRow } from "../engine/startup-row.ts"
 
-import { engineFor } from "./dispatch.ts"
+import { engineWithLog, events } from "./dispatch.ts"
 
 /** Default export: the `startup.rows` chain listener. */
 export default function startupRows(
@@ -31,10 +31,11 @@ export default function startupRows(
 ): { payload: StartupRowsPayload } | undefined {
   try {
     const cwd = typeof payload?.cwd === "string" && payload.cwd !== "" ? payload.cwd : ctx.cwd
-    const eng = engineFor(cwd)
+    const eng = engineWithLog(cwd, ctx)
+    events.sync(ctx, eng)
     // A plugin-wide `enabled: false` runs no hook, so there is nothing to show.
     if (!eng.config.enabled) return undefined
-    const row = buildHooksStartupRow(eng.status())
+    const row = buildHooksStartupRow(eng.status(ctx))
     if (!row) return undefined
     const rows = Array.isArray(payload.rows) ? payload.rows : []
     return { payload: { ...payload, rows: [...rows, row] } }

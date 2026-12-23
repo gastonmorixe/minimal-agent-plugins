@@ -110,6 +110,18 @@ describe("startup.rows handler", () => {
     expect(eng.all).toHaveLength(1)
   })
 
+  test("a config warning reaches the log when this is the first engine call", () => {
+    sb = homeSandbox()
+    sb.write(join(sb.agentHome, "hooks.json"), nativeConfig("event.title.saved", ["a"], {}, "x"))
+    const warnings: string[] = []
+    const c = ctx(sb.project)
+    c.log.warn = (_src: string, msg: string) => {
+      warnings.push(msg)
+    }
+    startupRows({ cwd: sb.project, cols: 80, rows: [] }, c)
+    expect(warnings.join("\n")).toContain('matcher "x" is ignored')
+  })
+
   test("first-call cost with 3 hooks (cold engine cache)", () => {
     sb = homeSandbox()
     sb.write(

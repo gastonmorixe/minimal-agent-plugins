@@ -17,7 +17,7 @@ import {
 } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
 import { AsyncHookQueue } from "./async-queue.ts"
-import { channelInfo, rewritableKeys } from "./channels.ts"
+import { channelInfo, type EventPort, eventName, eventProblem, rewritableKeys } from "./channels.ts"
 import { defaultHooksConfig, type HooksConfig } from "./config.ts"
 import { dedupHooks, type MergedResult, mergeResults } from "./merge.ts"
 import { capText } from "./output-cap.ts"
@@ -234,6 +234,8 @@ export interface HookStatus {
   hook: CanonicalHook
   trust: TrustState
   enabled: EnabledState
+  /** Why an `event.*` hook cannot run in this session. Unset when it can. */
+  problem?: string
   last?: LastResult
 }
 
@@ -272,8 +274,9 @@ export class HooksEngine {
   readonly runs: RunRecord[] = []
   /** Last result per trust key (bounded, in memory only). */
   readonly lastResults = new Map<string, LastResult>()
-  private readonly log: (msg: string) => void
-  private readonly debug: (msg: string) => void
+  /** The log functions. Event hooks give them to the engine that replaces this one. */
+  readonly log: (msg: string) => void
+  readonly debug: (msg: string) => void
   private readonly plugins: PluginRef[]
   private signature = ""
   private readonly noticed = new Set<string>()
@@ -462,8 +465,11 @@ export class HooksEngine {
     return this.all.filter((h) => resolve(h.source.path) === abs)
   }
 
-  /** One `/hooks` row per parsed hook, in load order. */
-  status(): HookStatus[] {
+  /**
+   * One `/hooks` row per parsed hook, in load order. The event port of the
+   * session (`ctx.hookEvents`) tells which events are private.
+   */
+  status(ctx: { hookEvents?: EventPort } = {}): HookStatus[] {
     this.reloadIfChanged()
     const active = new Set(this.active)
     return this.all.map((hook) => {
@@ -473,10 +479,13 @@ export class HooksEngine {
         enabled = this.offByConfig(hook) ? "disabled-by-config" : "shadowed"
       }
       const last = this.lastResults.get(hook.trustKey)
+      const problem =
+        hook.dialect === "native" ? eventProblem(hook.dialectEvent, ctx.hookEvents) : undefined
       return {
         hook,
         trust: this.trust.trustState(this.projectRoot, hook),
         enabled,
+        ...(problem ? { problem } : {}),
         ...(last ? { last } : {}),
       }
     })
@@ -508,7 +517,8 @@ export class HooksEngine {
     }
   }
 
-  private noticeOnce(key: string, msg: string): void {
+  /** Log a message one time per key. */
+  noticeOnce(key: string, msg: string): void {
     if (this.noticed.has(key)) return
     this.noticed.add(key)
     if (this.noticed.size > MAX_NOTICES) {
@@ -556,6 +566,7 @@ export class HooksEngine {
   ): Promise<CanonicalResult> {
     const adapter = this.adapterFor(hook)
     if (!adapter) return { decision: "none", context: [], error: "no adapter" }
+    const observation = eventName(channel) !== undefined
     let result: CanonicalResult
     let exitCode: number | null = null
     let durationMs = 0
@@ -572,12 +583,19 @@ export class HooksEngine {
       })
       exitCode = run.exitCode
       durationMs = run.durationMs
-      result = adapter.decodeOutput(hook, channel, run, payload)
+      // Event observers cannot return context, feedback or a decision.
+      result = observation
+        ? { decision: "none", context: [] }
+        : adapter.decodeOutput(hook, channel, run, payload)
+      if (observation && run.exitCode && !run.error) {
+        const line = run.stderr.trim().split("\n")[0]?.slice(0, 500)
+        result = { ...result, error: `exit ${run.exitCode}${line ? `: ${line}` : ""}` }
+      }
       if (run.error && !result.error) result = { ...result, error: run.error }
     } catch (e) {
       result = { decision: "none", context: [], error: String(e) }
     }
-    if (result.error && hook.failClosed && result.decision !== "deny") {
+    if (!observation && result.error && hook.failClosed && result.decision !== "deny") {
       result = { ...result, decision: "deny", reason: `Hook failed (fail closed): ${result.error}` }
     }
     const outDir = join(this.agentHome, "hooks-output")

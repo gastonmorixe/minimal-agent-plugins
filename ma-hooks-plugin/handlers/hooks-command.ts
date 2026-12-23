@@ -18,9 +18,10 @@
 import type { CommandContext, CommandResult } from "@minimal-agent/core/plugin-api/types/plugin"
 
 import type { HookStatus, HooksEngine } from "../engine/engine.ts"
+import type { EventContext } from "../engine/event-hooks.ts"
 import { handlerPreview } from "../engine/notice.ts"
 
-import { engineFor } from "./dispatch.ts"
+import { engineWithLog, events } from "./dispatch.ts"
 
 /** The usage line. */
 export const HOOKS_USAGE =
@@ -28,6 +29,7 @@ export const HOOKS_USAGE =
 
 /** Support state text of one hook. */
 function supportText(s: HookStatus): string {
+  if (s.problem) return `unsupported-event (${s.problem})`
   return s.hook.support === "ok" ? "supported" : s.hook.support
 }
 
@@ -41,12 +43,17 @@ function lastText(s: HookStatus): string {
 export const LIST_MAX_HOOKS = 200
 
 /** The rows of `/hooks list`, grouped by channel (unsupported events last). */
-export function listLines(eng: HooksEngine, max = LIST_MAX_HOOKS): string[] {
-  const rows = eng.status()
+export function listLines(
+  eng: HooksEngine,
+  max = LIST_MAX_HOOKS,
+  ctx: EventContext = {},
+): string[] {
+  const rows = eng.status(ctx)
   if (rows.length === 0) return ["No hooks configured."]
   const groups = new Map<string, HookStatus[]>()
   for (const r of rows) {
-    const ch = r.hook.channel || `(unsupported event ${r.hook.dialectEvent})`
+    const usable = r.problem ? "" : r.hook.channel
+    const ch = usable || `(unsupported event ${r.hook.dialectEvent})`
     const g = groups.get(ch) ?? []
     g.push(r)
     groups.set(ch, g)
@@ -99,14 +106,21 @@ function err(message: string): CommandResult {
 }
 
 /** Run one `/hooks` sub-command on an engine. Never throws. */
-export function runHooksCommand(eng: HooksEngine, argv: string): CommandResult {
+export function runHooksCommand(
+  eng: HooksEngine,
+  argv: string,
+  ctx: EventContext = {},
+): CommandResult {
   const [sub = "list", ...rest] = argv.trim().split(/\s+/).filter(Boolean)
   const arg = rest.join(" ")
   const root = eng.projectRoot
   try {
     if (sub === "list") {
       if (arg) return err(HOOKS_USAGE)
-      return notice(`${eng.all.length} hook(s), project ${root}`, listLines(eng))
+      return notice(
+        `${eng.all.length} hook(s), project ${root}`,
+        listLines(eng, LIST_MAX_HOOKS, ctx),
+      )
     }
     if (sub === "trust-all") {
       if (!arg) return err(`trust-all needs a file. ${HOOKS_USAGE}`)
@@ -141,7 +155,10 @@ export function runHooksCommand(eng: HooksEngine, argv: string): CommandResult {
 /** Default export: the `/hooks` command handler. */
 export default function hooksCommand(ctx: CommandContext): CommandResult {
   try {
-    return runHooksCommand(engineFor(ctx.cwd), ctx.argv ?? "")
+    const eng = engineWithLog(ctx.cwd, ctx)
+    const result = runHooksCommand(eng, ctx.argv ?? "", ctx)
+    events.sync(ctx, eng)
+    return result
   } catch (e) {
     return err(`internal error: ${e instanceof Error ? e.message : String(e)}`)
   }

@@ -72,6 +72,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `13:28:26 -0500` **Config hooks on plugin events** (`ma-hooks-plugin`).
+  `hooks.json` accepts `event.NAME` keys, for example `event.title.saved`,
+  for each public EventBus event. These hooks only observe: they cannot block,
+  rewrite or add context. Runs of one hook in one session keep their order, and
+  at most 32 wait. `/hooks list` shows private and unsupported events with a
+  reason, and the exit code of a hook that failed. `examples/rex` sets the
+  label of a Rex block from the session title. Needs a core with
+  `ctx.hookEvents`. On an older core, event hooks show as unsupported.
+
 `ma-sub-agents-plugin` now supports `--subagent-unclamped-tools` on the lead.
 It lets specialists use their role tools outside the lead's list on spawn
 and resume. Mode and plugin limits still apply. Workers without a role list

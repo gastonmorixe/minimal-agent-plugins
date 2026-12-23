@@ -16,6 +16,7 @@ import type { HookHandlerContext } from "@minimal-agent/core/plugin-api/types/pl
 import { AsyncHookQueue } from "../engine/async-queue.ts"
 import { hooksConfigPath, loadHooksConfig } from "../engine/config.ts"
 import { type EngineChainResult, HooksEngine } from "../engine/engine.ts"
+import { EventHooks } from "../engine/event-hooks.ts"
 import { SessionNotices, untrustedNotice } from "../engine/notice.ts"
 
 /** Max cached engines (one per cwd). The oldest is dropped first. */
@@ -46,7 +47,10 @@ function configSignature(): string {
   }
 }
 
-/** Drop the cached engines and abort every async run (config change, reset). */
+/**
+ * Drop the cached engines and abort every async run (config change, reset).
+ * Event subscriptions stay: each one moves to the new engine at its next event.
+ */
 function dropAll(): void {
   engines.clear()
   queue?.abortAll()
@@ -88,8 +92,12 @@ export function engineFor(
   return eng
 }
 
+/** Shared across startup, dispatch and command handlers. */
+export const events = new EventHooks(engineFor)
+
 /** Drop the cached engines, the async queue and the notice memory (tests). */
 export function resetEngine(): void {
+  events.clear()
   dropAll()
   configSig = null
   notices.clear()
@@ -124,32 +132,59 @@ function noticeUntrusted(eng: HooksEngine, sid: string, ctx: HookHandlerContext)
   }
 }
 
-/** Default export: the HookBus listener for every hooks-plugin channel. */
-export default async function dispatch(
-  payload: unknown,
-  ctx: HookHandlerContext,
-): Promise<EngineChainResult> {
+/**
+ * The engine for `cwd`, with the log of this handler context. The first caller
+ * builds the cached engine, so it must give a log or the config warnings are lost.
+ */
+export function engineWithLog(cwd: string, ctx: Pick<HookHandlerContext, "log">): HooksEngine {
+  // A cached engine keeps these closures. Do not hold `ctx`: it has the session.
+  const logger = ctx.log
   const log = (msg: string) => {
     try {
-      ctx.log.warn("hooks", msg)
+      logger.warn("hooks", msg)
     } catch {
       // a logger failure never breaks a hook
     }
   }
   const debug = (msg: string) => {
     try {
-      ctx.log.debug("hooks", msg)
+      logger.debug("hooks", msg)
     } catch {
       // a logger failure never breaks a hook
     }
   }
-  const eng = engineFor(ctx.cwd, log, debug)
+  return engineFor(cwd, log, debug)
+}
+
+/** Channels whose payload always names the agent mode. No name is the default mode. */
+const MODE_CHANNELS: ReadonlySet<string> = new Set(["turn.willStart", "tool.willInvoke"])
+
+/** The agent mode that this dispatch tells, or undefined when it tells none. */
+function modeOf(channel: string, payload: unknown): string | undefined {
+  const p = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {}
+  if (typeof p.agentMode === "string" && p.agentMode.length > 0) return p.agentMode
+  return MODE_CHANNELS.has(channel) ? "default" : undefined
+}
+
+/** Default export: the HookBus listener for every hooks-plugin channel. */
+export default async function dispatch(
+  payload: unknown,
+  ctx: HookHandlerContext,
+): Promise<EngineChainResult> {
+  const eng = engineWithLog(ctx.cwd, ctx)
   const sid = ctx.agent?.sessionId ?? ""
+  const stop = ctx.channel === "agent.willStop"
+  events.sync(ctx, eng, stop, modeOf(ctx.channel, payload))
   noticeUntrusted(eng, sid, ctx)
   // Session end: kill the async runs of this session (process group) now,
   // not at their timeout. Async hooks of agent.willStop itself start in a
   // fresh lane; the runner's exit cleanup kills them at process exit.
-  if (ctx.channel === "agent.willStop") queue?.abort(sessionKey(payload, sid))
+  // Event runs use the context sid. After a resume the payload sid can differ.
+  if (stop) {
+    const key = sessionKey(payload, sid)
+    queue?.abort(key)
+    if (sid && sid !== key) queue?.abort(sid)
+  }
   return eng.dispatch(ctx.channel, payload, {
     cwd: ctx.cwd,
     abort: ctx.abort,

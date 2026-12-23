@@ -120,6 +120,43 @@ describe("async queue", () => {
     expect(q.drain().length).toBe(10)
     expect(q.drain()).toEqual([])
   })
+
+  test("a new lane is kept when every other lane is busy: order and abort still work", async () => {
+    const q = new AsyncHookQueue(4, 3)
+    const gate = Promise.withResolvers<void>()
+    for (const key of ["a", "b", "c"]) {
+      q.push(async () => {
+        await gate.promise
+        return []
+      }, key)
+    }
+    const seen: string[] = []
+    let signal: AbortSignal | undefined
+    q.observe(
+      async (s) => {
+        signal = s
+        await Bun.sleep(10)
+        seen.push("old")
+      },
+      "new",
+      "hook",
+    )
+    q.observe(async () => void seen.push("new"), "new", "hook")
+    await Bun.sleep(30)
+    expect(seen).toEqual(["old", "new"])
+    q.observe(
+      async (s) => {
+        signal = s
+        await gate.promise
+      },
+      "new",
+      "hook",
+    )
+    q.abort("new")
+    expect(signal?.aborted).toBe(true)
+    gate.resolve()
+    await q.idle()
+  })
 })
 
 describe("output cap", () => {

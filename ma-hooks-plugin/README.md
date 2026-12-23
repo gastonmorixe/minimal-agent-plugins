@@ -47,6 +47,95 @@ Exit 0 with text: context on `turn.willStart` and `session.willStart`.
 Exit 2: deny with stderr as the reason (context on feedback-only channels).
 Any other exit: a non-blocking error, unless `failClosed: true`.
 
+## Event hooks (`event.NAME`)
+
+A hook can also observe an event on the plugin EventBus. The config key is
+`event.` plus the exact event name. The prefix is mandatory.
+
+```json
+{
+  "hooks": {
+    "event.title.saved": [{ "hooks": [{ "type": "command", "command": "bun x.ts", "timeout": 5 }] }]
+  }
+}
+```
+
+[examples/rex](examples/rex/README.md) is a full example: it uses the saved
+session title as a Rex block name.
+
+Stdin is one JSON object:
+
+| Field                       | Value                                                |
+| --------------------------- | ---------------------------------------------------- |
+| `channel`                   | The full config key, for example `event.title.saved` |
+| `source`                    | Always `"event"`                                     |
+| `event`                     | The event name, for example `title.saved`            |
+| `payload`                   | The event payload, or `null` when the event has none |
+| `sid`                       | The id of the session that runs the hook             |
+| `agentId`, `leadSid`        | Set only in a sub-agent                              |
+| `cwd`, `projectDir`, `mode` | The same as for the other native hooks               |
+
+`sid`, `agentId` and `leadSid` come from the host, never from the payload.
+There is no filter on `payload.sid`: an event can be about another session.
+For example, `subagent.didExit` and `subagent.didReport` carry the `sid` of
+the worker, and the lead gets them. A script that needs only its own session
+compares `payload.sid` with `sid`.
+The env variables are the same as for the other native hooks.
+
+1. **Observation only.** An event hook cannot block, rewrite, or add context.
+   The plugin ignores its output and `decision`. `async`, `failClosed` and
+   `position` have no effect. The event publisher never waits for the hook.
+   An exit code other than 0 does not change the session. The log and
+   `/hooks list` show it as `exit N` with the first line of stderr.
+2. **Order.** In one session, each hook gets its events one at a time, in the
+   order of the events. The next run starts after the last one ends, so a slow
+   run delays the later ones: set a short `timeout` (the default is 600 s).
+   Different hooks can run at the same time. Event hooks and async hooks share
+   the `maxAsync` slots of the session.
+3. **Burst limit.** For each session and hook, at most 32 events wait behind
+   the one that runs. When one more event comes, the plugin drops the oldest
+   event that waits. The newest event always stays. The first drop for each
+   session and hook writes one log line. Do not use an event hook to count
+   events.
+4. **Start and end.** Event subscriptions start at the first hooks-plugin
+   dispatch of a session, and earlier events are not sent again. At session
+   end the plugin unsubscribes, stops the runs of the session and drops the
+   events that wait. So these events are unsupported, and `/hooks list` gives
+   the reason: `agent.willStart`, `agent.didStart`, `agent.willStop`,
+   `agent.didStop` and `instructions.didLoad`. For `agent.willStop` and
+   `instructions.didLoad`, use the native channel with the same name.
+   A change of the plugin config file also stops the runs and drops the events
+   that wait. The event that finds the change still runs, on the new config.
+5. **Private events.** Core keeps these events private: `editor.key`,
+   `editor.buffer.set`, `editor.buffer.changed`, `editor.submitted`,
+   `history.edit.expanded`, `prompt.input.changed`, `prompt.inject`,
+   `command.run`, `message.didSend`, `memory.saved` and
+   `quota.headersReceived`. `prompt.submitted` is public. A plugin can make
+   more events private. Channels that are not on the EventBus count as private
+   too. A hook on a private event never runs. The log and `/hooks list` give the reason
+   (`unsupported-event (private event: ...)`). An older host with no event
+   access also shows a reason there.
+6. **No patterns.** `event.`, `event.*` and `event.title.*` are unsupported.
+   Use one key for each event.
+   A public name with a typo subscribes, but it never fires and gives no
+   warning.
+7. **No matcher.** A `matcher` on an event hook has no effect and gives a
+   config warning. Read `payload` in the script instead.
+8. **Message text.** `notification.emit` is public and can carry full message
+   text, for example of an Intercom message. Trust a hook on it with that text.
+9. **Payload time.** The plugin encodes the payload when the run starts, not
+   when the event arrives. If the publisher changes the object while the event
+   waits, the hook gets the changed values. A payload that JSON cannot hold
+   gives one log line, and the next event runs.
+10. **Session limit.** At most 64 sessions in one process have event
+    subscriptions. One more session stops those of the least recently used
+    session until its next dispatch. The log says so once per engine.
+
+`mode` is the last agent mode that the session told the plugin, or `default`.
+
+Trust, `/hooks disable` and the `disable` list use the full key, for example
+`native:project:event.title.saved:1c0e5a7b`. Claude config has no event hooks.
+
 ## Context position
 
 A native hook can put its context before or after the user's text. Set
@@ -116,7 +205,8 @@ hash is trusted in `~/.minimal-agent/hooks-state.json`.
    (`trusted`, `untrusted`, `untrusted-hash`, `implicit-user`, `env`),
    enabled state (`enabled`, `disabled`, `disabled-by-config`, `shadowed` by
    a dedup), support state (`supported`, `unsupported-type`,
-   `unsupported-event`), and the last result with its time. Last results are
+   `unsupported-event`, with the reason for an `event.*` key), and the last
+   result with its time. Last results are
    kept in memory only (256 hooks per engine), so they reset on restart.
 2. `/hooks trust <key>` trusts the project and the hook's current hash. The
    output says so: the project's `disableAllHooks` and `disable` switches

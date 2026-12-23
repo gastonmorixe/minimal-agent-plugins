@@ -16,7 +16,7 @@ import { join } from "node:path"
 
 import { parseJsonc } from "@minimal-agent/core/plugin-api/utils/jsonc"
 
-import { channelInfo, isHookChannel } from "../engine/channels.ts"
+import { channelInfo, eventKeyProblem, eventName, isHookChannel } from "../engine/channels.ts"
 import { hookContentHash, TrustKeyAllocator } from "../engine/hash.ts"
 import { withoutUserCopies } from "../engine/project.ts"
 import {
@@ -165,13 +165,21 @@ export function parseNative(source: SourceRef, text: string, dialect = "native")
       warnings.push(`${source.path}: hooks.${channel} is not an array`)
       continue
     }
-    const known = isHookChannel(channel)
+    const isEvent = eventName(channel) !== undefined
+    const known = isHookChannel(channel) || isEvent
+    const problem = eventKeyProblem(channel)
+    if (problem) warnings.push(`${source.path}: hooks.${channel}: ${problem}`)
     groups.forEach((group, gi) => {
       if (!isObj(group) || !Array.isArray(group.hooks)) {
         warnings.push(`${source.path}: hooks.${channel}[${gi}] has no hooks array`)
         return
       }
-      const matcher = typeof group.matcher === "string" ? group.matcher : undefined
+      if (isEvent && group.matcher !== undefined) {
+        warnings.push(
+          `${source.path}: hooks.${channel}[${gi}]: matcher ${JSON.stringify(group.matcher)} is ignored (event hooks have no matcher)`,
+        )
+      }
+      const matcher = !isEvent && typeof group.matcher === "string" ? group.matcher : undefined
       const m = nativeMatcher(channel, matcher)
       if (m.error)
         warnings.push(`${source.path}: bad matcher ${JSON.stringify(matcher)}: ${m.error}`)
@@ -240,9 +248,10 @@ export function encodeNative(
   payload: unknown,
   ctx: InvocationContext,
 ): { stdin: string; env: Record<string, string> } {
+  const event = eventName(channel)
   const stdin = JSON.stringify({
     channel,
-    payload,
+    ...(event ? { source: "event", event, payload: payload ?? null } : { payload }),
     sid: ctx.sid,
     cwd: ctx.cwd,
     projectDir: ctx.projectDir,

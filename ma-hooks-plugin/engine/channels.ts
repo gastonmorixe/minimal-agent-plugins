@@ -76,6 +76,56 @@ export function channelInfo(channel: string): ChannelInfo {
   )
 }
 
+/** Exact event name, without the native config namespace. Never accept a pattern. */
+export function eventName(channel: string): string | undefined {
+  if (!channel.startsWith("event.")) return undefined
+  const name = channel.slice(6)
+  return /^[\w:/-]+(?:\.[\w:/-]+)*$/.test(name) ? name : undefined
+}
+
+/**
+ * The optional core port for EventBus events (`ctx.hookEvents`). Core keeps
+ * one port per loader and session. An older host has none.
+ */
+export interface EventPort {
+  /** Subscribe to one exact event. Undefined for a private event. */
+  on(name: string, fn: (payload: unknown) => Promise<void>): (() => void) | undefined
+  /** True when config hooks cannot use this event. */
+  isPrivate(name: string): boolean
+}
+
+/** Why an `event.*` config key is not valid, or undefined when it is valid. */
+export function eventKeyProblem(key: string): string | undefined {
+  if (!key.startsWith("event.") || eventName(key) !== undefined) return undefined
+  if (key === "event.") return 'no event name after "event."'
+  if (key.includes("*")) return "patterns are not supported, use one exact event name"
+  return "not a valid event name"
+}
+
+/**
+ * Public events that event hooks miss: core sends them before the first
+ * dispatch of the session subscribes, or after its last dispatch unsubscribes.
+ */
+const MISSED_EVENTS: ReadonlyMap<string, string> = new Map([
+  ["agent.willStart", 'sent before event hooks start, see the native channel "session.willStart"'],
+  ["agent.didStart", 'sent before event hooks start, see the native channel "session.willStart"'],
+  ["agent.willStop", 'event hooks stop first, use the native channel "agent.willStop"'],
+  ["agent.didStop", 'event hooks stop first, see the native channel "agent.willStop"'],
+  [
+    "instructions.didLoad",
+    'sent before event hooks start, use the native channel "instructions.didLoad"',
+  ],
+])
+
+/** Why an `event.*` hook cannot run in this session, or undefined when it can. */
+export function eventProblem(key: string, port: EventPort | undefined): string | undefined {
+  const name = eventName(key)
+  if (name === undefined) return eventKeyProblem(key)
+  if (!port) return "this host has no event access for config hooks"
+  if (port.isPrivate(name)) return "private event: config hooks cannot use it"
+  return MISSED_EVENTS.get(name)
+}
+
 /** True when the engine knows this channel. */
 export function isHookChannel(channel: string): boolean {
   return Object.hasOwn(HOOK_CHANNELS, channel)

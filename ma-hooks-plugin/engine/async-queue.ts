@@ -18,6 +18,12 @@ import type { HookContextEntry } from "./types.ts"
  */
 export type AsyncTask = (signal: AbortSignal) => Promise<HookContextEntry[]>
 
+/** One event observation. It gives no context back. */
+export type Observation = (signal: AbortSignal) => Promise<void>
+
+/** Max observations that wait behind the running one, per session and hook. */
+export const MAX_WAITING_OBSERVATIONS = 32
+
 /** The text of one context entry. */
 function entryText(e: HookContextEntry): string {
   return typeof e === "string" ? e : e.text
@@ -26,6 +32,8 @@ function entryText(e: HookContextEntry): string {
 interface Lane {
   running: number
   waiting: Array<() => Promise<void>>
+  /** Observations that did not start yet, per series (one series per hook). */
+  series: Map<string, Observation[]>
   ctl: AbortController
 }
 
@@ -55,21 +63,24 @@ export class AsyncHookQueue {
   private lane(key: string): Lane {
     const hit = this.lanes.get(key)
     if (hit) return hit
-    const lane: Lane = { running: 0, waiting: [], ctl: new AbortController() }
+    const lane: Lane = { running: 0, waiting: [], series: new Map(), ctl: new AbortController() }
     this.lanes.set(key, lane)
-    this.trimLanes()
+    this.trimLanes(key)
     return lane
   }
 
-  /** Drop idle lanes past `maxKeys`. When every lane is busy, abort the oldest. */
-  private trimLanes(): void {
+  /**
+   * Drop idle lanes past `maxKeys`, but never the new lane `keep`. When every
+   * other lane is busy, abort the oldest.
+   */
+  private trimLanes(keep: string): void {
     for (const [k, l] of this.lanes) {
       if (this.lanes.size <= this.maxKeys) return
-      if (l.running === 0 && l.waiting.length === 0) this.lanes.delete(k)
+      if (k !== keep && l.running === 0 && l.waiting.length === 0) this.lanes.delete(k)
     }
     while (this.lanes.size > this.maxKeys) {
       const oldest = this.lanes.keys().next().value
-      if (oldest === undefined) return
+      if (oldest === undefined || oldest === keep) return
       this.abort(oldest)
       this.lanes.delete(oldest)
     }
@@ -107,6 +118,45 @@ export class AsyncHookQueue {
     this.pump(lane)
   }
 
+  /**
+   * Run the observations of one series (one hook) one at a time, in order. A
+   * series uses at most one of the `max` slots of its session, so different
+   * hooks still run at the same time. Past {@link MAX_WAITING_OBSERVATIONS}
+   * the oldest waiting observation is dropped: the newest state always runs.
+   *
+   * @returns False when an observation was dropped.
+   */
+  observe(task: Observation, key: string, series: string): boolean {
+    const lane = this.lane(key)
+    const waiting = lane.series.get(series)
+    if (!waiting) {
+      const first = [task]
+      lane.series.set(series, first)
+      this.runSeries(lane, key, series, first)
+      return true
+    }
+    waiting.push(task)
+    if (waiting.length <= MAX_WAITING_OBSERVATIONS) return true
+    waiting.shift()
+    return false
+  }
+
+  /** Queue the next observation of a series. Queue one more when it ends. */
+  private runSeries(lane: Lane, key: string, series: string, waiting: Observation[]): void {
+    this.push(async (signal) => {
+      try {
+        await waiting.shift()?.(signal)
+      } finally {
+        // An abort already removed this series, and a new one can exist.
+        if (!signal.aborted) {
+          if (waiting.length > 0) this.runSeries(lane, key, series, waiting)
+          else lane.series.delete(series)
+        }
+      }
+      return []
+    }, key)
+  }
+
   private pump(lane: Lane): void {
     while (lane.running < this.max && lane.waiting.length > 0) {
       const next = lane.waiting.shift()
@@ -137,6 +187,7 @@ export class AsyncHookQueue {
     this.output.delete(key)
     if (!lane) return
     lane.waiting.length = 0
+    lane.series.clear()
     lane.ctl.abort()
     lane.ctl = new AbortController()
     if (lane.running === 0) this.lanes.delete(key)

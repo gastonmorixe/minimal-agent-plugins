@@ -7,8 +7,9 @@
  * tones.
  *
  * Counting rules:
- * 1. Unsupported hooks (`unsupported-type`, `unsupported-event`) and
- *    `shadowed` duplicates never run and are left out (no count, no child).
+ * 1. Unsupported hooks (`unsupported-type`, `unsupported-event`, a private
+ *    event) and `shadowed` duplicates never run and are left out (no count,
+ *    no child).
  * 2. `disabled` = enabled state `disabled` (state file) or
  *    `disabled-by-config` (a disable switch). It wins over trust.
  * 3. `untrusted` = enabled, but trust is `untrusted` or `untrusted-hash`.
@@ -162,7 +163,7 @@ type Kind = "active" | "untrusted" | "disabled"
 
 /** The row kind of one status, or `undefined` when it is left out. */
 function kindOf(s: HookStatus): Kind | undefined {
-  if (s.hook.support !== "ok" || s.hook.channel === "") return undefined
+  if (s.hook.support !== "ok" || s.hook.channel === "" || s.problem) return undefined
   if (s.enabled === "shadowed") return undefined
   if (s.enabled !== "enabled") return "disabled"
   if (s.trust === "untrusted" || s.trust === "untrusted-hash") return "untrusted"
