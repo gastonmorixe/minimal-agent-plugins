@@ -8,13 +8,16 @@
  *
  * Contract (verified against `minimal-agent-delta-proxy/src/main.rs`):
  * - `prefix_hash` is bare 64-char lowercase hex of the canonical JSON of the
- *   stored messages `[0..prefix_len)`. An image part hashes by its sha256.
+ *   stored messages `[0..prefix_len)`. The client only echoes it: its own
+ *   check uses {@link messageFingerprint}.
  * - `media[].sha256` is bare hex of the decoded image bytes.
  * - `delta.done` arrives AFTER `data: [DONE]`, so the SSE reader reads to EOF
- *   to capture it.
- * - 409 `session_unknown` / `prefix_mismatch` / `turn_in_flight`, 422
- *   `media_missing`. The codec recovers from these inline.
- * - 503 `cache_unavailable` is temporary. 507 `cache_capacity` is permanent.
+ *   to capture it. With `prefix_len` 0 and an empty `prefix_hash`, the reply
+ *   is complete but not stored: the next turn is a full resend.
+ * - 409 `session_unknown` / `prefix_mismatch`, 422 `media_missing`. The codec
+ *   recovers from these inline.
+ * - Older proxies only: 409 `turn_in_flight`, 503 `cache_unavailable`
+ *   (temporary) and 507 `cache_capacity` (permanent).
  * - After the headers, a failure is an SSE `error` frame with no `delta.done`.
  *
  * @module llm/providers/generic-endpoint/delta-codec
@@ -168,11 +171,23 @@ export interface DeltaEnvelope {
 export interface DeltaDone {
   type: "delta.done"
   turn_id: string
+  /** Empty when the proxy stored nothing. */
   prefix_hash: string
+  /** 0 when the proxy stored nothing. */
   prefix_len: number
   usage?: unknown
   /** True: saved to disk. False: RAM only, a proxy restart loses it. Absent: an older proxy. */
   cache_durable?: boolean
+}
+
+/** One tool call, joined from the stream with the same rules as the proxy. */
+export interface StreamedToolCall {
+  /** `index` of the call in the stream. The proxy stores the call at this position. */
+  index: number
+  id: string
+  name: string
+  /** The raw JSON text. */
+  arguments: string
 }
 
 /** Per-session state of the client: the server's committed prefix and uploaded media. */
@@ -185,13 +200,16 @@ export interface DeltaSessionState {
   sentFingerprints: string[]
   /** Streamed assistant text observed during the last turn, for mismatch detection. */
   expectedAssistantText?: string
-  /** Streamed assistant tool call ids observed during the last turn, for mismatch detection. */
-  expectedToolCallIds?: string[]
-  /** Media sha256 hashes confirmed uploaded to this session. */
-  sentMedia: Set<string>
+  /** Streamed assistant tool calls observed during the last turn, for mismatch detection. */
+  expectedToolCalls?: StreamedToolCall[]
+  /** Media confirmed uploaded to this session: sha256 to the last uploaded media type. */
+  sentMedia: Map<string, string>
   /** True while a turn is currently in flight for this session. */
   inFlight: boolean
-  /** True after a stream error, abort, or missing `delta.done`: force a full resend next turn. */
+  /**
+   * True after a stream error, an abort, a missing `delta.done`, or a reply that
+   * the proxy did not store: force a full resend next turn.
+   */
   dirty: boolean
   /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
   checkpoints: Map<number, string>
@@ -209,14 +227,14 @@ export interface BuildDeltaEnvelopeOptions {
 
 /** Options for {@link commitDeltaTurn}. */
 export interface CommitDeltaTurnOptions {
-  /** Media hashes uploaded on this turn, added to `sentMedia` on commit. */
-  uploadedMediaHashes?: readonly string[]
+  /** Media uploaded on this turn, added to `sentMedia` on commit. */
+  uploadedMedia?: ReadonlyMap<string, string>
   /** Prefix length sent on this turn (`0` clears stale checkpoints). */
   matchedPrefixLen?: number
   /** Streamed assistant text observed during `translateStream`. */
   expectedAssistantText?: string
-  /** Streamed assistant tool call ids observed during `translateStream`. */
-  expectedToolCallIds?: string[]
+  /** Streamed assistant tool calls observed during `translateStream`. */
+  expectedToolCalls?: StreamedToolCall[]
 }
 
 interface PendingDeltaTurn {
@@ -226,7 +244,7 @@ interface PendingDeltaTurn {
   turnId: string
   fullMessages: unknown[]
   matchedPrefixLen: number
-  uploadedMediaHashes: string[]
+  uploadedMedia: ReadonlyMap<string, string>
   holdsInFlightLock: boolean
 }
 
@@ -238,7 +256,7 @@ function createEmptySessionState(): DeltaSessionState {
     serverPrefixHash: "",
     serverPrefixLen: 0,
     sentFingerprints: [],
-    sentMedia: new Set<string>(),
+    sentMedia: new Map<string, string>(),
     inFlight: false,
     dirty: false,
     checkpoints: new Map<number, string>(),
@@ -267,7 +285,7 @@ function resetSessionPrefixAndMedia(state: DeltaSessionState): void {
   state.serverPrefixLen = 0
   state.sentFingerprints = []
   state.expectedAssistantText = undefined
-  state.expectedToolCallIds = undefined
+  state.expectedToolCalls = undefined
   state.sentMedia.clear()
   state.checkpoints.clear()
   state.dirty = true
@@ -329,7 +347,11 @@ function parseDataImageUrl(url: string | undefined): ParsedDataImage | undefined
   return { mediaType, dataB64, sha256: sha256Base64(dataB64) }
 }
 
-/** A message in the hashable form: `data:` image URLs become `{ type: "image", sha256 }`. */
+/**
+ * A message in the hashable form. Only the base64 bytes of a `data:` image are
+ * replaced with their sha256. All other fields stay, so a changed `detail` or
+ * media type is a change.
+ */
 function hashableMessage(msg: unknown): unknown {
   const m = structuredClone(msg) as Record<string, unknown>
   const content = m.content
@@ -339,27 +361,27 @@ function hashableMessage(msg: unknown): unknown {
       if (part?.type !== "image_url") continue
       const parsed = parseDataImageUrl(part.image_url?.url)
       if (parsed) {
-        content[i] = { type: "image", sha256: parsed.sha256 }
+        const url = { media_type: parsed.mediaType, sha256: parsed.sha256 }
+        content[i] = { ...part, image_url: { ...part.image_url, url } }
       }
     }
   }
   return m
 }
 
-/** Prefix hash of messages `[0..len)`: bare 64-char hex, like the proxy. */
-export function prefixHash(messages: readonly unknown[]): string {
-  return sha256Hex(canonicalJson(messages.map(hashableMessage)))
-}
-
-/** Fingerprint of one client message, to check the server prefix locally. */
+/** Fingerprint of one client message, to check locally that the sent history did not change. */
 export function messageFingerprint(msg: unknown): string {
   return sha256Hex(canonicalJson(hashableMessage(msg)))
 }
 
-/** Extract data-URL images from a message slice, skipping hashes already sent. */
+/**
+ * Extract data-URL images from a message slice, skipping media already sent.
+ * The same bytes with a new media type go again: an older proxy ignores the
+ * `media_type` of an `image_ref` and uses the type of the last upload.
+ */
 function collectMedia(
   messages: readonly unknown[],
-  alreadySent?: ReadonlySet<string>,
+  alreadySent?: ReadonlyMap<string, string>,
 ): DeltaMedia[] {
   const out: DeltaMedia[] = []
   const seen = new Set<string>()
@@ -371,7 +393,8 @@ function collectMedia(
       if (p?.type !== "image_url") continue
       const parsed = parseDataImageUrl(p.image_url?.url)
       if (!parsed) continue
-      if (alreadySent?.has(parsed.sha256) || seen.has(parsed.sha256)) continue
+      if (seen.has(parsed.sha256)) continue
+      if (alreadySent?.get(parsed.sha256) === parsed.mediaType) continue
       seen.add(parsed.sha256)
       out.push({
         sha256: parsed.sha256,
@@ -383,7 +406,7 @@ function collectMedia(
   return out
 }
 
-/** Replace data-URL image parts with `image_ref` parts, preserving optional `detail`. */
+/** Replace data-URL image parts with `image_ref` parts that keep the media type and `detail`. */
 function toRefMessages(messages: readonly unknown[]): unknown[] {
   return messages.map((msg) => {
     const m = structuredClone(msg) as Record<string, unknown>
@@ -398,10 +421,12 @@ function toRefMessages(messages: readonly unknown[]): unknown[] {
         const parsed = parseDataImageUrl(part.image_url?.url)
         if (!parsed) continue
         const detail = part.image_url?.detail
-        content[i] =
-          detail !== undefined
-            ? { type: "image_ref", sha256: parsed.sha256, detail }
-            : { type: "image_ref", sha256: parsed.sha256 }
+        content[i] = {
+          type: "image_ref",
+          sha256: parsed.sha256,
+          media_type: parsed.mediaType,
+          ...(detail === undefined ? {} : { detail }),
+        }
       }
     }
     return m
@@ -421,33 +446,65 @@ function extractMessageText(content: unknown): string {
   return ""
 }
 
-function extractToolCallIds(msg: Record<string, unknown>): string[] {
-  const tcs = msg.tool_calls
-  if (!Array.isArray(tcs)) return []
-  const ids: string[] = []
-  for (const tc of tcs) {
-    const id = (tc as { id?: unknown })?.id
-    if (typeof id === "string") ids.push(id)
+/**
+ * Add one streamed tool call delta. Same rules as the proxy: the last nonempty
+ * id wins, and the parts of the name and of the arguments are joined.
+ */
+function addToolCallDelta(
+  calls: Map<number, StreamedToolCall>,
+  delta: { index: number; id?: string; function?: { name?: string; arguments?: string } },
+): void {
+  let call = calls.get(delta.index)
+  if (!call) {
+    call = { index: delta.index, id: "", name: "", arguments: "" }
+    calls.set(delta.index, call)
   }
-  return ids
+  if (typeof delta.id === "string" && delta.id.length > 0) call.id = delta.id
+  if (typeof delta.function?.name === "string") call.name += delta.function.name
+  if (typeof delta.function?.arguments === "string") call.arguments += delta.function.arguments
+}
+
+/** True when both texts are valid JSON with the same value. */
+function sameJson(a: string, b: string): boolean {
+  try {
+    return canonicalJson(JSON.parse(a)) === canonicalJson(JSON.parse(b))
+  } catch {
+    // Not valid JSON, or too deep to compare.
+    return false
+  }
+}
+
+/** Compare the tool calls of a client message with the calls that the proxy streamed. */
+function sameToolCalls(actual: unknown, expected: readonly StreamedToolCall[]): boolean {
+  const calls = Array.isArray(actual) ? actual : []
+  if (calls.length !== expected.length) return false
+  return expected.every((want, i) => {
+    const got = calls[i] as {
+      id?: unknown
+      function?: { name?: unknown; arguments?: unknown }
+    } | null
+    const args = got?.function?.arguments
+    return (
+      want.index === i &&
+      got?.id === want.id &&
+      got.function?.name === want.name &&
+      typeof args === "string" &&
+      sameJson(args, want.arguments)
+    )
+  })
 }
 
 function matchesAppendedAssistant(msg: unknown, state: DeltaSessionState): boolean {
   if (msg === null || typeof msg !== "object") return false
   const m = msg as Record<string, unknown>
   if (m.role !== "assistant") return false
-  if (state.expectedToolCallIds !== undefined) {
-    const actualIds = extractToolCallIds(m)
-    if (actualIds.length !== state.expectedToolCallIds.length) return false
-    for (let i = 0; i < actualIds.length; i++) {
-      if (actualIds[i] !== state.expectedToolCallIds[i]) return false
-    }
-  }
   if (state.expectedAssistantText !== undefined) {
     const actualText = extractMessageText(m.content)
     if (actualText !== state.expectedAssistantText) return false
   }
-  return true
+  return (
+    state.expectedToolCalls === undefined || sameToolCalls(m.tool_calls, state.expectedToolCalls)
+  )
 }
 
 function matchPrefix(
@@ -549,9 +606,18 @@ export function commitDeltaTurn(
     }
     return
   }
+  if (done.prefix_len <= 0 || done.prefix_hash === "") {
+    // The reply is complete, but the proxy stored nothing. Forget the prefix,
+    // the checkpoints and the media: the next turn sends all of them again.
+    if (prev) {
+      resetSessionPrefixAndMedia(prev)
+      prev.inFlight = false
+      prev.cacheDurable = done.cache_durable
+    }
+    return
+  }
   const sentFingerprints = messages.map(messageFingerprint)
-  const sentMedia = prev ? new Set(prev.sentMedia) : new Set<string>()
-  for (const hash of opts.uploadedMediaHashes ?? []) sentMedia.add(hash)
+  const sentMedia = new Map([...(prev?.sentMedia ?? []), ...(opts.uploadedMedia ?? [])])
 
   const checkpoints = prev ? new Map(prev.checkpoints) : new Map<number, string>()
   if (opts.matchedPrefixLen === 0) {
@@ -573,7 +639,7 @@ export function commitDeltaTurn(
     serverPrefixLen: done.prefix_len,
     sentFingerprints,
     expectedAssistantText: opts.expectedAssistantText,
-    expectedToolCallIds: opts.expectedToolCallIds,
+    expectedToolCalls: opts.expectedToolCalls,
     sentMedia,
     inFlight: false,
     dirty: false,
@@ -686,7 +752,7 @@ function buildSurfaceRequest(
     turnId,
     fullMessages: chatBody.messages as unknown[],
     matchedPrefixLen: envelope.prefix_len,
-    uploadedMediaHashes: envelope.media.map((m) => m.sha256),
+    uploadedMedia: new Map(envelope.media.map((m) => [m.sha256, m.media_type])),
     holdsInFlightLock: opts.holdsInFlightLock,
   })
 
@@ -806,7 +872,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     const isFork = pending?.isFork ?? false
     let deltaDone: DeltaDone | undefined
     let streamedText = ""
-    const streamedToolIds = new Map<number, string>()
+    const streamedToolCalls = new Map<number, StreamedToolCall>()
     let committed = false
 
     async function* observedChunks(): AsyncIterable<OpenAIChatChunk> {
@@ -819,11 +885,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
           streamedText += delta.content
         }
         if (Array.isArray(delta?.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            if (typeof tc.id === "string" && tc.id.length > 0 && !streamedToolIds.has(tc.index)) {
-              streamedToolIds.set(tc.index, tc.id)
-            }
-          }
+          for (const tc of delta.tool_calls) addToolCallDelta(streamedToolCalls, tc)
         }
         yield chunk
       }
@@ -852,14 +914,14 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
         if (deltaDone) {
           const fullMessages =
             pending?.fullMessages ?? (buildOpenAIChatBody(req, model).messages as unknown[])
-          const expectedToolCallIds = [...streamedToolIds.entries()]
-            .sort((a, b) => a[0] - b[0])
-            .map(([index, id]) => id || `call_${index}`)
+          const expectedToolCalls = [...streamedToolCalls.values()].sort(
+            (a, b) => a.index - b.index,
+          )
           commitDeltaTurn(sessionId, fullMessages, deltaDone, {
-            uploadedMediaHashes: pending?.uploadedMediaHashes,
+            uploadedMedia: pending?.uploadedMedia,
             matchedPrefixLen: pending?.matchedPrefixLen,
             expectedAssistantText: streamedText,
-            expectedToolCallIds,
+            expectedToolCalls,
           })
           committed = true
         } else {

@@ -18,7 +18,10 @@ import {
 
 const PROVIDER_ID = "generic-endpoint"
 
-/** Proxy code of a turn that cannot fit in the cache. The same request fails again. */
+/**
+ * Older proxies only: a turn that does not fit in the cache. The same request
+ * fails again. A new proxy completes the turn and stores nothing.
+ */
 export const CACHE_CAPACITY = "cache_capacity"
 
 /** Core tag of a stream that closed with no terminal event. */
@@ -27,8 +30,8 @@ export const TERMINAL_LESS_TAG = "stream_closed_without_terminal"
 /** A permanent `cache_capacity` error. `source` says where the proxy reported it. */
 export function cacheCapacityError(source: string, detail: string): ProviderError {
   const err = new ProviderError(
-    `Delta proxy ${source} ${CACHE_CAPACITY}: this turn does not fit in the proxy cache, and the same request will fail again. ` +
-      `Raise the proxy cache limits or shorten the conversation. Proxy message: ${detail}`,
+    `Delta proxy ${source} ${CACHE_CAPACITY}: this proxy version cannot complete a turn that it cannot store, and the same request will fail again. ` +
+      `Update the delta proxy. Proxy message: ${detail}`,
     PROVIDER_ID,
     { code: CACHE_CAPACITY },
   )

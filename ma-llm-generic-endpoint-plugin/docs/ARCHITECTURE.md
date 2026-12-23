@@ -54,7 +54,7 @@ Source of truth files:
                        v                                                 v
 ┌────────────────────────────────────────────┐    ┌────────────────────────────────────────────┐
 │ translateOpenAIChatStream(observedChunks)  │    │ delta.done Captured After [DONE]           │
-│   tracks streamedText + streamedToolIds    │    │   commitDeltaTurn -> update session state  │
+│   tracks streamedText + streamedToolCalls  │    │   commitDeltaTurn -> update session state  │
 │   yields CanonicalEvent stream to host     │    │   missing / abort -> markDeltaDirty        │
 └────────────────────────────────────────────┘    └────────────────────────────────────────────┘
 ```
@@ -126,14 +126,14 @@ Because the delta proxy forwards to arbitrary upstream models whose exact parame
 
 ### Canonical Hashing, Base64 Normalization, and Media References
 
-The client mirrors the proxy's canonicalization rules byte for byte so local prefix checks stay aligned with the server:
+The client never computes the proxy `prefix_hash`. It only sends back the value of the last `delta.done`. Its own fingerprints check that the sent history did not change:
 
 1. `canonicalJson(v)`: serializes arrays in order and objects with sorted keys, omits keys whose value is `undefined`, emits `null` for non-property `undefined`, and adds no whitespace.
 2. `parseDataImageUrl(url)`: requires a `data:` prefix and a `;base64,` separator. Extracts `mediaType` and normalizes the payload via `normalizeBase64`, which removes all whitespace (`/\s+/g`) and pads with `=` to a multiple of 4 to match Rust `STANDARD.decode`. Computes `sha256` as bare 64-character lowercase hex over the decoded image bytes (`sha256Base64`).
-3. `hashableMessage(msg)`: deep-clones the message and replaces each `image_url` content part that holds a `data:` URL with `{ type: "image", sha256 }`.
-4. `prefixHash(messages)` and `messageFingerprint(msg)`: compute `sha256Hex(canonicalJson(...))` over `messages.map(hashableMessage)` or one `hashableMessage(msg)` respectively.
-5. `collectMedia(messages, alreadySent?)`: scans only the outgoing tail slice (`messages.slice(matched.prefixLen)`), extracts `{ sha256, media_type, data_b64 }` entries for `data:` `image_url` parts, and skips any hash already in `alreadySent` (`state.sentMedia`) or already collected in the same turn.
-6. `toRefMessages(messages)`: deep-clones the outgoing tail slice and rewrites each `data:` `image_url` part to `{ type: "image_ref", sha256 }` or `{ type: "image_ref", sha256, detail }` when `image_url.detail` is defined. Non-`data:` image URLs pass through unchanged.
+3. `hashableMessage(msg)`: deep-clones the message and replaces only the `url` of each `data:` `image_url` part, with `{ media_type, sha256 }`. All other fields stay, so a changed `detail` or media type is a change.
+4. `messageFingerprint(msg)`: `sha256Hex(canonicalJson(hashableMessage(msg)))`.
+5. `collectMedia(messages, alreadySent?)`: scans only the outgoing tail slice (`messages.slice(matched.prefixLen)`), extracts `{ sha256, media_type, data_b64 }` entries for `data:` `image_url` parts, and skips media that `alreadySent` (`state.sentMedia`) holds with the same media type, or that the same turn already collected. The same bytes with a new media type go again, because an older proxy uses the type of the last upload.
+6. `toRefMessages(messages)`: deep-clones the outgoing tail slice and rewrites each `data:` `image_url` part to `{ type: "image_ref", sha256, media_type }`, plus `detail` when `image_url.detail` is defined. Proxy v0.1.1 reads only `sha256` and `detail` and ignores `media_type`. Non-`data:` image URLs pass through unchanged.
 
 `buildDeltaEnvelope` calls `buildOpenAIChatBody(req, model)` first, matches the prefix, extracts tail media and ref messages, and returns the `DeltaEnvelope` with `canon: 1`, `session_id`, `turn_id`, `prefix_hash`, `prefix_len`, `replace_from: null`, `messages` (tail), `media`, remaining chat body fields, `model`, and `stream: true`.
 
@@ -146,7 +146,7 @@ The client mirrors the proxy's canonicalization rules byte for byte so local pre
   │   Wire envelope   : prefix_len=0, messages=[sys, u1(image_ref:imgA)], media=[imgA]           │
   │   Proxy response  : streams a1 chunks -> [DONE] -> delta.done(prefix_len=3, hash=H3)         │
   │   commitDeltaTurn : serverPrefixLen=3, hash=H3, sentFingerprints=[fp(sys), fp(u1)],          │
-  │                     expectedAssistantText/ToolCallIds, sentMedia={imgA}, checkpoints={3:H3}  │
+  │                     expectedAssistantText/ToolCalls, sentMedia={imgA}, checkpoints={3:H3}    │
   └──────────────────────────────────────────────────────────────────────────────────────────────┘
                                                   |
                                                   v
@@ -183,18 +183,18 @@ The client mirrors the proxy's canonicalization rules byte for byte so local pre
 
 Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `resolveSessionId(req, ctx.sessionId)` (`ctx.sessionId.trim()` > `req.metadata?.sessionId?.trim()` > `"default"`). Per-request in-flight metadata lives in a `WeakMap<CanonicalRequest, PendingDeltaTurn>`.
 
-| Field                   | Type                    | Role                                                                                                                  |
-| ----------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `serverPrefixHash`      | `string`                | Server `prefix_hash` returned in the last `delta.done`.                                                               |
-| `serverPrefixLen`       | `number`                | Server `prefix_len` returned in the last `delta.done`.                                                                |
-| `sentFingerprints`      | `string[]`              | Local `messageFingerprint` values of `reqMessages[0..L)` sent on the last committed turn.                             |
-| `expectedAssistantText` | `string \| undefined`   | Concatenated `delta.content` observed during the last turn, checked on the appended assistant turn.                   |
-| `expectedToolCallIds`   | `string[] \| undefined` | Observed `delta.tool_calls` ids sorted by `index` (fallback `call_${index}`), checked on the appended assistant turn. |
-| `sentMedia`             | `Set<string>`           | Decoded-byte sha256 hashes confirmed uploaded to this session.                                                        |
-| `inFlight`              | `boolean`               | `true` while a primary turn holds the session lock.                                                                   |
-| `dirty`                 | `boolean`               | `true` after stream error, abort, missing `delta.done`, or request failure. Forces `prefix_len: 0` on the next turn.  |
-| `checkpoints`           | `Map<number, string>`   | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                     |
-| `cacheDurable`          | `boolean \| undefined`  | `cache_durable` of the last `delta.done`. `false`: RAM only. `undefined`: an older proxy. Recorded only, not shown.   |
+| Field                   | Type                              | Role                                                                                                                                                       |
+| ----------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverPrefixHash`      | `string`                          | Server `prefix_hash` returned in the last `delta.done`.                                                                                                    |
+| `serverPrefixLen`       | `number`                          | Server `prefix_len` returned in the last `delta.done`.                                                                                                     |
+| `sentFingerprints`      | `string[]`                        | Local `messageFingerprint` values of `reqMessages[0..L)` sent on the last committed turn.                                                                  |
+| `expectedAssistantText` | `string \| undefined`             | Concatenated `delta.content` observed during the last turn, checked on the appended assistant turn.                                                        |
+| `expectedToolCalls`     | `StreamedToolCall[] \| undefined` | `delta.tool_calls` joined with the rules of the proxy and sorted by `index`, checked on the appended assistant turn.                                       |
+| `sentMedia`             | `Map<string, string>`             | Media confirmed uploaded to this session: decoded-byte sha256 to the last uploaded media type.                                                             |
+| `inFlight`              | `boolean`                         | `true` while a primary turn holds the session lock.                                                                                                        |
+| `dirty`                 | `boolean`                         | `true` after stream error, abort, missing `delta.done`, request failure, or a reply that the proxy did not store. Forces `prefix_len: 0` on the next turn. |
+| `checkpoints`           | `Map<number, string>`             | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                                                          |
+| `cacheDurable`          | `boolean \| undefined`            | `cache_durable` of the last `delta.done`. `false`: RAM only. `undefined`: an older proxy. Recorded only, not shown.                                        |
 
 ### Prefix Matching, Assistant Verification, and Rewind Checkpoints
 
@@ -203,11 +203,17 @@ Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `r
 1. If `state` is absent, `state.dirty` is `true`, or `state.serverPrefixLen <= 0`, returns `{ prefixLen: 0, prefixHash: "" }`.
 2. Checks the current head: if `messages.length >= state.serverPrefixLen`, `sentLen <= messages.length`, and every message in `messages[0..sentLen)` matches `state.sentFingerprints`, accepts either:
    a. Exact length match (`serverPrefixLen === sentLen`), or
-   b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact `tool_calls[].id` list equality against `expectedToolCallIds`, and exact text equality against `expectedAssistantText`.
+   b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact text equality against `expectedAssistantText`, and the same tool calls as `expectedToolCalls`: position, id, name, and arguments. Arguments are compared as parsed JSON, so key order and spaces do not count. Arguments that do not parse (also an empty string) are different.
 3. If head matching fails (for example after a conversation rewind), sorts `state.checkpoints` by `cpLen` descending and picks the longest `cpLen` where `0 < cpLen <= messages.length`, `cpLen <= sentLen`, and `messages[0..cpLen)` matches `state.sentFingerprints`.
 4. Otherwise falls back to `{ prefixLen: 0, prefixHash: "" }` (full resend).
 
+The check only selects the prefix of the one request, so it cannot loop. The next `delta.done` gives a new head.
+
 On `commitDeltaTurn`, when `matchedPrefixLen === 0`, all stale checkpoints are cleared before inserting `done.prefix_len -> done.prefix_hash`. When `matchedPrefixLen > 0`, checkpoints with `key > matchedPrefixLen` (abandoned future branches) are pruned. `checkpoints` evicts oldest entries when size exceeds `MAX_CHECKPOINTS_PER_SESSION` (`32`).
+
+### Reply Not Stored (`prefix_len` 0)
+
+A proxy that cannot store a complete reply sends `delta.done` with `prefix_len: 0`, `prefix_hash: ""` and `cache_durable: false`. The client keeps the reply. `commitDeltaTurn` clears the prefix, the checkpoints and `sentMedia`, and sets `dirty`. The next turn sends the full history with all media. A fork commits nothing, so this answer on a fork does not change the primary session.
 
 ### Session LRU Eviction and Concurrent `:fork:` Isolation
 
@@ -216,7 +222,7 @@ On `commitDeltaTurn`, when `matchedPrefixLen === 0`, all stale checkpoints are c
 
 ## Retry Allowlist (`onRetryableError`)
 
-`conflictCode(status, body)` extracts `parsed?.error?.code ?? parsed?.error?.type ?? "http_${status}"` from the JSON response body. `openAIChatDeltaCodec.onRetryableError` allows inline retries strictly for the four delta-proxy conflicts below (bounded by `MAX_INLINE_RETRIES = 2` in `adapter.ts`):
+`conflictCode(status, body)` extracts `parsed?.error?.code ?? parsed?.error?.type ?? "http_${status}"` from the JSON response body. `openAIChatDeltaCodec.onRetryableError` allows inline retries strictly for the four delta-proxy conflicts below (bounded by `MAX_INLINE_RETRIES = 2` in `adapter.ts`). Only older proxies send `turn_in_flight`. A new proxy waits, then serves the turn and stores nothing:
 
 |                HTTP Status | Error Code        | Condition       | Action Taken                                                                                                                                          |
 | -------------------------: | ----------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -231,16 +237,16 @@ Because non-delta `422` responses (such as upstream schema or parameter validati
 
 ## Cache Errors and Incomplete Streams (`delta-errors.ts`)
 
-The codec puts a core error class on each failure. Core decides on the repeat. The codec has no retry loop for these errors.
+The codec puts a core error class on each failure. Core decides on the repeat. The codec has no retry loop for these errors. Only older proxies send `503 cache_unavailable` and `507 cache_capacity`: a new proxy completes the turn and stores nothing.
 
-| Failure                                                    | Class       | Effect in core                                                                                            |
-| ---------------------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------- |
-| `503 cache_unavailable`                                    | `transient` | Retry with backoff.                                                                                       |
-| `507 cache_capacity`, or an SSE frame with that code       | `permanent` | The run stops as `waiting`. The message says to raise the proxy cache limits or shorten the conversation. |
-| SSE `error` frame: a rate limit, or not transient in core  | From core   | `classifyUpstreamError` decides, for example `insufficient_quota` is `permanent`.                         |
-| SSE `error` frame with any other code                      | `transient` | Retry on the mid-stream curve: at least 1 s, exponential, 60 s ceiling. Core has no attempt limit.        |
-| EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`.  |
-| EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                       |
+| Failure                                                    | Class       | Effect in core                                                                                           |
+| ---------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| `503 cache_unavailable`                                    | `transient` | Retry with backoff.                                                                                      |
+| `507 cache_capacity`, or an SSE frame with that code       | `permanent` | The run stops as `waiting`. The message says to update the delta proxy.                                  |
+| SSE `error` frame: a rate limit, or not transient in core  | From core   | `classifyUpstreamError` decides, for example `insufficient_quota` is `permanent`.                        |
+| SSE `error` frame with any other code                      | `transient` | Retry on the mid-stream curve: at least 1 s, exponential, 60 s ceiling. Core has no attempt limit.       |
+| EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`. |
+| EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                      |
 
 An SSE `error` frame arrives after the provider ran, so each repeat can be a billed call. A stream with only one of `finish_reason` and `delta.done` is complete: a plain passthrough sends no `delta.done`, and some upstreams send no `finish_reason`.
 
@@ -255,4 +261,4 @@ Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta
 2. **CRLF/LF line framing and buffer cap:** Decodes chunks with `TextDecoder({ stream: true })`, enforces `MAX_SSE_BUFFER_LENGTH` (5 MiB, throwing `stream_error` on overflow), splits on `\n`, strips optional trailing `\r`, and processes lines starting with `data:`. Flushes any remaining decoder bytes and parses a final unterminated line at EOF.
 3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. An object with a non-null `error` throws `deltaFrameError`. All other parsed JSON objects yield as `OpenAIChatChunk` into `observedChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
 4. **Early-exit cancellation:** Tracks `let eof = false`, set only when `reader.read()` returns `{ done: true }`. In `finally`, if `!eof` (consumer break, abort, or error), calls `await reader.cancel()` (which propagates to the underlying stream through `replayStream.cancel`) and always calls `reader.releaseLock()`.
-5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `observedChunks()` accumulates `streamedText` and `streamedToolIds` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.
+5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `observedChunks()` accumulates `streamedText` and `streamedToolCalls` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.

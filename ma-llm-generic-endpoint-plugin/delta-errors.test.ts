@@ -160,7 +160,7 @@ afterEach(() => {
   }
 })
 
-describe("delta cache errors before the headers", () => {
+describe("cache errors of older proxies before the headers", () => {
   it("507 cache_capacity stops the run and names the cause and the remedy", async () => {
     const { error, calls } = await runTurn(reply(errorBody("cache_capacity"), 507))
     expect(calls).toBe(1)
@@ -168,7 +168,7 @@ describe("delta cache errors before the headers", () => {
     expect(error?.message).toContain("507")
     expect(error?.message).toContain("cache_capacity")
     expect(error?.message).toContain("proxy detail")
-    expect(error?.message).toMatch(/raise the proxy cache limits or shorten the conversation/i)
+    expect(error?.message).toMatch(/update the delta proxy/i)
   })
 
   it("503 cache_unavailable stays transient", async () => {
@@ -223,7 +223,7 @@ describe("delta SSE error frames", () => {
     const { error } = await runTurn(reply(sse(TEXT, STOP, "[DONE]", errorBody("cache_capacity"))))
     expect(loopDecision(error)).toMatchObject({ kind: "stop", outcome: "waiting" })
     expect(error?.code).toBe("cache_capacity")
-    expect(error?.message).toMatch(/raise the proxy cache limits or shorten the conversation/i)
+    expect(error?.message).toMatch(/update the delta proxy/i)
   })
 
   it("reads an error frame with no final newline", async () => {

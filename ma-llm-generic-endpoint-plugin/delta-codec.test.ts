@@ -5,7 +5,6 @@
  * canned delta SSE stream (chat chunks, `[DONE]`, then `delta.done`).
  */
 
-import { createHash } from "node:crypto"
 import { gzipSync } from "node:zlib"
 
 import { beforeEach, describe, expect, it } from "bun:test"
@@ -31,7 +30,6 @@ import {
   getDeltaSession,
   messageFingerprint,
   openAIChatDeltaCodec,
-  prefixHash,
   sha256Hex,
   validateDeltaRequest,
 } from "./delta-codec.ts"
@@ -159,12 +157,10 @@ describe("delta codec helpers", () => {
     )
   })
 
-  it("prefixHash is the sha256 of the canonical JSON of the messages", () => {
-    const messages = [{ role: "user", content: "hello" }]
-    const expected = createHash("sha256").update(canonicalJson(messages), "utf8").digest("hex")
-    expect(prefixHash(messages)).toBe(expected)
-    expect(prefixHash(messages)).toHaveLength(64)
-    expect(messageFingerprint(messages[0])).toBe(sha256Hex(canonicalJson(messages[0])))
+  it("messageFingerprint is the sha256 of the canonical JSON of the message", () => {
+    const message = { role: "user", content: "hello" }
+    expect(messageFingerprint(message)).toBe(sha256Hex(canonicalJson(message)))
+    expect(messageFingerprint(message)).toHaveLength(64)
   })
 
   it("conflictCode reads error.code and falls back to http_<status>", () => {
@@ -203,7 +199,7 @@ describe("buildDeltaEnvelope", () => {
         messageFingerprint(body.messages[0]),
         messageFingerprint(body.messages[1]),
       ],
-      sentMedia: new Set<string>(),
+      sentMedia: new Map<string, string>(),
       inFlight: false,
       dirty: false,
       checkpoints: new Map<number, string>(),
@@ -219,7 +215,7 @@ describe("buildDeltaEnvelope", () => {
       serverPrefixHash: "abc",
       serverPrefixLen: 1,
       sentFingerprints: [messageFingerprint(body.messages[0])],
-      sentMedia: new Set<string>(),
+      sentMedia: new Map<string, string>(),
       inFlight: false,
       dirty: true,
       checkpoints: new Map<number, string>(),
