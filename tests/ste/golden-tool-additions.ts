@@ -218,13 +218,6 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
     tool: "Computer",
     addedProperties: [
       {
-        name: "includeMenuBar",
-        schema: {
-          type: "boolean",
-          description: "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`.",
-        },
-      },
-      {
         name: "sequence",
         schema: {
           type: "array",
@@ -233,7 +226,7 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
             additionalProperties: true,
           },
           description:
-            "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id.",
+            "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`.",
         },
       },
       {
@@ -248,7 +241,8 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
         schema: {
           type: "string",
           enum: ["element", "gone", "title", "focused"],
-          description: "For `wait`: condition to wait for. Use `find` or `windows` filters.",
+          description:
+            "For `wait`: the condition. Use `find` filters. For `title`, use `windowId`, not `el`.",
         },
       },
       {
@@ -308,21 +302,14 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           "mouse",
           "type",
           "key",
-          "keypress",
           "screenshot",
           "targets",
           "wait",
           "batch",
         ],
       },
-      {
-        property: "format",
-        from: ["path", "base64"],
-        to: ["path", "base64", "json", "text", "interactive"],
-      },
     ],
-    reason:
-      "ma-computer-use P0-3 and compact snapshot: add `wait` and `batch` actions, snapshot `format` values, `includeMenuBar`, and wait/batch params",
+    reason: "ma-computer-use P0-3: add the `wait` and `batch` actions and their params",
     date: "2026-12-23",
   },
 ]

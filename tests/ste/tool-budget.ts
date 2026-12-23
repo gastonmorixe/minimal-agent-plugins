@@ -85,9 +85,8 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  * words (M4 texts), and the isolation text drops ", with the same prompt
  * cache" (S5 step 0, -5): 7592 to 7617 words.
  *
- * 2026-12-23 Computer P0-3 and compact snapshot (`wait`, `batch`, `sequence`,
- * `stopOnError`, `for`, `timeoutMs`, `pollMs`, `includeMenuBar`, `format`,
- * `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
+ * 2026-12-23 Computer P0-3 (`wait`, `batch`, `sequence`, `stopOnError`, `for`,
+ * `timeoutMs`, `pollMs`, `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
  */
 export const TOOL_BLOCK_WORDS = 7709
 
@@ -464,7 +463,7 @@ export const RAISES: readonly Raise[] = [
     to: 911,
     date: "2026-12-23",
     reason:
-      "Computer P0-3 and compact snapshot: add `wait` and `batch` actions (`sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`), `includeMenuBar`, snapshot `format` modes, and multi-action `windowId` text (819 to 911)",
+      "Computer P0-3: add `wait` and `batch` actions (`sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`), the ref rules of a batch, and a `windowId` text that names each action that uses it (819 to 911)",
   },
 ]
 
@@ -553,7 +552,7 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     to: 7709,
     date: "2026-12-23",
     reason:
-      "Computer P0-3 and compact snapshot: Computer 819 to 911 (+92 words for `wait`, `batch`, `sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`, `includeMenuBar`, `format`, `windowId`). See the RAISES row",
+      "Computer P0-3: Computer 819 to 911 (+92 words for `wait`, `batch`, `sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`, `windowId`). See the RAISES row",
   },
 ]
 

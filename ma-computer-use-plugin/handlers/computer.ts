@@ -25,7 +25,7 @@
 
 import { spawn } from "node:child_process"
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 
 import {
   createSessionLeaseHandle,
@@ -61,11 +61,14 @@ import { type ExtractResult, extractHelper, isCompiledHost } from "../lib/embedd
 import { isSourceCheckout, missingHelperText, REBUILD_HINT } from "../lib/missing-helper.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
 import {
+  type DraftResult,
   dim,
+  errorBody,
   isErrorBody,
   red,
   renderContent,
-  screenshotAttachments,
+  screenshotImage,
+  sealResult,
   summarize,
 } from "../lib/render.ts"
 import { isMutatingRequest, type Route, validateToolInput } from "../lib/routes.ts"
@@ -243,6 +246,8 @@ export interface HandlerDeps {
   budgetMs?: number
   /** Override sleep for `wait` tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** Override the random id of the lines around untrusted text for tests. */
+  frameId?: () => string
 }
 
 /** Injectable dependencies for {@link recoverWithDeps}. */
@@ -276,7 +281,7 @@ const handler = async (ctx: TUIContext): Promise<TUIResult> => {
   return runWithDeps(ctx, {})
 }
 
-function abortedResult(signal: AbortSignal, sock: string): TUIResult {
+function abortedResult(signal: AbortSignal, sock: string): DraftResult {
   if (isAbortTimeoutError(signal.reason)) {
     recordTimeout(sock)
     return {
@@ -307,18 +312,25 @@ function failureReason(e: unknown): string {
  * The result of a call that stopped after a mutating request went out (H-03).
  * It never has an `infraError`, because core would run the same input again.
  */
-function possiblyRanResult(header: string, reason: string, partial?: BatchPartial): TUIResult {
+function possiblyRanResult(header: string, reason: string, partial?: BatchPartial): DraftResult {
   if (!partial) {
+    const advice = "The operation possibly ran. Read the state of the app before you try again."
     return {
       kind: "tool_result",
-      content: `Computer: ${reason}. The operation possibly ran. Read the state of the app before you try again.`,
+      screenText: true,
+      notice: advice,
+      content: renderContent({ ok: false, error: `${reason}. ${advice}` }),
       is_error: true,
       displayHeader: red(header),
     }
   }
-  const error = `${reason}. The batch stopped, and its last operation possibly ran. Read the state of the app before you try again. \`results\` gives the steps that ran. Do not send those steps again.`
+  const advice =
+    "The batch stopped, and its last operation possibly ran. Read the state of the app before you try again. `results` gives the steps that ran. Do not send those steps again."
+  const error = `${reason}. ${advice}`
   return {
     kind: "tool_result",
+    screenText: true,
+    notice: advice,
     content: renderContent({ ok: false, error, ...withoutOk(partial.body) }),
     is_error: true,
     ...(partial.attachments.length > 0 ? { attachments: partial.attachments } : {}),
@@ -327,17 +339,25 @@ function possiblyRanResult(header: string, reason: string, partial?: BatchPartia
   }
 }
 
+/** The default screenshot folder of the helper (`Paths.defaultShotDir` in Swift). */
+function defaultShotDir(env: Record<string, string | undefined>): string {
+  // The helper reads an empty CUD_DIR as not set.
+  return join(supportDir({ ...env, CUD_DIR: env.CUD_DIR || undefined }), "screenshots")
+}
+
 function withoutOk({ ok: _ok, ...rest }: BatchPartial["body"]): Omit<BatchPartial["body"], "ok"> {
   return rest
 }
 
 /** The result of a call that used its time budget and sent no mutating request. */
-function budgetResult(budgetMs: number, partial?: BatchPartial): TUIResult {
+function budgetResult(budgetMs: number, partial?: BatchPartial): DraftResult {
   const lead = `the time limit of this call (${budgetMs / 1000} s) is used`
   if (partial && partial.body.results.length > 0) {
     const error = `${lead}. The batch stopped before the next step.`
     return {
       kind: "tool_result",
+      screenText: true,
+      notice: error,
       content: renderContent({ ok: false, error, ...withoutOk(partial.body) }),
       is_error: true,
       ...(partial.attachments.length > 0 ? { attachments: partial.attachments } : {}),
@@ -376,8 +396,12 @@ function applyLeaseTouch(
   }
 }
 
-/** Test-injectable inner. */
+/** Test-injectable inner. Each result goes through the untrusted-text rules (H-10). */
 export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<TUIResult> {
+  return sealResult(await runCall(ctx, deps), ctx.sideband, deps.frameId)
+}
+
+async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult> {
   if (ctx.trigger.type !== "tool") {
     return { kind: "tool_result", content: "Computer: wrong trigger type", is_error: true }
   }
@@ -516,7 +540,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   }
 
   /** The result of a call that `ctx.abort` stopped. */
-  const stoppedByAbort = (partial?: BatchPartial): TUIResult => {
+  const stoppedByAbort = (partial?: BatchPartial): DraftResult => {
     if (!mutationSent) return abortedResult(ctx.abort, sock)
     const timedOut = isAbortTimeoutError(ctx.abort.reason)
     if (timedOut) recordTimeout(sock)
@@ -528,7 +552,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   }
 
   /** The result of a request that gave no answer. */
-  const requestFailed = (e: unknown, partial?: BatchPartial): TUIResult => {
+  const requestFailed = (e: unknown, partial?: BatchPartial): DraftResult => {
     if (ctx.abort?.aborted) return stoppedByAbort(partial)
     const hang = e instanceof HelperTimeoutError && e.timeoutMs >= MIN_HANG_PROOF_MS
     const count = hang ? recordTimeout(sock) : 0
@@ -558,11 +582,12 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     route: Route,
     body: unknown,
     partial?: BatchPartial,
-  ): TUIResult => {
+  ): DraftResult => {
     const count = recordTimeout(sock)
     if (mutationSent) return possiblyRanResult(header, summarize(route, body), partial)
     return {
       kind: "tool_result",
+      screenText: true,
       content: renderContent(body),
       is_error: true,
       infraError: "capture_timeout",
@@ -577,6 +602,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     const orchestratorDeps = {
       socketFetch,
       paths: { cwd: ctx.cwd },
+      shotDir: defaultShotDir(env),
       now,
       deadline,
       ...(ctx.abort ? { signal: ctx.abort } : {}),
@@ -590,6 +616,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
         if (!w.isError) resetConsecutiveTimeouts(sock)
         return {
           kind: "tool_result",
+          screenText: true,
           content: renderContent(w.body),
           is_error: w.isError,
           displayHeader: w.isError ? red("wait") : dim("wait"),
@@ -618,6 +645,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
       if (!b.isError) resetConsecutiveTimeouts(sock)
       return {
         kind: "tool_result",
+        screenText: true,
         content: renderContent(b.body),
         is_error: b.isError,
         ...(b.attachments.length > 0 ? { attachments: b.attachments } : {}),
@@ -642,15 +670,27 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   if (!isErr) {
     resetConsecutiveTimeouts(sock)
   }
-  const attachments =
-    !isErr && v.route === "screenshot" ? screenshotAttachments(res.body, deps.readFile) : []
+  const resBody = isErr ? errorBody(res.status, res.body) : res.body
+  const shot =
+    !isErr && v.route === "screenshot"
+      ? screenshotImage(
+          resBody,
+          [v.body.outputDir, defaultShotDir(env)].filter((d) => typeof d === "string"),
+          deps.readFile,
+        )
+      : undefined
+  const body =
+    shot?.warning === undefined
+      ? resBody
+      : { ...(resBody as Record<string, unknown>), imageWarning: shot.warning }
   return {
     kind: "tool_result",
-    content: renderContent(res.body),
+    screenText: true,
+    content: renderContent(body),
     is_error: isErr,
-    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(shot?.image ? { attachments: [shot.image] } : {}),
     displayHeader: isErr ? red(v.route) : dim(v.route),
-    displayFooter: dim(summarize(v.route, res.body)),
+    displayFooter: dim(summarize(v.route, resBody)),
   }
 }
 

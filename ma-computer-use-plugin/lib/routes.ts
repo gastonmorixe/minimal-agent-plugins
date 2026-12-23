@@ -95,9 +95,6 @@ export const SCREENSHOT_MODES = ["screen", "area", "window", "app"] as const
 /** The `screenshot` formats that the daemon knows. */
 export const SCREENSHOT_FORMATS = ["path", "base64"] as const
 
-/** The `snapshot` output formats that the daemon knows. */
-export const SNAPSHOT_FORMATS = ["json", "text", "interactive"] as const
-
 /** The conditions that `wait` supports. */
 export const WAIT_CONDITIONS = ["element", "gone", "title", "focused"] as const
 
@@ -111,6 +108,38 @@ export const DEFAULT_WAIT_TIMEOUT_MS = 5_000
 export const MIN_WAIT_POLL_MS = 50
 export const MAX_WAIT_POLL_MS = 1_000
 export const DEFAULT_WAIT_POLL_MS = 150
+
+/** The integer fields with a range, and the range (H-09). The daemon has the same bounds. */
+const FIELD_BOUNDS: ReadonlyArray<readonly [field: string, min: number, max: number]> = [
+  ["clicks", 1, 3],
+  ["steps", 1, 100],
+  ["holdMs", 0, 5000],
+  ["maxDepth", 1, 50],
+  ["maxNodes", 1, 5000],
+]
+
+/** The maximum characters (code points) of one `type` call. */
+export const MAX_TEXT_CHARS = 10_000
+
+/** Keys that can change the prototype of a copied object (H-02). */
+export const BLOCKED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"])
+
+/**
+ * The keys that a `batch` step accepts: each manifest property of one action,
+ * and the `ref` shorthand. `lib/manifest.test.ts` compares it with the manifest.
+ */
+const STEP_KEYS: ReadonlySet<string> = new Set(
+  `action ref pid bundleId maxDepth maxNodes visibleOnly flatten role title identifier
+  valueContains limit el axAction value op x y toX toY button clicks steps dy dx text combo key
+  modifiers holdMs mode w h display displayId windowId maxSize cursor format for
+  timeoutMs pollMs outputDir prompt pane`.split(/\s+/),
+)
+
+/** The error text of the first bad key of one `batch` step, or null. */
+function stepKeyError(step: Record<string, unknown>): string | null {
+  const bad = Object.keys(step).find((k) => !STEP_KEYS.has(k))
+  return bad === undefined ? null : `has an unknown key '${bad}'. No step ran.`
+}
 
 /** The minimum `maxSize` (long edge, in pixels) that the daemon accepts. */
 export const MIN_MAX_SIZE = 64
@@ -227,6 +256,7 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(o)) {
     if (k === "action") continue
+    if (BLOCKED_KEYS.has(k)) return { ok: false, error: `${action}: the key '${k}' is not allowed` }
     if (v !== undefined && v !== null) body[k] = v
   }
 
@@ -240,20 +270,27 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
     }
   if (body.el !== undefined && !STR(body.el))
     return { ok: false, error: `${action}: 'el' must be a non-empty string` }
-  if (body.includeMenuBar !== undefined && typeof body.includeMenuBar !== "boolean")
-    return { ok: false, error: `${action}: includeMenuBar must be a boolean` }
+  // The daemon does not read this field. An error is better than no effect.
+  if (body.includeMenuBar !== undefined)
+    return { ok: false, error: `${action}: includeMenuBar is not supported. Remove it.` }
+  if (action !== "batch") {
+    for (const [field, min, max] of FIELD_BOUNDS) {
+      if (body[field] !== undefined && !INT_IN(body[field], min, max))
+        return {
+          ok: false,
+          error: `${action}: ${field} must be an integer from ${min} to ${max}.`,
+        }
+    }
+  }
 
   // Per-action required-field checks.
   switch (action) {
     case "snapshot":
-      if (
-        body.format !== undefined &&
-        (typeof body.format !== "string" ||
-          !(SNAPSHOT_FORMATS as readonly string[]).includes(body.format))
-      )
+      // The daemon does not read `format` for a snapshot.
+      if (body.format !== undefined)
         return {
           ok: false,
-          error: `snapshot: format '${String(body.format)}' is not known. Use ${SNAPSHOT_FORMATS.join(", ")}.`,
+          error: "snapshot: format is not supported. Remove it. It is only for screenshot.",
         }
       break
     case "elementAtPoint":
@@ -275,6 +312,11 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       break
     case "type":
       if (typeof body.text !== "string") return { ok: false, error: "type requires 'text'" }
+      if (body.text.length > MAX_TEXT_CHARS && Array.from(body.text).length > MAX_TEXT_CHARS)
+        return {
+          ok: false,
+          error: `type: text must have 0 to ${MAX_TEXT_CHARS} characters. Send it in parts.`,
+        }
       break
     case "key":
     case "keypress":
@@ -282,9 +324,9 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
         return { ok: false, error: "key requires 'combo' (e.g. cmd+c) or 'key' (e.g. return)" }
       break
     case "mouse": {
+      body.op ??= "move"
       const op = body.op
-      if (op !== undefined && typeof op !== "string")
-        return { ok: false, error: "mouse 'op' must be a string" }
+      if (typeof op !== "string") return { ok: false, error: "mouse 'op' must be a string" }
       const needsXY = [
         "move",
         "click",
@@ -296,7 +338,7 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
         "up",
         "drag",
       ]
-      if (typeof op === "string" && needsXY.includes(op)) {
+      if (needsXY.includes(op)) {
         if (!NUM(body.x) || !NUM(body.y))
           return { ok: false, error: `mouse ${op} requires numeric x and y` }
       }
@@ -355,14 +397,19 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
           ok: false,
           error: `wait title does not accept 'el'. Use windowId. ${TARGETS_HINT}`,
         }
+      // `focused` reads the one element with the keyboard input of the Mac.
+      if (cond === "focused") {
+        const bad = ["bundleId", "windowId", "el"].find((k) => body[k] !== undefined)
+        if (bad !== undefined)
+          return {
+            ok: false,
+            error: `wait focused does not accept '${bad}'. Use pid, role, title, identifier or valueContains.`,
+          }
+      }
       break
     }
     case "batch": {
-      const rawSeq = Array.isArray(body.sequence)
-        ? body.sequence
-        : Array.isArray(body.steps)
-          ? body.steps
-          : null
+      const rawSeq = Array.isArray(body.sequence) ? body.sequence : null
       if (!rawSeq || rawSeq.length === 0)
         return { ok: false, error: "batch requires a non-empty 'sequence' array of steps." }
       if (rawSeq.length > MAX_BATCH_STEPS)
@@ -380,9 +427,9 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
           return { ok: false, error: `batch step ${i} cannot nest 'batch'.` }
         if (!isRoute(stepAction))
           return { ok: false, error: `batch step ${i} has unknown action '${stepAction}'.` }
+        const keyError = stepKeyError(step as Record<string, unknown>)
+        if (keyError) return { ok: false, error: `batch step ${i} ${keyError}` }
       }
-      body.sequence = rawSeq
-      delete body.steps
       break
     }
     default:

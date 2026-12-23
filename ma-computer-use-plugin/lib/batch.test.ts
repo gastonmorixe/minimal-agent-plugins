@@ -2,12 +2,12 @@
  * Unit tests for P0-3: universal `batch` (multi-step execution, `$prev`/`$N`
  * ref chaining, screenshot attachment forwarding, compact output) and
  * TS-polled `wait` (`element`, `gone`, `title`, `focused`, timeout, abort),
- * plus `windowId`/`el`/`snapshot format`/`includeMenuBar` route validation.
+ * plus `windowId` and `el` route validation.
  *
  * @module lib/batch.test
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -21,8 +21,10 @@ import { renderContent, summarize } from "./render.ts"
 import { MAX_BATCH_STEPS, validateToolInput } from "./routes.ts"
 import type { TUIContext } from "./types.ts"
 
-const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02])
-const PNG_BASE64 = Buffer.from(PNG_BYTES).toString("base64")
+/** A full PNG of 1 x 1 pixel. */
+const PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+const PNG_BYTES = new Uint8Array(Buffer.from(PNG_BASE64, "base64"))
 
 let dir = ""
 beforeEach(() => {
@@ -60,14 +62,12 @@ function makeFakeClock(): {
   }
 }
 
-describe("route validation for windowId, el, snapshot format, wait and batch", () => {
-  test("accepts windowId, el, format and includeMenuBar on targeted actions", () => {
+describe("route validation for windowId, el, wait and batch", () => {
+  test("accepts windowId and el on targeted actions", () => {
     const snap = validateToolInput({
       action: "snapshot",
       windowId: 1234,
       el: "e1",
-      format: "text",
-      includeMenuBar: false,
     })
     expect(snap.ok).toBe(true)
 
@@ -82,9 +82,6 @@ describe("route validation for windowId, el, snapshot format, wait and batch", (
 
     const badWindow = validateToolInput({ action: "find", windowId: 0 })
     expect(badWindow.ok).toBe(false)
-
-    const badMenu = validateToolInput({ action: "find", includeMenuBar: "yes" })
-    expect(badMenu.ok).toBe(false)
   })
 
   test("validates wait parameters and filter requirements", () => {
@@ -115,17 +112,6 @@ describe("route validation for windowId, el, snapshot format, wait and batch", (
       }).ok,
     ).toBe(false)
     expect(validateToolInput({ action: "batch", sequence: [{ action: "nope" }] }).ok).toBe(false)
-
-    // Also accepts `steps` alias when an array is passed.
-    const alias = validateToolInput({
-      action: "batch",
-      steps: [{ action: "ping" }],
-    })
-    expect(alias.ok).toBe(true)
-    if (alias.ok) {
-      expect(Array.isArray(alias.body.sequence)).toBe(true)
-      expect(alias.body.steps).toBeUndefined()
-    }
   })
 })
 
@@ -309,7 +295,8 @@ describe("executeBatch and runWithDeps integration", () => {
   })
 
   test("collapses find -> AXScrollToVisible -> AXPress -> wait -> screenshot into 1 call with attachments", async () => {
-    const shotPath = join(dir, "after.png")
+    mkdirSync(join(dir, "screenshots"))
+    const shotPath = join(dir, "screenshots", "after.png")
     writeFileSync(shotPath, PNG_BYTES)
     let ensureCalls = 0
     const seen: Array<{ route: string; body: Record<string, unknown> }> = []

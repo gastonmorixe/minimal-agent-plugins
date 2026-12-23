@@ -258,6 +258,31 @@ describe("integer ids and sizes (review R3, R10)", () => {
   })
 })
 
+describe("input bounds (H-09)", () => {
+  const cases: Array<[Record<string, unknown>, string, number, number]> = [
+    [{ action: "mouse", op: "click", x: 1, y: 2 }, "clicks", 1, 3],
+    [{ action: "mouse", op: "drag", x: 1, y: 2, toX: 3, toY: 4 }, "steps", 1, 100],
+    [{ action: "key", key: "a" }, "holdMs", 0, 5000],
+    [{ action: "snapshot" }, "maxDepth", 1, 50],
+    [{ action: "snapshot" }, "maxNodes", 1, 5000],
+  ]
+  for (const [input, field, min, max] of cases) {
+    test(`${field} is an integer from ${min} to ${max}, and the error gives the range`, () => {
+      for (const bad of [min - 1, max + 1, min + 0.5, String(min)])
+        expect(errorOf({ ...input, [field]: bad })).toContain(
+          `${field} must be an integer from ${min} to ${max}`,
+        )
+      for (const good of [min, max])
+        expect(validateToolInput({ ...input, [field]: good }).ok).toBe(true)
+    })
+  }
+  test("text has a maximum of 10000 characters, and an emoji is one character", () => {
+    expect(errorOf({ action: "type", text: "a".repeat(10_001) })).toContain("0 to 10000")
+    expect(validateToolInput({ action: "type", text: "a".repeat(10_000) }).ok).toBe(true)
+    expect(validateToolInput({ action: "type", text: "\u{1F600}".repeat(10_000) }).ok).toBe(true)
+  })
+})
+
 describe("outputDir (review R6)", () => {
   const paths = { cwd: "/work/repo", home: "/Users/me" }
   const dirOf = (outputDir: string, p: PathContext = paths): unknown => {

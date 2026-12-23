@@ -8,7 +8,7 @@
  * @module lib/screenshot-attachments.test
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -16,12 +16,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { dispose, resetConsecutiveTimeouts, runWithDeps } from "../handlers/computer.ts"
 
-import { screenshotAttachments } from "./render.ts"
+import { screenshotImage } from "./render.ts"
 import type { TUIContext } from "./types.ts"
 
-/** Minimal valid PNG signature + IHDR bytes for attachment tests. */
-const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
-const PNG_BASE64 = Buffer.from(PNG_BYTES).toString("base64")
+/** A full PNG of 1 x 1 pixel. */
+const PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+const PNG_BYTES = new Uint8Array(Buffer.from(PNG_BASE64, "base64"))
 
 let dir = ""
 beforeEach(() => {
@@ -45,36 +46,30 @@ function makeCtx(input: Record<string, unknown>): TUIContext {
   } as unknown as TUIContext
 }
 
-describe("screenshotAttachments", () => {
+describe("screenshotImage", () => {
   test("decodes base64 PNG payload into an image/png attachment", () => {
-    const out = screenshotAttachments({
-      mode: "window",
-      windowId: 42,
-      title: "Safari",
-      base64: PNG_BASE64,
-      width: 100,
-      height: 80,
-    })
-    expect(out).toHaveLength(1)
-    expect(out[0]?.mimeType).toBe("image/png")
-    expect(out[0]?.label).toContain("window 42")
-    expect(out[0]?.bytes).toEqual(PNG_BYTES)
+    const shot = { mode: "window", windowId: 42, title: "Safari", base64: PNG_BASE64 }
+    const { image } = screenshotImage(shot, [])
+    expect(image?.mimeType).toBe("image/png")
+    expect(image?.label).toContain("window 42")
+    expect(image?.bytes).toEqual(PNG_BYTES)
   })
 
   test("reads PNG bytes from disk when path is present", () => {
     const shotPath = join(dir, "shot.png")
     writeFileSync(shotPath, PNG_BYTES)
-    const out = screenshotAttachments({ mode: "screen", display: 0, path: shotPath })
-    expect(out).toHaveLength(1)
-    expect(out[0]?.mimeType).toBe("image/png")
-    expect(out[0]?.label).toBe(shotPath)
-    expect(out[0]?.bytes).toEqual(PNG_BYTES)
+    const { image } = screenshotImage({ mode: "screen", display: 0, path: shotPath }, [dir])
+    expect(image?.mimeType).toBe("image/png")
+    expect(image?.label).toBe(shotPath)
+    expect(image?.bytes).toEqual(PNG_BYTES)
   })
 
-  test("returns empty array when file does not exist or body has an error", () => {
-    expect(screenshotAttachments({ path: join(dir, "missing.png") })).toEqual([])
-    expect(screenshotAttachments({ error: "capture failed", base64: PNG_BASE64 })).toEqual([])
-    expect(screenshotAttachments(null)).toEqual([])
+  test("gives a warning and no image when the file or the body is missing", () => {
+    for (const body of [{ path: join(dir, "missing.png") }, null]) {
+      const r = screenshotImage(body, [dir])
+      expect(r.image).toBeUndefined()
+      expect(r.warning).toContain("not attached")
+    }
   })
 })
 
@@ -87,7 +82,8 @@ describe("runWithDeps screenshot attachments", () => {
   })
 
   test("attaches PNG bytes on format:path screenshot", async () => {
-    const shotPath = join(dir, "captured.png")
+    mkdirSync(join(dir, "screenshots"))
+    const shotPath = join(dir, "screenshots", "captured.png")
     writeFileSync(shotPath, PNG_BYTES)
     const res = await runWithDeps(makeCtx({ action: "screenshot", mode: "screen" }), {
       ...baseDeps(),

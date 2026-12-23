@@ -12,10 +12,12 @@
 
 import type { DaemonResponse, SocketFetch } from "./client.ts"
 import { HelperTimeoutError, isCaptureTimeoutBody } from "./client.ts"
-import { isErrorBody, screenshotAttachments, summarize } from "./render.ts"
+import { errorBody, isErrorBody, screenshotImage, summarize, withoutBase64 } from "./render.ts"
 import {
+  BLOCKED_KEYS,
   DEFAULT_WAIT_POLL_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
+  isMutatingRequest,
   type PathContext,
   type Route,
   validateToolInput,
@@ -34,8 +36,11 @@ const REF_FIELDS = ["el", "ref", "windowId", "pid", "x", "y", "toX", "toY"] as c
 /** Segment parser for `.prop` and `[index]` path tokens. */
 const SEGMENT_RE = /\.([A-Za-z_]\w*)|\[(\d+)\]/g
 
-/** Prototype-chain keys blocked during ref path traversal. */
-const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"])
+/** The place of a failed step in the prior bodies. A ref to it always fails (H-02). */
+const FAILED_STEP = Symbol("failed step")
+
+/** The maximum images of one `batch` result (H-08). */
+const MAX_BATCH_IMAGES = 3
 
 export interface ResolveOk {
   ok: true
@@ -48,21 +53,70 @@ export interface ResolveErr {
 export type ResolveResult = ResolveOk | ResolveErr
 
 /**
+ * The computed `center` of a body part with `bbox: [x, y, w, h]`: `x + w/2`
+ * and `y + h/2`. Null when a value is missing or the area is zero.
+ */
+function centerOf(part: unknown): [number, number] | null {
+  const bbox = asRecord(part)?.bbox
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) return null
+  const [x, y, w, h] = bbox as [number, number, number, number]
+  return w > 0 && h > 0 ? [x + w / 2, y + h / 2] : null
+}
+
+/** The part of a body that a short `$prev.center` reads, in the order of `$prev.el`. */
+function primaryBox(body: unknown): unknown {
+  const rec = asRecord(body)
+  if (!rec || rec.bbox !== undefined) return body
+  return asRecord(rec.element) ?? (Array.isArray(rec.matches) ? rec.matches[0] : body)
+}
+
+/** The step index of a ref. */
+function refIndex(anchor: string | undefined, stepCount: number): number {
+  return anchor === "prev" ? stepCount - 1 : Number(anchor)
+}
+
+/** The last step that can move the UI. Coordinates from an older step are not safe. */
+export interface MovingStep {
+  index: number
+  action: string
+}
+
+/** A ref path that reads coordinates. */
+const COORDINATE_RE = /\.(?:center|bbox)(?![A-Za-z0-9_])/
+
+/**
  * Resolve a `$prev...` or `$N...` path against prior step bodies.
  *
  * @param results - Raw daemon response bodies from prior completed steps.
  * @param expr - Full reference expression, e.g. `$prev.matches[0].el`.
+ * @param moved - The last step that can move the UI. A `center` or `bbox`
+ *   from a step before it fails, because a click there can hit a wrong element.
  */
-export function resolveRefPath(results: readonly unknown[], expr: string): ResolveResult {
+export function resolveRefPath(
+  results: readonly unknown[],
+  expr: string,
+  moved?: MovingStep,
+): ResolveResult {
   const m = EXACT_REF_RE.exec(expr)
   if (!m) return { ok: false, error: `invalid ref '${expr}'` }
 
   const anchor = m[1]
-  const idx = anchor === "prev" ? results.length - 1 : Number(anchor)
+  const idx = refIndex(anchor, results.length)
   if (!Number.isInteger(idx) || idx < 0 || idx >= results.length) {
     return {
       ok: false,
       error: `unresolved ref '${expr}' (no step at index ${idx})`,
+    }
+  }
+
+  if (results[idx] === FAILED_STEP) {
+    return { ok: false, error: `unresolved ref '${expr}' (step ${idx} failed)` }
+  }
+
+  if (moved && moved.index > idx && COORDINATE_RE.test(m[2] ?? "")) {
+    return {
+      ok: false,
+      error: `unresolved ref '${expr}' (step ${moved.index} (${moved.action}) possibly moved the UI after step ${idx}). Run \`find\` again first.`,
     }
   }
 
@@ -71,8 +125,8 @@ export function resolveRefPath(results: readonly unknown[], expr: string): Resol
     if (el !== undefined) return { ok: true, value: el }
   }
 
-  let cur: unknown = results[idx]
   const tail = m[2] ?? ""
+  let cur: unknown = tail.startsWith(".center") ? primaryBox(results[idx]) : results[idx]
   SEGMENT_RE.lastIndex = 0
   let seg = SEGMENT_RE.exec(tail)
   while (seg !== null) {
@@ -81,6 +135,15 @@ export function resolveRefPath(results: readonly unknown[], expr: string): Resol
     }
     if (seg[1] !== undefined) {
       const key = seg[1]
+      if (key === "center" && !Object.hasOwn(cur, key)) {
+        const center = centerOf(cur)
+        if (!center) {
+          return { ok: false, error: `unresolved ref '${expr}' (no bbox with an area)` }
+        }
+        cur = center
+        seg = SEGMENT_RE.exec(tail)
+        continue
+      }
       if (BLOCKED_KEYS.has(key) || !Object.hasOwn(cur as object, key)) {
         return { ok: false, error: `unresolved ref '${expr}' (missing '${key}')` }
       }
@@ -110,12 +173,16 @@ export function resolveRefPath(results: readonly unknown[], expr: string): Resol
 export function resolveStepRefs(
   step: Record<string, unknown>,
   results: readonly unknown[],
+  moved?: MovingStep,
 ): { ok: true; resolved: Record<string, unknown> } | { ok: false; error: string } {
+  if (step.ref !== undefined && step.ref !== null && typeof step.ref !== "string") {
+    return { ok: false, error: "ref: must be a string" }
+  }
   const resolved = { ...step }
   for (const field of REF_FIELDS) {
     const value = resolved[field]
     if (typeof value !== "string" || !value.startsWith("$")) continue
-    const r = resolveRefPath(results, value)
+    const r = resolveRefPath(results, value, moved)
     if (!r.ok) return { ok: false, error: `${field}: ${r.error}` }
     if (typeof r.value !== "string" && typeof r.value !== "number") {
       return { ok: false, error: `${field}: ref '${value}' does not give a string or a number` }
@@ -152,6 +219,8 @@ export interface OrchestratorDeps {
   signal?: AbortSignal
   paths?: PathContext
   readFile?: (path: string) => Uint8Array
+  /** The default screenshot folder of the helper. */
+  shotDir?: string
   /** Monotonic clock in ms. Default: `performance.now`. */
   now?: () => number
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
@@ -181,7 +250,6 @@ function buildFindFilter(body: Record<string, unknown>): Record<string, unknown>
     "windowId",
     "el",
     "limit",
-    "includeMenuBar",
   ]) {
     if (body[k] !== undefined) out[k] = body[k]
   }
@@ -235,6 +303,18 @@ function pickCandidateWindows(
   return typeof body.windowId === "number" ? wins.filter((w) => w.windowId === body.windowId) : wins
 }
 
+/**
+ * True when the window or the app of a `wait gone` does not exist, so its
+ * elements are gone too. The helper gives "app not found" with no code. With no
+ * target it means only that no app is in front now, and that is not proof.
+ */
+function isTargetGone(filter: Record<string, unknown>, resBody: unknown): boolean {
+  const rec = asRecord(resBody)
+  if (rec?.code === "target_gone") return true
+  const named = ["pid", "bundleId", "windowId", "el"].some((k) => filter[k] !== undefined)
+  return named && rec?.error === "app not found"
+}
+
 /** The shortest time limit of one `wait` poll request. */
 const MIN_POLL_REQUEST_MS = 100
 
@@ -245,9 +325,11 @@ const OWNER_LOOKUP_LIMIT = 10_000
  * Poll Swift AX routes from TypeScript until a condition holds or `timeoutMs`
  * expires. Never sleeps on the Swift daemon queue.
  *
- * A 400 or 403 answer stops the wait at once. Each other error, also a poll
- * with no answer, is transient: the wait continues, and the timeout error
- * includes the last one (H-04).
+ * A 400 or 403 answer stops the wait at once: the same request always gives it
+ * again. Each other error, also a poll with no answer, is transient: the wait
+ * continues, and the timeout error includes the last one (H-04). 409, 429 and
+ * 500 are transient because a UI that changes, the rate limit and a busy
+ * helper can each give them for a short time.
  */
 export async function executeWait(
   body: Record<string, unknown>,
@@ -309,10 +391,10 @@ export async function executeWait(
       return null
     }
     if (!isErrorBody(res.status, res.body)) return res
-    if (cond === "gone" && asRecord(res.body)?.code === "target_gone") {
+    if (cond === "gone" && isTargetGone(body, res.body)) {
       return { status: 200, body: { matches: [] } }
     }
-    errors.last = extractErrorText(res.body, res.status)
+    errors.last = String(errorBody(res.status, res.body).error)
     if (res.status === 400 || res.status === 403) errors.fatal = res
     return null
   }
@@ -435,6 +517,8 @@ export interface BatchStepSummary {
   summary: string
   error?: string
   el?: string
+  /** The reason why the image of a screenshot is not attached (H-08). */
+  imageWarning?: string
 }
 
 /** The model-facing body of a `batch` result. */
@@ -478,12 +562,6 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-function extractErrorText(body: unknown, status: number): string {
-  const rec = asRecord(body)
-  if (rec && typeof rec.error === "string") return rec.error
-  return `status ${status}`
-}
-
 /**
  * Execute a validated `batch` sequence in order, resolving `$prev`/`$N` refs
  * between steps, forwarding screenshot attachments, and stopping on the first
@@ -500,6 +578,9 @@ export async function executeBatch(
   const rawBodies: unknown[] = []
   const results: BatchStepSummary[] = []
   const attachments: ToolAttachment[] = []
+  /** The step summary of each entry in `attachments`. */
+  const imageSteps: BatchStepSummary[] = []
+  let moved: MovingStep | undefined
   let lastBody: unknown = null
   let failed = false
 
@@ -522,6 +603,18 @@ export async function executeBatch(
     })
   }
 
+  /** Add an image. Only the last images stay, and each other step gets a warning. */
+  const addImage = (step: BatchStepSummary, image: ToolAttachment): void => {
+    attachments.push(image)
+    imageSteps.push(step)
+    if (attachments.length <= MAX_BATCH_IMAGES) return
+    attachments.shift()
+    const dropped = imageSteps.shift()
+    if (dropped) {
+      dropped.imageWarning = `The image is not attached: a batch gives only the last ${MAX_BATCH_IMAGES} images.`
+    }
+  }
+
   for (let i = 0; i < sequence.length; i++) {
     if (deps.signal?.aborted) return { kind: "aborted", partial: partial() }
     if (deps.deadline !== undefined && now() >= deps.deadline) {
@@ -531,19 +624,18 @@ export async function executeBatch(
     const rawStep = sequence[i] as Record<string, unknown>
     const rawAction = typeof rawStep.action === "string" ? rawStep.action : "unknown"
 
-    const resolved = resolveStepRefs(rawStep, rawBodies)
+    const resolved = resolveStepRefs(rawStep, rawBodies, moved)
     const v = resolved.ok ? validateToolInput(resolved.resolved, deps.paths) : resolved
     if (!v.ok || v.route === "batch") {
       const msg = !v.ok ? v.error : "nested batch is not allowed"
       addFailure(i, rawAction, msg)
       lastBody = { error: `step ${i} (${rawAction}): ${msg}` }
-      rawBodies.push(lastBody)
+      rawBodies.push(FAILED_STEP)
       failed = true
       if (stopOnError) break
       continue
     }
 
-    let stepStatus = 200
     let stepBody: unknown
     let stepErr = false
 
@@ -554,22 +646,22 @@ export async function executeBatch(
           addFailure(i, v.route, "canceled")
           return { kind: "aborted", partial: partial() }
         }
-        stepStatus = w.status
         stepBody = w.body
         stepErr = w.isError
       } else {
+        // A failed request possibly moved the UI too.
+        if (isMutatingRequest(v.route, v.body)) moved = { index: i, action: v.route }
         const res = await deps.socketFetch(
           v.route,
           v.body,
           deps.signal ? { signal: deps.signal } : undefined,
         )
+        stepErr = isErrorBody(res.status, res.body)
+        stepBody = stepErr ? errorBody(res.status, res.body) : res.body
         if (isCaptureTimeoutBody(res.body)) {
-          addFailure(i, v.route, extractErrorText(res.body, res.status))
+          addFailure(i, v.route, String(errorBody(res.status, res.body).error))
           return { kind: "capture_timeout", route: v.route, body: res.body, partial: partial() }
         }
-        stepStatus = res.status
-        stepBody = res.body
-        stepErr = isErrorBody(res.status, res.body)
       }
     } catch (error) {
       addFailure(i, v.route, "no answer from the helper")
@@ -578,22 +670,29 @@ export async function executeBatch(
         : { kind: "failed", error, partial: partial() }
     }
 
-    rawBodies.push(stepBody)
-    lastBody = stepBody
-
-    if (!stepErr && v.route === "screenshot") {
-      attachments.push(...screenshotAttachments(stepBody, deps.readFile))
-    }
+    const shot =
+      !stepErr && v.route === "screenshot"
+        ? screenshotImage(
+            stepBody,
+            [v.body.outputDir, deps.shotDir].filter((d) => typeof d === "string"),
+            deps.readFile,
+          )
+        : undefined
+    lastBody = withoutBase64(stepBody)
+    rawBodies.push(stepErr ? FAILED_STEP : lastBody)
 
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
-    results.push({
+    const summary: BatchStepSummary = {
       index: i,
       action: v.route,
       ok: !stepErr,
       summary: summarize(v.route, stepBody),
-      ...(stepErr ? { error: extractErrorText(stepBody, stepStatus) } : {}),
+      ...(stepErr ? { error: String(asRecord(stepBody)?.error) } : {}),
       ...(el !== undefined ? { el } : {}),
-    })
+      ...(shot?.warning !== undefined ? { imageWarning: shot.warning } : {}),
+    }
+    results.push(summary)
+    if (shot?.image) addImage(summary, shot.image)
 
     if (stepErr) {
       failed = true

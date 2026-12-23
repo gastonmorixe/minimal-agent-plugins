@@ -20,6 +20,7 @@ import type {
   ToolRecoveryContext,
   ToolRecoveryResult,
 } from "@minimal-agent/core/plugin-api/types/plugin"
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 export type {
   PluginLogger,
@@ -61,6 +62,8 @@ export interface TUIContext {
   stdin: NodeJS.ReadStream
   stderr: NodeJS.WriteStream
   log?: PluginLogger
+  /** The session sideband API. An old core and most tests do not give it. */
+  sideband?: Pick<SidebandApi, "neutralize">
 }
 
 export type TUIResult =
@@ -75,6 +78,8 @@ export type TUIResult =
       attachments?: ReadonlyArray<ToolAttachment | ToolAttachmentWire>
       /** Machine-readable infrastructure error code triggering core's bounded `recover()` hook. */
       infraError?: string
+      /** Source facts. Core wraps `content` in a `tool-result` envelope with them. */
+      envelope?: Readonly<Record<string, string | number | boolean>>
     }
   | { kind: "rendered"; ansi: string }
   | { kind: "interactive_result"; value: unknown }

@@ -529,7 +529,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "Necessary. Start with `ping` or `perms`. Then use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.\n- `keypress`: the same as `key`.",
+                "description": "Necessary. Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.",
                 "enum": [
                   "ping",
                   "perms",
@@ -547,7 +547,6 @@
                   "mouse",
                   "type",
                   "key",
-                  "keypress",
                   "screenshot",
                   "targets",
                   "wait",
@@ -560,7 +559,7 @@
                 "type": "string"
               },
               "bundleId": {
-                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid` (also for `targets` and `screenshot`). For `type`, `key`, `keypress` and `mouse`, the tool first moves the app to the front.",
+                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid` (also for `targets` and `screenshot`). For `type`, `key` and `mouse`, the tool first moves the app to the front.",
                 "type": "string"
               },
               "button": {
@@ -577,7 +576,7 @@
                 "type": "number"
               },
               "combo": {
-                "description": "For `key` and `keypress`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`.",
+                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`.",
                 "type": "string"
               },
               "cursor": {
@@ -601,7 +600,7 @@
                 "type": "number"
               },
               "el": {
-                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). A window `el` from `windows` also selects the window for a `window` screenshot. After a UI change, the tool gives the error 409 for this id. Then use `snapshot` again.",
+                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). A window `el` from `windows` also selects the window for a `window` screenshot. For `stale:true` or the code `stale_element` after a UI change, use `find` or `snapshot` again.",
                 "type": "string"
               },
               "flatten": {
@@ -609,7 +608,7 @@
                 "type": "boolean"
               },
               "for": {
-                "description": "For `wait`: condition to wait for. Use `find` or `windows` filters.",
+                "description": "For `wait`: the condition. Use `find` filters. For `title`, use `windowId`, not `el`.",
                 "enum": [
                   "element",
                   "gone",
@@ -619,13 +618,10 @@
                 "type": "string"
               },
               "format": {
-                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only. For `snapshot`: `json`, `text` or `interactive`.",
+                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
                 "enum": [
                   "path",
-                  "base64",
-                  "json",
-                  "text",
-                  "interactive"
+                  "base64"
                 ],
                 "type": "string"
               },
@@ -634,19 +630,15 @@
                 "type": "number"
               },
               "holdMs": {
-                "description": "For `key` and `keypress`: the time to hold the key down, in milliseconds. The default is 0.",
+                "description": "For `key`: the time to hold the key down, in milliseconds. The default is 0.",
                 "type": "number"
               },
               "identifier": {
                 "description": "For `find`: the full `AXIdentifier`. Apps frequently do not set it.",
                 "type": "string"
               },
-              "includeMenuBar": {
-                "description": "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`.",
-                "type": "boolean"
-              },
               "key": {
-                "description": "For `key` and `keypress`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
+                "description": "For `key`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
                 "type": "string"
               },
               "limit": {
@@ -676,7 +668,7 @@
                 "type": "string"
               },
               "modifiers": {
-                "description": "For `key` and `keypress`: the modifiers to hold, `cmd`, `shift`, `alt`, `ctrl` or `fn`.",
+                "description": "For `key`: the modifiers to hold, `cmd`, `shift`, `alt`, `ctrl` or `fn`.",
                 "items": {
                   "type": "string"
                 },
@@ -727,7 +719,7 @@
                 "type": "string"
               },
               "sequence": {
-                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id.",
+                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`.",
                 "items": {
                   "additionalProperties": true,
                   "type": "object"
@@ -778,7 +770,7 @@
                 "type": "number"
               },
               "windowId": {
-                "description": "The window id from `targets` or `windows`, for `activate`, `snapshot`, `find`, `mouse`, `key`, `type`, `wait` or `screenshot`.",
+                "description": "The window id from `targets` or `windows`. For `activate`, `snapshot`, `find`, `wait` (not `focused`) and `screenshot`: the window to use. For `mouse`, `type` and `key`, the tool first moves the window to the front.",
                 "type": "number"
               },
               "x": {
@@ -2464,7 +2456,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "Necessary. Start with `ping` or `perms`. Then use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.\n- `keypress`: the same as `key`.",
+                "description": "Necessary. Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.",
                 "enum": [
                   "ping",
                   "perms",
@@ -2482,7 +2474,6 @@
                   "mouse",
                   "type",
                   "key",
-                  "keypress",
                   "screenshot",
                   "targets",
                   "wait",
@@ -2495,7 +2486,7 @@
                 "type": "string"
               },
               "bundleId": {
-                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid` (also for `targets` and `screenshot`). For `type`, `key`, `keypress` and `mouse`, the tool first moves the app to the front.",
+                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid` (also for `targets` and `screenshot`). For `type`, `key` and `mouse`, the tool first moves the app to the front.",
                 "type": "string"
               },
               "button": {
@@ -2512,7 +2503,7 @@
                 "type": "number"
               },
               "combo": {
-                "description": "For `key` and `keypress`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`.",
+                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`.",
                 "type": "string"
               },
               "cursor": {
@@ -2536,7 +2527,7 @@
                 "type": "number"
               },
               "el": {
-                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). A window `el` from `windows` also selects the window for a `window` screenshot. After a UI change, the tool gives the error 409 for this id. Then use `snapshot` again.",
+                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). A window `el` from `windows` also selects the window for a `window` screenshot. For `stale:true` or the code `stale_element` after a UI change, use `find` or `snapshot` again.",
                 "type": "string"
               },
               "flatten": {
@@ -2544,7 +2535,7 @@
                 "type": "boolean"
               },
               "for": {
-                "description": "For `wait`: condition to wait for. Use `find` or `windows` filters.",
+                "description": "For `wait`: the condition. Use `find` filters. For `title`, use `windowId`, not `el`.",
                 "enum": [
                   "element",
                   "gone",
@@ -2554,13 +2545,10 @@
                 "type": "string"
               },
               "format": {
-                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only. For `snapshot`: `json`, `text` or `interactive`.",
+                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
                 "enum": [
                   "path",
-                  "base64",
-                  "json",
-                  "text",
-                  "interactive"
+                  "base64"
                 ],
                 "type": "string"
               },
@@ -2569,19 +2557,15 @@
                 "type": "number"
               },
               "holdMs": {
-                "description": "For `key` and `keypress`: the time to hold the key down, in milliseconds. The default is 0.",
+                "description": "For `key`: the time to hold the key down, in milliseconds. The default is 0.",
                 "type": "number"
               },
               "identifier": {
                 "description": "For `find`: the full `AXIdentifier`. Apps frequently do not set it.",
                 "type": "string"
               },
-              "includeMenuBar": {
-                "description": "For `snapshot` and `find`: include `AXMenuBar`. The default is `false`.",
-                "type": "boolean"
-              },
               "key": {
-                "description": "For `key` and `keypress`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
+                "description": "For `key`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
                 "type": "string"
               },
               "limit": {
@@ -2611,7 +2595,7 @@
                 "type": "string"
               },
               "modifiers": {
-                "description": "For `key` and `keypress`: the modifiers to hold, `cmd`, `shift`, `alt`, `ctrl` or `fn`.",
+                "description": "For `key`: the modifiers to hold, `cmd`, `shift`, `alt`, `ctrl` or `fn`.",
                 "items": {
                   "type": "string"
                 },
@@ -2662,7 +2646,7 @@
                 "type": "string"
               },
               "sequence": {
-                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Use `$prev.el` or `$0.matches[0].el` to give a previous id.",
+                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`.",
                 "items": {
                   "additionalProperties": true,
                   "type": "object"
@@ -2713,7 +2697,7 @@
                 "type": "number"
               },
               "windowId": {
-                "description": "The window id from `targets` or `windows`, for `activate`, `snapshot`, `find`, `mouse`, `key`, `type`, `wait` or `screenshot`.",
+                "description": "The window id from `targets` or `windows`. For `activate`, `snapshot`, `find`, `wait` (not `focused`) and `screenshot`: the window to use. For `mouse`, `type` and `key`, the tool first moves the window to the front.",
                 "type": "number"
               },
               "x": {
