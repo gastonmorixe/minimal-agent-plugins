@@ -141,7 +141,7 @@ describe("ref chaining (resolveRefPath and resolveStepRefs)", () => {
     expect(resolveRefPath(results, "$1.matches[0].bbox[1]")).toEqual({ ok: true, value: 20 })
   })
 
-  test("interpolates embedded refs and shorthand ref field", () => {
+  test("resolves the shorthand ref field and keeps an embedded ref as literal text", () => {
     const r = resolveStepRefs(
       {
         action: "perform",
@@ -157,7 +157,8 @@ describe("ref chaining (resolveRefPath and resolveStepRefs)", () => {
       expect(r.resolved.el).toBe("e42")
       expect(r.resolved.ref).toBeUndefined()
       expect(r.resolved.windowId).toBe(777)
-      expect(r.resolved.note).toBe("title=Bloomberg")
+      expect(r.resolved.note).toContain(".windows[0].title")
+      expect(r.resolved.note).not.toContain("Bloomberg")
     }
   })
 
@@ -231,6 +232,7 @@ describe("executeWait", () => {
                 {
                   el: "w77",
                   windowId: 77,
+                  pid: 70, // the owner lookup reads it from `targets`
                   title: calls < 2 ? "Start Page" : "Bloomberg Markets",
                 },
               ],

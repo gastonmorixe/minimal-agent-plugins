@@ -10,8 +10,8 @@
  * @module lib/batch
  */
 
-import type { SocketFetch } from "./client.ts"
-import { isCaptureTimeoutBody } from "./client.ts"
+import type { DaemonResponse, SocketFetch } from "./client.ts"
+import { HelperTimeoutError, isCaptureTimeoutBody } from "./client.ts"
 import { isErrorBody, screenshotAttachments, summarize } from "./render.ts"
 import {
   DEFAULT_WAIT_POLL_MS,
@@ -25,8 +25,11 @@ import type { ToolAttachment } from "./types.ts"
 /** Pattern matching a full ref token such as `$prev.el` or `$0.matches[0].el`. */
 const EXACT_REF_RE = /^\$(prev|\d+)((?:\.[A-Za-z_]\w*|\[\d+\])*)$/
 
-/** Pattern matching embedded ref tokens inside a larger string. */
-const EMBEDDED_REF_RE = /\$(prev|\d+)((?:\.[A-Za-z_]\w*|\[\d+\])*)/g
+/**
+ * The only step fields that can hold a ref (H-01). All other fields, for
+ * example `text`, `value` and `title`, keep their literal text.
+ */
+const REF_FIELDS = ["el", "ref", "windowId", "pid", "x", "y", "toX", "toY"] as const
 
 /** Segment parser for `.prop` and `[index]` path tokens. */
 const SEGMENT_RE = /\.([A-Za-z_]\w*)|\[(\d+)\]/g
@@ -63,6 +66,11 @@ export function resolveRefPath(results: readonly unknown[], expr: string): Resol
     }
   }
 
+  if (m[2] === ".el") {
+    const el = extractPrimaryEl(results[idx])
+    if (el !== undefined) return { ok: true, value: el }
+  }
+
   let cur: unknown = results[idx]
   const tail = m[2] ?? ""
   SEGMENT_RE.lastIndex = 0
@@ -93,62 +101,27 @@ export function resolveRefPath(results: readonly unknown[], expr: string): Resol
   return { ok: true, value: cur }
 }
 
-/** Recursively resolve ref tokens inside a step parameter value. */
-function resolveValue(value: unknown, results: readonly unknown[]): ResolveResult {
-  if (typeof value === "string") {
-    if (EXACT_REF_RE.test(value)) {
-      return resolveRefPath(results, value)
-    }
-    if (!value.includes("$")) return { ok: true, value }
-    let err: string | null = null
-    const replaced = value.replace(EMBEDDED_REF_RE, (full) => {
-      if (err !== null) return full
-      const r = resolveRefPath(results, full)
-      if (!r.ok) {
-        err = r.error
-        return full
-      }
-      return String(r.value)
-    })
-    if (err !== null) return { ok: false, error: err }
-    return { ok: true, value: replaced }
-  }
-
-  if (Array.isArray(value)) {
-    const out: unknown[] = []
-    for (const item of value) {
-      const r = resolveValue(item, results)
-      if (!r.ok) return r
-      out.push(r.value)
-    }
-    return { ok: true, value: out }
-  }
-
-  if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const r = resolveValue(v, results)
-      if (!r.ok) return r
-      out[k] = r.value
-    }
-    return { ok: true, value: out }
-  }
-
-  return { ok: true, value }
-}
-
 /**
- * Resolve all `$prev` / `$N` references in a single `batch` step object.
+ * Resolve the `$prev` / `$N` references of a single `batch` step object.
  *
- * Also supports shorthand `ref` (mapped into `el` when `el` is not set).
+ * Only a {@link REF_FIELDS} value that is one full ref token resolves. Also
+ * supports shorthand `ref` (mapped into `el` when `el` is not set).
  */
 export function resolveStepRefs(
   step: Record<string, unknown>,
   results: readonly unknown[],
 ): { ok: true; resolved: Record<string, unknown> } | { ok: false; error: string } {
-  const r = resolveValue(step, results)
-  if (!r.ok) return r
-  const resolved = { ...(r.value as Record<string, unknown>) }
+  const resolved = { ...step }
+  for (const field of REF_FIELDS) {
+    const value = resolved[field]
+    if (typeof value !== "string" || !value.startsWith("$")) continue
+    const r = resolveRefPath(results, value)
+    if (!r.ok) return { ok: false, error: `${field}: ${r.error}` }
+    if (typeof r.value !== "string" && typeof r.value !== "number") {
+      return { ok: false, error: `${field}: ref '${value}' does not give a string or a number` }
+    }
+    resolved[field] = r.value
+  }
   if (resolved.ref !== undefined) {
     if (resolved.el === undefined && typeof resolved.ref === "string") {
       resolved.el = resolved.ref
@@ -179,8 +152,11 @@ export interface OrchestratorDeps {
   signal?: AbortSignal
   paths?: PathContext
   readFile?: (path: string) => Uint8Array
+  /** Monotonic clock in ms. Default: `performance.now`. */
   now?: () => number
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** The end of the call budget, on the `now` clock. Default: no limit. */
+  deadline?: number
 }
 
 export type WaitOutcome =
@@ -245,26 +221,33 @@ function hasFocusedFilter(body: Record<string, unknown>): boolean {
   )
 }
 
+function windowList(resBody: unknown): Record<string, unknown>[] {
+  const raw = asRecord(resBody)?.windows
+  if (!Array.isArray(raw)) return []
+  return raw.map(asRecord).filter((w): w is Record<string, unknown> => w !== null)
+}
+
 function pickCandidateWindows(
   body: Record<string, unknown>,
   resBody: unknown,
 ): Record<string, unknown>[] {
-  const rec = asRecord(resBody)
-  const raw = rec?.windows
-  if (!Array.isArray(raw)) return []
-  const wins = raw.map(asRecord).filter((w): w is Record<string, unknown> => w !== null)
-  if (typeof body.windowId === "number") {
-    return wins.filter((w) => w.windowId === body.windowId)
-  }
-  if (typeof body.el === "string") {
-    return wins.filter((w) => w.el === body.el)
-  }
-  return wins
+  const wins = windowList(resBody)
+  return typeof body.windowId === "number" ? wins.filter((w) => w.windowId === body.windowId) : wins
 }
+
+/** The shortest time limit of one `wait` poll request. */
+const MIN_POLL_REQUEST_MS = 100
+
+/** The `targets` limit of the owner lookup: larger than any real window count. */
+const OWNER_LOOKUP_LIMIT = 10_000
 
 /**
  * Poll Swift AX routes from TypeScript until a condition holds or `timeoutMs`
  * expires. Never sleeps on the Swift daemon queue.
+ *
+ * A 400 or 403 answer stops the wait at once. Each other error, also a poll
+ * with no answer, is transient: the wait continues, and the timeout error
+ * includes the last one (H-04).
  */
 export async function executeWait(
   body: Record<string, unknown>,
@@ -273,170 +256,167 @@ export async function executeWait(
   const cond = body.for as "element" | "gone" | "title" | "focused"
   const timeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : DEFAULT_WAIT_TIMEOUT_MS
   const pollMs = typeof body.pollMs === "number" ? body.pollMs : DEFAULT_WAIT_POLL_MS
-  const now = deps.now ?? Date.now
+  const now = deps.now ?? (() => performance.now())
   const sleep = deps.sleep ?? abortableSleep
   const signal = deps.signal
 
   const startedAt = now()
-  const deadline = startedAt + timeoutMs
+  const deadline = Math.min(startedAt + timeoutMs, deps.deadline ?? Number.POSITIVE_INFINITY)
   let polls = 0
   let initialTitle: string | undefined
   let initialFocusSig: string | undefined
+  let ownerPid: number | undefined
+  const errors: { last?: string; fatal?: DaemonResponse } = {}
+
+  const facts = (): Record<string, unknown> => ({
+    for: cond,
+    waitedMs: Math.max(0, Math.round(now() - startedAt)),
+    polls,
+  })
+  const matched = (extra: Record<string, unknown>): WaitOutcome => ({
+    kind: "done",
+    status: 200,
+    isError: false,
+    body: { ok: true, ...facts(), ...extra },
+  })
+  const failed = (
+    error: string,
+    status = 200,
+    extra: Record<string, unknown> = {},
+  ): WaitOutcome => ({
+    kind: "done",
+    status,
+    isError: true,
+    body: { ok: false, error, ...facts(), ...extra },
+  })
+
+  /** Send one request. Null: no usable answer, and `errors` has the reason. */
+  const request = async (
+    route: Route,
+    reqBody: Record<string, unknown>,
+  ): Promise<DaemonResponse | null> => {
+    let res: DaemonResponse
+    try {
+      res = await deps.socketFetch(route, reqBody, {
+        timeoutMs: Math.max(MIN_POLL_REQUEST_MS, Math.ceil(deadline - now())),
+        ...(signal ? { signal } : {}),
+      })
+    } catch (e) {
+      errors.last =
+        e instanceof HelperTimeoutError
+          ? `the helper did not answer in ${e.timeoutMs} ms`
+          : errorMessage(e)
+      return null
+    }
+    if (!isErrorBody(res.status, res.body)) return res
+    if (cond === "gone" && asRecord(res.body)?.code === "target_gone") {
+      return { status: 200, body: { matches: [] } }
+    }
+    errors.last = extractErrorText(res.body, res.status)
+    if (res.status === 400 || res.status === 403) errors.fatal = res
+    return null
+  }
 
   while (true) {
     if (signal?.aborted) return { kind: "aborted" }
     polls += 1
 
     if (cond === "element" || cond === "gone") {
-      const res = await deps.socketFetch(
-        "find",
-        buildFindFilter(body),
-        signal ? { signal } : undefined,
-      )
-      if (!isErrorBody(res.status, res.body)) {
+      const res = await request("find", buildFindFilter(body))
+      if (res) {
         const rec = asRecord(res.body)
         const matches = Array.isArray(rec?.matches) ? rec.matches : []
-        const waitedMs = Math.max(0, now() - startedAt)
         if (cond === "element" && matches.length > 0) {
           const first = asRecord(matches[0])
-          return {
-            kind: "done",
-            status: 200,
-            isError: false,
-            body: {
-              ok: true,
-              for: cond,
-              waitedMs,
-              polls,
-              count: typeof rec?.count === "number" ? rec.count : matches.length,
-              matches,
-              ...(typeof first?.el === "string" ? { el: first.el } : {}),
-            },
-          }
+          return matched({
+            count: typeof rec?.count === "number" ? rec.count : matches.length,
+            matches,
+            ...(typeof first?.el === "string" ? { el: first.el } : {}),
+          })
         }
-        if (cond === "gone" && matches.length === 0) {
-          return {
-            kind: "done",
-            status: 200,
-            isError: false,
-            body: { ok: true, for: cond, waitedMs, polls, count: 0 },
-          }
-        }
+        if (cond === "gone" && matches.length === 0) return matched({ count: 0 })
       }
     } else if (cond === "title") {
+      // `windows` reads the front app when it gets no app. Find the app that
+      // owns the window first, and keep its pid for all the polls.
+      const needsOwner =
+        typeof body.windowId === "number" && body.pid === undefined && body.bundleId === undefined
+      if (needsOwner && ownerPid === undefined) {
+        const res = await request("targets", { visibleOnly: false, limit: OWNER_LOOKUP_LIMIT })
+        if (res) {
+          const pid = pickCandidateWindows(body, res.body)[0]?.pid
+          if (typeof pid !== "number") {
+            return failed(
+              `wait title: windowId ${body.windowId} is not in the window list. Use \`targets\` to get the window ids, or give pid or bundleId.`,
+            )
+          }
+          ownerPid = pid
+        }
+      }
       const winFilter: Record<string, unknown> = {}
-      if (body.pid !== undefined) winFilter.pid = body.pid
+      const pid = body.pid ?? ownerPid
+      if (pid !== undefined) winFilter.pid = pid
       if (body.bundleId !== undefined) winFilter.bundleId = body.bundleId
-      const res = await deps.socketFetch("windows", winFilter, signal ? { signal } : undefined)
-      if (!isErrorBody(res.status, res.body)) {
+      const res = needsOwner && ownerPid === undefined ? null : await request("windows", winFilter)
+      if (res) {
         const wins = pickCandidateWindows(body, res.body)
-        const waitedMs = Math.max(0, now() - startedAt)
+        let hit: Record<string, unknown> | undefined
         if (typeof body.title === "string" && body.title.length > 0) {
           const needle = body.title.toLowerCase()
-          const hit = wins.find(
+          hit = wins.find(
             (w) => typeof w.title === "string" && w.title.toLowerCase().includes(needle),
           )
-          if (hit) {
-            return {
-              kind: "done",
-              status: 200,
-              isError: false,
-              body: {
-                ok: true,
-                for: cond,
-                waitedMs,
-                polls,
-                title: hit.title,
-                ...(hit.windowId !== undefined ? { windowId: hit.windowId } : {}),
-                ...(typeof hit.el === "string" ? { el: hit.el } : {}),
-                window: hit,
-              },
-            }
-          }
         } else {
           const first = wins[0]
           const curTitle = typeof first?.title === "string" ? first.title : ""
-          if (initialTitle === undefined) {
-            initialTitle = curTitle
-          } else if (curTitle !== initialTitle && curTitle.length > 0) {
-            return {
-              kind: "done",
-              status: 200,
-              isError: false,
-              body: {
-                ok: true,
-                for: cond,
-                waitedMs,
-                polls,
-                title: curTitle,
-                ...(first?.windowId !== undefined ? { windowId: first.windowId } : {}),
-                ...(typeof first?.el === "string" ? { el: first.el } : {}),
-                ...(first ? { window: first } : {}),
-              },
-            }
-          }
+          if (initialTitle === undefined) initialTitle = curTitle
+          else if (curTitle !== initialTitle && curTitle.length > 0) hit = first
+        }
+        if (hit) {
+          return matched({
+            title: hit.title,
+            ...(hit.windowId !== undefined ? { windowId: hit.windowId } : {}),
+            ...(typeof hit.el === "string" ? { el: hit.el } : {}),
+            window: hit,
+          })
         }
       }
     } else if (cond === "focused") {
-      const res = await deps.socketFetch("focused", {}, signal ? { signal } : undefined)
-      if (!isErrorBody(res.status, res.body)) {
+      const res = await request("focused", {})
+      if (res) {
         const rec = asRecord(res.body)
         const elRec = asRecord(rec?.element) ?? rec
-        const waitedMs = Math.max(0, now() - startedAt)
+        let hit = false
         if (hasFocusedFilter(body)) {
-          if (elRec && matchesFocusedFilter(elRec, body)) {
-            return {
-              kind: "done",
-              status: 200,
-              isError: false,
-              body: {
-                ok: true,
-                for: cond,
-                waitedMs,
-                polls,
-                ...(typeof elRec.el === "string" ? { el: elRec.el } : {}),
-                element: elRec,
-              },
-            }
-          }
+          hit = elRec !== null && matchesFocusedFilter(elRec, body)
         } else {
           const sig = focusedSignature(elRec)
-          if (initialFocusSig === undefined) {
-            initialFocusSig = sig
-          } else if (sig !== initialFocusSig) {
-            return {
-              kind: "done",
-              status: 200,
-              isError: false,
-              body: {
-                ok: true,
-                for: cond,
-                waitedMs,
-                polls,
-                ...(typeof elRec?.el === "string" ? { el: elRec.el } : {}),
-                ...(elRec ? { element: elRec } : {}),
-              },
-            }
-          }
+          if (initialFocusSig === undefined) initialFocusSig = sig
+          else hit = sig !== initialFocusSig
+        }
+        if (hit) {
+          return matched({
+            ...(typeof elRec?.el === "string" ? { el: elRec.el } : {}),
+            ...(elRec ? { element: elRec } : {}),
+          })
         }
       }
     }
 
+    if (signal?.aborted) return { kind: "aborted" }
+    if (errors.fatal) {
+      const hint = asRecord(errors.fatal.body)?.hint
+      return failed(
+        errors.last ?? `status ${errors.fatal.status}`,
+        errors.fatal.status,
+        hint !== undefined ? { hint } : {},
+      )
+    }
+
     const remaining = deadline - now()
     if (remaining <= 0) {
-      const waitedMs = Math.max(0, now() - startedAt)
-      return {
-        kind: "done",
-        status: 200,
-        isError: true,
-        body: {
-          ok: false,
-          error: `wait timed out after ${waitedMs}ms waiting for ${cond}`,
-          for: cond,
-          waitedMs,
-          polls,
-        },
-      }
+      const last = errors.last === undefined ? "" : `. Last error: ${errors.last}`
+      return failed(`wait timed out after ${facts().waitedMs}ms waiting for ${cond}${last}`)
     }
 
     try {
@@ -457,21 +437,29 @@ export interface BatchStepSummary {
   el?: string
 }
 
+/** The model-facing body of a `batch` result. */
+export interface BatchBody {
+  ok: boolean
+  completed: number
+  total: number
+  results: BatchStepSummary[]
+  last: unknown
+}
+
+/** The steps that a stopped `batch` completed before it stopped. */
+export interface BatchPartial {
+  body: BatchBody
+  attachments: ToolAttachment[]
+}
+
 export type BatchOutcome =
-  | {
-      kind: "done"
-      body: {
-        ok: boolean
-        completed: number
-        total: number
-        results: BatchStepSummary[]
-        last: unknown
-      }
-      isError: boolean
-      attachments: ToolAttachment[]
-    }
-  | { kind: "capture_timeout"; route: Route; body: unknown }
-  | { kind: "aborted" }
+  | { kind: "done"; body: BatchBody; isError: boolean; attachments: ToolAttachment[] }
+  | { kind: "capture_timeout"; route: Route; body: unknown; partial: BatchPartial }
+  /** A request failed with no answer (for example a helper timeout). */
+  | { kind: "failed"; error: unknown; partial: BatchPartial }
+  /** The call budget was used before the next step. */
+  | { kind: "budget"; partial: BatchPartial }
+  | { kind: "aborted"; partial: BatchPartial }
 
 function extractPrimaryEl(body: unknown): string | undefined {
   const rec = asRecord(body)
@@ -486,6 +474,10 @@ function extractPrimaryEl(body: unknown): string | undefined {
   return undefined
 }
 
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 function extractErrorText(body: unknown, status: number): string {
   const rec = asRecord(body)
   if (rec && typeof rec.error === "string") return rec.error
@@ -495,7 +487,8 @@ function extractErrorText(body: unknown, status: number): string {
 /**
  * Execute a validated `batch` sequence in order, resolving `$prev`/`$N` refs
  * between steps, forwarding screenshot attachments, and stopping on the first
- * error when `stopOnError` is true (the default).
+ * error when `stopOnError` is true (the default). Each outcome that is not
+ * `done` also gives the steps that completed (H-03).
  */
 export async function executeBatch(
   body: Record<string, unknown>,
@@ -503,48 +496,48 @@ export async function executeBatch(
 ): Promise<BatchOutcome> {
   const sequence = body.sequence as Record<string, unknown>[]
   const stopOnError = body.stopOnError !== false
+  const now = deps.now ?? (() => performance.now())
   const rawBodies: unknown[] = []
   const results: BatchStepSummary[] = []
   const attachments: ToolAttachment[] = []
   let lastBody: unknown = null
   let failed = false
 
+  const bodyNow = (ok: boolean): BatchBody => ({
+    ok,
+    completed: results.length,
+    total: sequence.length,
+    results,
+    last: lastBody,
+  })
+  const partial = (): BatchPartial => ({ body: bodyNow(false), attachments })
+  /** Record a step that failed before the daemon gave a result. */
+  const addFailure = (index: number, action: string, message: string): void => {
+    results.push({
+      index,
+      action,
+      ok: false,
+      summary: message.slice(0, 80),
+      error: `step ${index} (${action}): ${message}`,
+    })
+  }
+
   for (let i = 0; i < sequence.length; i++) {
-    if (deps.signal?.aborted) return { kind: "aborted" }
+    if (deps.signal?.aborted) return { kind: "aborted", partial: partial() }
+    if (deps.deadline !== undefined && now() >= deps.deadline) {
+      return { kind: "budget", partial: partial() }
+    }
 
     const rawStep = sequence[i] as Record<string, unknown>
     const rawAction = typeof rawStep.action === "string" ? rawStep.action : "unknown"
 
     const resolved = resolveStepRefs(rawStep, rawBodies)
-    if (!resolved.ok) {
-      const errBody = { error: `step ${i} (${rawAction}): ${resolved.error}` }
-      rawBodies.push(errBody)
-      lastBody = errBody
-      results.push({
-        index: i,
-        action: rawAction,
-        ok: false,
-        summary: resolved.error.slice(0, 80),
-        error: errBody.error,
-      })
-      failed = true
-      if (stopOnError) break
-      continue
-    }
-
-    const v = validateToolInput(resolved.resolved, deps.paths)
+    const v = resolved.ok ? validateToolInput(resolved.resolved, deps.paths) : resolved
     if (!v.ok || v.route === "batch") {
       const msg = !v.ok ? v.error : "nested batch is not allowed"
-      const errBody = { error: `step ${i} (${rawAction}): ${msg}` }
-      rawBodies.push(errBody)
-      lastBody = errBody
-      results.push({
-        index: i,
-        action: rawAction,
-        ok: false,
-        summary: msg.slice(0, 80),
-        error: errBody.error,
-      })
+      addFailure(i, rawAction, msg)
+      lastBody = { error: `step ${i} (${rawAction}): ${msg}` }
+      rawBodies.push(lastBody)
       failed = true
       if (stopOnError) break
       continue
@@ -554,24 +547,35 @@ export async function executeBatch(
     let stepBody: unknown
     let stepErr = false
 
-    if (v.route === "wait") {
-      const w = await executeWait(v.body, deps)
-      if (w.kind === "aborted") return { kind: "aborted" }
-      stepStatus = w.status
-      stepBody = w.body
-      stepErr = w.isError
-    } else {
-      const res = await deps.socketFetch(
-        v.route,
-        v.body,
-        deps.signal ? { signal: deps.signal } : undefined,
-      )
-      if (isCaptureTimeoutBody(res.body)) {
-        return { kind: "capture_timeout", route: v.route, body: res.body }
+    try {
+      if (v.route === "wait") {
+        const w = await executeWait(v.body, deps)
+        if (w.kind === "aborted") {
+          addFailure(i, v.route, "canceled")
+          return { kind: "aborted", partial: partial() }
+        }
+        stepStatus = w.status
+        stepBody = w.body
+        stepErr = w.isError
+      } else {
+        const res = await deps.socketFetch(
+          v.route,
+          v.body,
+          deps.signal ? { signal: deps.signal } : undefined,
+        )
+        if (isCaptureTimeoutBody(res.body)) {
+          addFailure(i, v.route, extractErrorText(res.body, res.status))
+          return { kind: "capture_timeout", route: v.route, body: res.body, partial: partial() }
+        }
+        stepStatus = res.status
+        stepBody = res.body
+        stepErr = isErrorBody(res.status, res.body)
       }
-      stepStatus = res.status
-      stepBody = res.body
-      stepErr = isErrorBody(res.status, res.body)
+    } catch (error) {
+      addFailure(i, v.route, "no answer from the helper")
+      return deps.signal?.aborted
+        ? { kind: "aborted", partial: partial() }
+        : { kind: "failed", error, partial: partial() }
     }
 
     rawBodies.push(stepBody)
@@ -597,16 +601,5 @@ export async function executeBatch(
     }
   }
 
-  return {
-    kind: "done",
-    isError: failed,
-    attachments,
-    body: {
-      ok: !failed,
-      completed: results.length,
-      total: sequence.length,
-      results,
-      last: lastBody,
-    },
-  }
+  return { kind: "done", isError: failed, attachments, body: bodyNow(!failed) }
 }

@@ -40,6 +40,23 @@ export function isRoute(s: string): s is Route {
   return (ROUTES as readonly string[]).includes(s)
 }
 
+/** The routes that change the state of the Mac. A second run is not safe (H-03). */
+const MUTATING_ROUTES: ReadonlySet<string> = new Set<Route>([
+  "perform",
+  "setValue",
+  "mouse",
+  "type",
+  "key",
+  "keypress",
+  "activate",
+])
+
+/** True when a daemon request can change state, so it must not run two times. */
+export function isMutatingRequest(route: string, body?: Record<string, unknown>): boolean {
+  if (route === "perms") return Boolean(body?.prompt)
+  return MUTATING_ROUTES.has(route)
+}
+
 export interface ValidatedInput {
   route: Route
   body: Record<string, unknown>
@@ -331,6 +348,12 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
         return {
           ok: false,
           error: `wait ${cond} requires at least one filter: role, title, identifier or valueContains.`,
+        }
+      // Each `windows` answer gives new handles, so an `el` never matches.
+      if (cond === "title" && body.el !== undefined)
+        return {
+          ok: false,
+          error: `wait title does not accept 'el'. Use windowId. ${TARGETS_HINT}`,
         }
       break
     }

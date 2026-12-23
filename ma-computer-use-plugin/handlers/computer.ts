@@ -16,6 +16,10 @@
  * `HelperTimeoutError` failures, tagging results with `infraError` so core's
  * bounded `recover()` hook can recycle a wedged daemon safely.
  *
+ * Replay safety (H-03): core runs the same input again after `recover()`. So
+ * after a mutating request goes to the daemon, no result has an `infraError`,
+ * and `recover()` refuses the trigger of that call.
+ *
  * @module handlers/computer
  */
 
@@ -31,7 +35,7 @@ import {
   sweepLeases,
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
-import { executeBatch, executeWait } from "../lib/batch.ts"
+import { type BatchPartial, executeBatch, executeWait } from "../lib/batch.ts"
 import {
   ABSENT,
   binaryIdentityOf,
@@ -48,6 +52,7 @@ import {
   type ProbeResult,
   probePing,
   RELEASE_HINT,
+  REQUEST_TIMEOUT_MS,
   readDaemonLockPid,
   type SocketFetch,
   stopPidWithEscalation,
@@ -63,7 +68,7 @@ import {
   screenshotAttachments,
   summarize,
 } from "../lib/render.ts"
-import { validateToolInput } from "../lib/routes.ts"
+import { isMutatingRequest, type Route, validateToolInput } from "../lib/routes.ts"
 import { acquireLockWait, SpawnLockBusyError } from "../lib/spawn-lock.ts"
 import type {
   PluginLogger,
@@ -89,6 +94,23 @@ const RECOVERABLE_INFRA_ERRORS = new Set([
   "timeout",
   "daemon_unreachable",
 ])
+
+/** The time budget of one tool call, from handler entry. The tool timeout of core is 45 s. */
+export const CALL_BUDGET_MS = 35_000
+
+/**
+ * A request with a shorter limit than this is not proof that the daemon
+ * hangs. The call budget can make a limit short, and a recovery stops the
+ * daemon, so such a timeout gives no `infraError`.
+ */
+const MIN_HANG_PROOF_MS = 10_000
+
+/**
+ * The triggers of calls that sent a mutating request. Core gives the same
+ * trigger object to the handler and to `recover()`, also when core itself
+ * times out and makes the result.
+ */
+const mutatedTriggers = new WeakSet<object>()
 
 /** Read the local consecutive-timeout count recorded for `sock`. */
 export function getConsecutiveTimeouts(sock: string): number {
@@ -215,8 +237,10 @@ export interface HandlerDeps {
   lease?: LeaseHooks | false
   /** Override file reader for screenshot PNG attachments (for tests). */
   readFile?: (path: string) => Uint8Array
-  /** Override clock for `wait` tests. */
+  /** Override the monotonic clock (ms) of the call budget and `wait` for tests. */
   now?: () => number
+  /** Override {@link CALL_BUDGET_MS} for tests. */
+  budgetMs?: number
   /** Override sleep for `wait` tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }
@@ -271,6 +295,64 @@ function abortedResult(signal: AbortSignal, sock: string): TUIResult {
   }
 }
 
+/** The reason of a failed request, with no "try again" text. */
+function failureReason(e: unknown): string {
+  if (e instanceof HelperTimeoutError) {
+    return `the helper did not answer in ${e.timeoutMs / 1000} s (action \`${e.route}\`)`
+  }
+  return e instanceof Error ? e.message : String(e)
+}
+
+/**
+ * The result of a call that stopped after a mutating request went out (H-03).
+ * It never has an `infraError`, because core would run the same input again.
+ */
+function possiblyRanResult(header: string, reason: string, partial?: BatchPartial): TUIResult {
+  if (!partial) {
+    return {
+      kind: "tool_result",
+      content: `Computer: ${reason}. The operation possibly ran. Read the state of the app before you try again.`,
+      is_error: true,
+      displayHeader: red(header),
+    }
+  }
+  const error = `${reason}. The batch stopped, and its last operation possibly ran. Read the state of the app before you try again. \`results\` gives the steps that ran. Do not send those steps again.`
+  return {
+    kind: "tool_result",
+    content: renderContent({ ok: false, error, ...withoutOk(partial.body) }),
+    is_error: true,
+    ...(partial.attachments.length > 0 ? { attachments: partial.attachments } : {}),
+    displayHeader: red(header),
+    displayFooter: dim(summarize("batch", partial.body)),
+  }
+}
+
+function withoutOk({ ok: _ok, ...rest }: BatchPartial["body"]): Omit<BatchPartial["body"], "ok"> {
+  return rest
+}
+
+/** The result of a call that used its time budget and sent no mutating request. */
+function budgetResult(budgetMs: number, partial?: BatchPartial): TUIResult {
+  const lead = `the time limit of this call (${budgetMs / 1000} s) is used`
+  if (partial && partial.body.results.length > 0) {
+    const error = `${lead}. The batch stopped before the next step.`
+    return {
+      kind: "tool_result",
+      content: renderContent({ ok: false, error, ...withoutOk(partial.body) }),
+      is_error: true,
+      ...(partial.attachments.length > 0 ? { attachments: partial.attachments } : {}),
+      displayHeader: red("time limit"),
+      displayFooter: dim(summarize("batch", partial.body)),
+    }
+  }
+  return {
+    kind: "tool_result",
+    content: `Computer: ${lead} before the first request. Nothing was sent. Try again.`,
+    is_error: true,
+    displayHeader: red("time limit"),
+  }
+}
+
 function shouldManageRealLease(
   deps: { socketFetch?: SocketFetch; lease?: LeaseHooks | false },
   env: Record<string, string | undefined>,
@@ -300,6 +382,12 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     return { kind: "tool_result", content: "Computer: wrong trigger type", is_error: true }
   }
 
+  const trigger = ctx.trigger
+
+  const now = deps.now ?? (() => performance.now())
+  const budgetMs = deps.budgetMs ?? CALL_BUDGET_MS
+  const deadline = now() + budgetMs
+
   const env = deps.env ?? process.env
   const sock = socketPath(env)
   const daemonLog = logPath(env)
@@ -320,7 +408,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     }
   }
 
-  const socketFetch = deps.socketFetch ?? makeBunSocketFetch(sock)
+  const rawFetch = deps.socketFetch ?? makeBunSocketFetch(sock)
   const ensure = deps.ensure ?? ensureDaemon
   const doSpawn = deps.spawnDaemon ?? ((bin: string) => spawnDaemon(bin, env, ctx.log))
   const extract = deps.extract ?? extractHelper
@@ -357,12 +445,16 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     }
   }
 
+  // The lock wait of ensure() alone can be longer than the tool timeout, so
+  // the budget also stops it.
+  const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(deadline - now())))
+  const ensureSignal = ctx.abort ? AbortSignal.any([ctx.abort, budgetSignal]) : budgetSignal
   let observedFromProbe = false
   const up = await ensure({
     sock,
     lockPath: lockFile,
     probe: async () => {
-      const p = await probePing(socketFetch, PING_TIMEOUT_MS, ctx.abort)
+      const p = await probePing(rawFetch, PING_TIMEOUT_MS, ensureSignal)
       if (p.kind === "answer" && typeof p.info.pid === "number") {
         observedFromProbe = true
         lastObservedPidBySock.set(sock, p.info.pid)
@@ -374,15 +466,19 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     binary: binaryIdentityOf(bin),
     binaryKey: binaryKeyOf(bin),
     oldBinaryHint: source ? REBUILD_HINT : RELEASE_HINT,
-    ...(ctx.abort ? { signal: ctx.abort } : {}),
+    signal: ensureSignal,
     canBootSweep: deps.canBootSweep ?? (() => shouldBootSweep(sock, true)),
     readDaemonPid: deps.readDaemonPid ?? (() => readDaemonLockPid(sock)),
   })
 
+  if (ctx.abort?.aborted) {
+    return abortedResult(ctx.abort, sock)
+  }
+  if (budgetSignal.aborted || now() >= deadline) {
+    return budgetResult(budgetMs)
+  }
+
   if (!up.ok) {
-    if (ctx.abort?.aborted) {
-      return abortedResult(ctx.abort, sock)
-    }
     const infraError =
       up.header === "helper busy"
         ? "helper_timeout"
@@ -405,28 +501,92 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
 
   applyLeaseTouch(sock, deps, env)
 
+  let mutationSent = false
+  /** The transport of all requests after ensure(): the budget and the replay mark (H-03). */
+  const socketFetch: SocketFetch = async (route, body, opts) => {
+    if (ctx.abort?.aborted) throw new Error("canceled before the request")
+    const left = Math.floor(deadline - now())
+    if (left <= 0) throw new Error(`the time limit of this call (${budgetMs / 1000} s) is used`)
+    if (isMutatingRequest(route, body)) {
+      mutationSent = true
+      mutatedTriggers.add(trigger)
+    }
+    const limited = left < (opts?.timeoutMs ?? REQUEST_TIMEOUT_MS)
+    return rawFetch(route, body, limited ? { ...opts, timeoutMs: left } : opts)
+  }
+
+  /** The result of a call that `ctx.abort` stopped. */
+  const stoppedByAbort = (partial?: BatchPartial): TUIResult => {
+    if (!mutationSent) return abortedResult(ctx.abort, sock)
+    const timedOut = isAbortTimeoutError(ctx.abort.reason)
+    if (timedOut) recordTimeout(sock)
+    return possiblyRanResult(
+      timedOut ? "helper timeout" : "canceled",
+      timedOut ? "the request timed out before the helper answered" : "canceled",
+      partial,
+    )
+  }
+
+  /** The result of a request that gave no answer. */
+  const requestFailed = (e: unknown, partial?: BatchPartial): TUIResult => {
+    if (ctx.abort?.aborted) return stoppedByAbort(partial)
+    const hang = e instanceof HelperTimeoutError && e.timeoutMs >= MIN_HANG_PROOF_MS
+    const count = hang ? recordTimeout(sock) : 0
+    const header = e instanceof HelperTimeoutError ? "helper timeout" : "request failed"
+    if (mutationSent) return possiblyRanResult(header, failureReason(e), partial)
+    if (e instanceof HelperTimeoutError) {
+      return {
+        kind: "tool_result",
+        content: `Computer: ${e.message}`,
+        is_error: true,
+        ...(hang ? { infraError: "helper_timeout" } : {}),
+        displayHeader: red(header),
+        ...(count > 1 ? { displayFooter: dim(`consecutive timeouts: ${count}`) } : {}),
+      }
+    }
+    return {
+      kind: "tool_result",
+      content: `Computer: request failed: ${failureReason(e)}`,
+      is_error: true,
+      displayHeader: red(header),
+    }
+  }
+
+  /** The result of a `capture_timeout` body from the daemon. */
+  const captureTimedOut = (
+    header: string,
+    route: Route,
+    body: unknown,
+    partial?: BatchPartial,
+  ): TUIResult => {
+    const count = recordTimeout(sock)
+    if (mutationSent) return possiblyRanResult(header, summarize(route, body), partial)
+    return {
+      kind: "tool_result",
+      content: renderContent(body),
+      is_error: true,
+      infraError: "capture_timeout",
+      displayHeader: red(header),
+      displayFooter: dim(
+        count > 1 ? `${summarize(route, body)} (timeout #${count})` : summarize(route, body),
+      ),
+    }
+  }
+
   if (v.route === "wait" || v.route === "batch") {
     const orchestratorDeps = {
       socketFetch,
       paths: { cwd: ctx.cwd },
+      now,
+      deadline,
       ...(ctx.abort ? { signal: ctx.abort } : {}),
       ...(deps.readFile ? { readFile: deps.readFile } : {}),
-      ...(deps.now ? { now: deps.now } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
     }
     try {
       if (v.route === "wait") {
         const w = await executeWait(v.body, orchestratorDeps)
-        if (w.kind === "aborted") {
-          return ctx.abort
-            ? abortedResult(ctx.abort, sock)
-            : {
-                kind: "tool_result",
-                content: "Computer: canceled",
-                is_error: true,
-                displayHeader: red("canceled"),
-              }
-        }
+        if (w.kind === "aborted") return stoppedByAbort()
         if (!w.isError) resetConsecutiveTimeouts(sock)
         return {
           kind: "tool_result",
@@ -437,30 +597,23 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
         }
       }
       const b = await executeBatch(v.body, orchestratorDeps)
-      if (b.kind === "aborted") {
-        return ctx.abort
-          ? abortedResult(ctx.abort, sock)
-          : {
-              kind: "tool_result",
-              content: "Computer: canceled",
-              is_error: true,
-              displayHeader: red("canceled"),
-            }
-      }
-      if (b.kind === "capture_timeout") {
-        const count = recordTimeout(sock)
-        return {
-          kind: "tool_result",
-          content: renderContent(b.body),
-          is_error: true,
-          infraError: "capture_timeout",
-          displayHeader: red("batch"),
-          displayFooter: dim(
-            count > 1
-              ? `${summarize(b.route, b.body)} (timeout #${count})`
-              : summarize(b.route, b.body),
-          ),
-        }
+      switch (b.kind) {
+        case "aborted":
+          return stoppedByAbort(b.partial)
+        case "failed":
+          return requestFailed(b.error, b.partial)
+        case "capture_timeout":
+          return captureTimedOut("batch", b.route, b.body, b.partial)
+        case "budget":
+          return mutationSent
+            ? possiblyRanResult(
+                "time limit",
+                `the time limit of this call (${budgetMs / 1000} s) is used`,
+                b.partial,
+              )
+            : budgetResult(budgetMs, b.partial)
+        case "done":
+          break
       }
       if (!b.isError) resetConsecutiveTimeouts(sock)
       return {
@@ -472,26 +625,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
         displayFooter: dim(summarize("batch", b.body)),
       }
     } catch (e) {
-      if (ctx.abort?.aborted) {
-        return abortedResult(ctx.abort, sock)
-      }
-      if (e instanceof HelperTimeoutError) {
-        const count = recordTimeout(sock)
-        return {
-          kind: "tool_result",
-          content: `Computer: ${e.message}`,
-          is_error: true,
-          infraError: "helper_timeout",
-          displayHeader: red("helper timeout"),
-          ...(count > 1 ? { displayFooter: dim(`consecutive timeouts: ${count}`) } : {}),
-        }
-      }
-      return {
-        kind: "tool_result",
-        content: `Computer: request failed: ${e instanceof Error ? e.message : String(e)}`,
-        is_error: true,
-        displayHeader: red("request failed"),
-      }
+      return requestFailed(e)
     }
   }
 
@@ -499,43 +633,10 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   try {
     res = await socketFetch(v.route, v.body, ctx.abort ? { signal: ctx.abort } : undefined)
   } catch (e) {
-    if (ctx.abort?.aborted) {
-      return abortedResult(ctx.abort, sock)
-    }
-    if (e instanceof HelperTimeoutError) {
-      const count = recordTimeout(sock)
-      return {
-        kind: "tool_result",
-        content: `Computer: ${e.message}`,
-        is_error: true,
-        infraError: "helper_timeout",
-        displayHeader: red("helper timeout"),
-        ...(count > 1 ? { displayFooter: dim(`consecutive timeouts: ${count}`) } : {}),
-      }
-    }
-    return {
-      kind: "tool_result",
-      content: `Computer: request failed: ${e instanceof Error ? e.message : String(e)}`,
-      is_error: true,
-      displayHeader: red("request failed"),
-    }
+    return requestFailed(e)
   }
 
-  if (isCaptureTimeoutBody(res.body)) {
-    const count = recordTimeout(sock)
-    return {
-      kind: "tool_result",
-      content: renderContent(res.body),
-      is_error: true,
-      infraError: "capture_timeout",
-      displayHeader: red(v.route),
-      displayFooter: dim(
-        count > 1
-          ? `${summarize(v.route, res.body)} (timeout #${count})`
-          : summarize(v.route, res.body),
-      ),
-    }
-  }
+  if (isCaptureTimeoutBody(res.body)) return captureTimedOut(v.route, v.route, res.body)
 
   const isErr = isErrorBody(res.status, res.body)
   if (!isErr) {
@@ -580,6 +681,12 @@ export async function recoverWithDeps(
   ctx: ToolRecoveryContext,
   deps: RecoverDeps = {},
 ): Promise<ToolRecoveryResult> {
+  if (mutatedTriggers.has(ctx.trigger)) {
+    return {
+      recovered: false,
+      detail: "refused: the call sent a mutating request, and a replay can repeat it",
+    }
+  }
   if (ctx.abort?.aborted) {
     return { recovered: false, detail: "recovery aborted" }
   }
