@@ -19,7 +19,7 @@
  * @module plugins/diagnostics/lib/tsconfig-scope
  */
 import { existsSync, readFileSync, statSync } from "node:fs"
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, posix as posixPath, relative, resolve, sep } from "node:path"
 
 /** configPath → lightweight include/exclude matcher. */
 const lightweightCache = new Map<string, LightweightProject | null>()
@@ -149,7 +149,7 @@ const CONFIG_DIR = /^\$\{configDir\}/
 
 /** Split a tsconfig pattern in path segments, with no `.` and no empty segment. */
 function patternSegments(pattern: string): string[] {
-  const posix = pattern.replace(CONFIG_DIR, ".").replace(/\\/g, "/")
+  const posix = posixPath.normalize(pattern.replace(CONFIG_DIR, ".").replace(/\\/g, "/"))
   return posix.split("/").filter((part) => part !== "" && part !== ".")
 }
 

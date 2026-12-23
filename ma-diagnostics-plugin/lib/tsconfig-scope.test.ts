@@ -154,6 +154,12 @@ describe("isPathInTsconfigScope", () => {
     ["extends with no include (quiet)", { extends: "./base.json", files: ["a.ts"] }, FILES],
     ["extends with an include", { extends: "./base.json", include: ["gen"] }, ["gen/e.ts"]],
     ["items that are not strings", { include: [1, null, "gen"] }, ["gen/e.ts"]],
+    // tsc ignores a pattern that goes above the project: only ./src/deep/../ counts.
+    [
+      "a dot-dot in a pattern",
+      { include: ["src/../../gen/", "./src/deep/../"] },
+      ["src/a.ts", "src/deep/b.ts", "src/a.test.ts"],
+    ],
   ]
   for (const [name, config, expected] of cases) {
     it(`matches ${name}`, () => {
