@@ -29,6 +29,16 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Changed
 
+- `15:36:04 -0500` **System prompt 2-marker cap goldens** (`tests/request-golden/`,
+  `tests/ste/`). Updated request goldens and `cache-anchor-append-only.test.ts`
+  for core emitting at most 2 system cache markers, so multi-turn requests carry
+  the F1 rolling anchor marker alongside the tail marker (2 system + 2 message =
+  4). Added the narrow `isAfterInstructionsMarkerRemoval` allow-rule in
+  `tests/ste/golden-anchor-marker.ts` (with unit tests in
+  `tests/ste/golden-anchor-marker.test.ts`) for the removed `cache_control` on
+  `system[2]` (`afterInstructions`) when a marked `sessionContext` follows and
+  at most 2 system markers remain.
+
 - `13:10:23 -0500` **Claude Opus 5.6 and Sonnet 5.6** (`ma-llm-anthropic-plugin`).
   Both are registered from the live `GET /v1/models` data and the
   platform.claude.com pages: 1M context, 128k output, adaptive thinking,

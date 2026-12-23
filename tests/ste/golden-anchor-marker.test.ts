@@ -61,3 +61,87 @@ describe("golden leaf diff: the dropped anchor marker (core c743f32, 3 system ma
     ])
   })
 })
+
+describe("golden leaf diff: removed cache_control on system[2] (afterInstructions)", () => {
+  const GLOBAL = { type: "ephemeral", ttl: "1h", scope: "global" }
+  const SESSION = { type: "ephemeral", ttl: "1h" }
+
+  function sysGolden(opts?: {
+    marks?: number[]
+    afterInstructionsText?: string
+    includeSessionContext?: boolean
+    extraKeyOn2?: boolean
+    extraMarkedBlock?: boolean
+  }) {
+    const marks = opts?.marks ?? [1, 2, 3]
+    const block = (k: number, text: string, marker: unknown = SESSION) =>
+      marks.includes(k) ? { type: "text", text, cache_control: marker } : { type: "text", text }
+    const sys: Array<Record<string, unknown>> = [
+      block(0, "identity"),
+      block(1, "instructions", GLOBAL),
+      {
+        ...block(2, opts?.afterInstructionsText ?? "host values"),
+        ...(opts?.extraKeyOn2 ? { extra: 1 } : {}),
+      },
+    ]
+    if (opts?.includeSessionContext !== false) {
+      sys.push(block(3, "session context"))
+    }
+    if (opts?.extraMarkedBlock) {
+      sys.push({ type: "text", text: "extra", cache_control: SESSION })
+    }
+    return { requests: [{ system: sys }] }
+  }
+
+  const before = sysGolden({ marks: [1, 2, 3] })
+
+  test("removing cache_control from system[2] with marked sessionContext at system[3] passes", () => {
+    expect(goldenProblems("g.json", before, sysGolden({ marks: [1, 3] }))).toEqual([])
+  })
+
+  test("kills 'wrong index': removing cache_control from system[1] or system[3] fails", () => {
+    expect(goldenProblems("g.json", before, sysGolden({ marks: [2, 3] }))).toEqual([
+      "shape $.requests[0].system[1]{-cache_control}",
+    ])
+    expect(goldenProblems("g.json", before, sysGolden({ marks: [1, 2] }))).toEqual([
+      "shape $.requests[0].system[3]{-cache_control}",
+    ])
+  })
+
+  test("kills 'missing sessionContext': removing system[2] marker without marked block at k > 2 fails", () => {
+    const noSessionBefore = sysGolden({ marks: [1, 2], includeSessionContext: false })
+    const noSessionAfter = sysGolden({ marks: [1], includeSessionContext: false })
+    expect(goldenProblems("g.json", noSessionBefore, noSessionAfter)).toEqual([
+      "shape $.requests[0].system[2]{-cache_control}",
+    ])
+    // Even if system[3] exists, it must carry cache_control.
+    expect(
+      goldenProblems("g.json", sysGolden({ marks: [1, 2] }), sysGolden({ marks: [1] })),
+    ).toEqual(["shape $.requests[0].system[2]{-cache_control}"])
+  })
+
+  test("kills 'too many remaining markers': fails when > 2 system markers remain", () => {
+    const fourBefore = sysGolden({ marks: [1, 2, 3], extraMarkedBlock: true })
+    const threeAfter = sysGolden({ marks: [1, 3], extraMarkedBlock: true })
+    expect(goldenProblems("g.json", fourBefore, threeAfter)).toEqual([
+      "shape $.requests[0].system[2]{-cache_control}",
+    ])
+  })
+
+  test("kills 'hides text change': changed system[2] text with the removal fails", () => {
+    expect(
+      goldenProblems(
+        "g.json",
+        before,
+        sysGolden({ marks: [1, 3], afterInstructionsText: "changed host values" }),
+      ),
+    ).toEqual(["shape $.requests[0].system[2]{-cache_control}"])
+  })
+
+  test("kills 'non-cache_control key': removing another key from system[2] fails", () => {
+    const withExtra = sysGolden({ marks: [1, 3], extraKeyOn2: true })
+    expect(goldenProblems("g.json", withExtra, sysGolden({ marks: [1, 3] }))).toEqual([
+      "shape $.requests[0].system[2]{-extra}",
+    ])
+  })
+})

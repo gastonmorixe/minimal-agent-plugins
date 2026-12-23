@@ -32,10 +32,6 @@
           "type": "text"
         },
         {
-          "cache_control": {
-            "ttl": "1h",
-            "type": "ephemeral"
-          },
           "text": "# Host values\n\nThe values below are from the start of the session. They do not change during the session. To get new values, run `Bash` again. Use paths that start at `cwd=`, not full paths. Do not make a full path for a project folder next to this project.\n\nchassis=<V>\ncolorterm=<V>\ncpu_count=<V>\ncwd=<V>\neditor=<V>\ngit_branch=<V>\ngit_default=<V>\ngit_dirty=<V>\nhome=<V>\nhostname=<V>\nhw_model=<V>\nin_tmux=<V>\nlang=<V>\nos_arch=<V>\nos_kernel=<V>\nos_name=<V>\nos_product=<V>\npid=<V>\nsession_id=<V>\nshell=<V>\nterm=<V>\nterm_program=<V>\ntimezone=<V>\nuser=<V>\nversion=<V>",
           "type": "text"
         },
@@ -1934,10 +1930,6 @@
           "type": "text"
         },
         {
-          "cache_control": {
-            "ttl": "1h",
-            "type": "ephemeral"
-          },
           "text": "# Host values\n\nThe values below are from the start of the session. They do not change during the session. To get new values, run `Bash` again. Use paths that start at `cwd=`, not full paths. Do not make a full path for a project folder next to this project.\n\nchassis=<V>\ncolorterm=<V>\ncpu_count=<V>\ncwd=<V>\neditor=<V>\ngit_branch=<V>\ngit_default=<V>\ngit_dirty=<V>\nhome=<V>\nhostname=<V>\nhw_model=<V>\nin_tmux=<V>\nlang=<V>\nos_arch=<V>\nos_kernel=<V>\nos_name=<V>\nos_product=<V>\npid=<V>\nsession_id=<V>\nshell=<V>\nterm=<V>\nterm_program=<V>\ntimezone=<V>\nuser=<V>\nversion=<V>",
           "type": "text"
         },

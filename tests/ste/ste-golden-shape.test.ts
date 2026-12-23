@@ -41,7 +41,7 @@ import { join } from "node:path"
 
 import { describe, expect, test } from "bun:test"
 
-import { isAnchorMarkerAddition, isAnchorMarkerRemoval } from "./golden-anchor-marker.ts"
+import { isAllowedMarkerChange } from "./golden-anchor-marker.ts"
 import {
   BLOCK_REMOVALS,
   type BlockRemoval,
@@ -490,8 +490,7 @@ export function goldenProblems(
     )
       continue
     if (d.kind === "shape" && isAllowedAddition(d.path, before, after, additions)) continue
-    if (d.kind === "shape" && isAnchorMarkerAddition(d.path, before, after)) continue
-    if (d.kind === "shape" && isAnchorMarkerRemoval(d.path, before, after)) continue
+    if (d.kind === "shape" && isAllowedMarkerChange(d.path, before, after)) continue
     const listed = leaves.some((leaf) => leaf.golden === name && leaf.path === d.path)
     if (listed && d.kind === "value") {
       const problem = proseLeafProblem(atPath(before, d.path), atPath(after, d.path))

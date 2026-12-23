@@ -28,8 +28,9 @@ import { registerAnthropicModels } from "../../ma-llm-anthropic-plugin/models.ts
 import { runScenario, type Scenario } from "./harness.ts"
 
 type Block = Record<string, unknown> & { type: string; cache_control?: unknown }
+type Tool = Record<string, unknown> & { cache_control?: unknown }
 type Msg = { role: string; content: string | Block[] }
-type Req = { messages: Msg[]; system?: Block[] }
+type Req = { messages: Msg[]; system?: Block[]; tools?: Tool[] }
 
 const script: Scenario["script"] = [
   { thinking: "plan a", tools: [{ name: "Read", input: { file_path: "a.txt" } }] },
@@ -70,6 +71,7 @@ function markers(req: Req): Array<[number, number]> {
 }
 
 const systemMarkers = (req: Req) => (req.system ?? []).filter((b) => b.cache_control).length
+const toolMarkers = (req: Req) => (req.tools ?? []).filter((t) => t.cache_control).length
 const thinkingCount = (req: Req) =>
   req.messages
     .flatMap((m) => (typeof m.content === "string" ? [] : m.content))
@@ -95,28 +97,45 @@ describe("request golden: anchor + append-only thinking (F1/F2)", () => {
   test("flags on: anchor before the latest assistant, tail last, all thinking kept", async () => {
     const reqs = await requests({ cacheAnchor: true, thinkingHistory: "keep" })
     expect(reqs).toHaveLength(4)
-    // Request i (0-based) has 2i+1 messages; the tail is on the last one.
-    // The oauth-shaped system has 3 markers, so 3 + tail + anchor would be 5.
-    // Since core c743f32 the send policy drops the anchor before the wire build
-    // (it used to reach the wire cap, which dropped it there). So no request
-    // carries an anchor here. Core tests cover the anchor position with 2 or
-    // fewer system markers (agent.cache-anchor.test.ts).
-    expect(systemMarkers(reqs[3])).toBe(3)
-    expect(reqs.map(markers)).toEqual([[[0, 0]], [[2, 0]], [[4, 0]], [[6, 0]]])
+    // Core emits 2 system markers (global instructions + per-session
+    // sessionContext) and 0 tool markers, so 2 + anchor + tail = 4 fits.
+    // Request i (0-based) has 2i+1 messages: turns with >= 2 assistant
+    // messages (reqs[2], reqs[3]) carry anchor before the latest assistant
+    // plus the tail marker.
+    expect(systemMarkers(reqs[3])).toBe(2)
+    expect(toolMarkers(reqs[3])).toBe(0)
+    expect(reqs[3].system?.[1]?.cache_control).toMatchObject({ scope: "global" })
+    expect(reqs.map(markers)).toEqual([
+      [[0, 0]],
+      [[2, 0]],
+      [
+        [2, 0],
+        [4, 0],
+      ],
+      [
+        [4, 0],
+        [6, 0],
+      ],
+    ])
     // Every assistant turn keeps its signed thinking.
     expect(reqs.map(thinkingCount)).toEqual([0, 1, 2, 3])
-    // F3: the wire body was already at 4 markers. The cap has nothing to drop.
+    // F3: 2 system markers + anchor + tail = 4. The cap has nothing to drop.
     const wire = JSON.parse(
       JSON.stringify({
         model: "m",
         max_tokens: 1,
         system: reqs[3].system,
+        tools: reqs[3].tools,
         messages: reqs[3].messages,
       }),
     ) as AnthropicRequestBody
+    expect(countCacheMarkers(wire)).toBeLessThanOrEqual(4)
     expect(countCacheMarkers(wire)).toBe(4)
     expect(capCacheMarkers(wire)).toBe(0)
-    expect(markers(wire as unknown as Req)).toEqual([[6, 0]])
+    expect(markers(wire as unknown as Req)).toEqual([
+      [4, 0],
+      [6, 0],
+    ])
     // Append-only: each request's messages are a byte-identical prefix of the
     // next, markers aside.
     for (let i = 1; i < reqs.length; i++) {
@@ -126,30 +145,64 @@ describe("request golden: anchor + append-only thinking (F1/F2)", () => {
     }
   })
 
-  test("default (no flags): 3 system markers leave no room for the anchor", async () => {
+  test("default (no flags): 2 system markers fit anchor + tail on multi-turn requests", async () => {
     const reqs = await requests({})
-    // The anchor is ON by default, but with 3 system markers the send policy
-    // drops it (core c743f32), so only the tail marker is on the messages.
-    expect(reqs.map(markers)).toEqual([[[0, 0]], [[2, 0]], [[4, 0]], [[6, 0]]])
+    expect(systemMarkers(reqs[3])).toBe(2)
+    expect(toolMarkers(reqs[3])).toBe(0)
+    expect(reqs[3].system?.[1]?.cache_control).toMatchObject({ scope: "global" })
+    // The anchor is ON by default; with 2 system markers it fits on turns with
+    // >= 2 assistant messages (reqs[2], reqs[3]).
+    expect(reqs.map(markers)).toEqual([
+      [[0, 0]],
+      [[2, 0]],
+      [
+        [2, 0],
+        [4, 0],
+      ],
+      [
+        [4, 0],
+        [6, 0],
+      ],
+    ])
     // Only the latest assistant turn keeps its thinking.
     expect(reqs.map(thinkingCount)).toEqual([0, 1, 1, 1])
-    // F3 holds: 3 system markers + tail is 4. The cap drops nothing.
+    // F3 holds: 2 system markers + anchor + tail is 4. The cap drops nothing.
     const wire = JSON.parse(
       JSON.stringify({
         model: "m",
         max_tokens: 1,
         system: reqs[3].system,
+        tools: reqs[3].tools,
         messages: reqs[3].messages,
       }),
     ) as AnthropicRequestBody
-    expect(countCacheMarkers(wire)).toBe(systemMarkers(reqs[3]) + 1)
+    expect(countCacheMarkers(wire)).toBeLessThanOrEqual(4)
+    expect(countCacheMarkers(wire)).toBe(4)
     expect(capCacheMarkers(wire)).toBe(0)
-    expect(markers(wire as unknown as Req)).toEqual([[6, 0]])
+    expect(markers(wire as unknown as Req)).toEqual([
+      [4, 0],
+      [6, 0],
+    ])
   })
 
   test("cacheAnchor: false: one tail marker and today's strip of older thinking", async () => {
     const reqs = await requests({ cacheAnchor: false })
-    expect(reqs.map((r) => markers(r).length)).toEqual([1, 1, 1, 1])
+    expect(systemMarkers(reqs[3])).toBe(2)
+    expect(toolMarkers(reqs[3])).toBe(0)
+    expect(reqs[3].system?.[1]?.cache_control).toMatchObject({ scope: "global" })
+    expect(reqs.map(markers)).toEqual([[[0, 0]], [[2, 0]], [[4, 0]], [[6, 0]]])
     expect(reqs.map(thinkingCount)).toEqual([0, 1, 1, 1])
+    const wire = JSON.parse(
+      JSON.stringify({
+        model: "m",
+        max_tokens: 1,
+        system: reqs[3].system,
+        tools: reqs[3].tools,
+        messages: reqs[3].messages,
+      }),
+    ) as AnthropicRequestBody
+    expect(countCacheMarkers(wire)).toBeLessThanOrEqual(4)
+    expect(countCacheMarkers(wire)).toBe(3)
+    expect(capCacheMarkers(wire)).toBe(0)
   })
 })

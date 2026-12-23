@@ -1,7 +1,7 @@
 /**
- * The 2 narrow golden rules for the prompt-cache anchor marker, used by the
- * golden guard (`ste-golden-shape.test.ts`). The anchor marker is not prose,
- * so only these rules allow a change to it.
+ * The 3 narrow golden rules for prompt-cache markers, used by the golden guard
+ * (`ste-golden-shape.test.ts`). Cache markers are not prose, so only these
+ * rules allow a change to them.
  *
  * 1. {@link isAnchorMarkerAddition}: core sends the anchor by default
  *    (`cacheAnchor`, F1). It matches nothing after the anchor default is on
@@ -10,6 +10,10 @@
  *    the anchor in the send policy, so a request holds at most 4 cache
  *    markers. The wire cap dropped it there before, so the wire body does not
  *    change. It matches nothing after the drop is on main.
+ * 3. {@link isAfterInstructionsMarkerRemoval}: core drops the middle system
+ *    marker on `afterInstructions` (`system[2]`) when `sessionContext` follows
+ *    it, leaving at most 2 system markers (global `instructions` + per-session
+ *    `sessionContext`) so `2 + 2 = 4` fits the message anchor marker.
  *
  * Remove each rule in a follow-up when it matches nothing, as for
  * SCHEMA_ADDITIONS.
@@ -17,6 +21,9 @@
 
 /** A `shape` path of a key added to (`+`) or removed from (`-`) a message block. */
 const BLOCK_KEY = /^\$\.requests\[(\d+)\]\.messages\[(\d+)\]\.content\[(\d+)\]\{([+-])([^,{}]+)\}$/
+
+/** A `shape` path of `cache_control` removed from `system[2]` (`afterInstructions`). */
+const SYSTEM_2_MARKER_REMOVAL = /^\$\.requests\[(\d+)\]\.system\[2\]\{-cache_control\}$/
 
 /** Block types that never carry a cache marker. */
 const THINKING_TYPES: ReadonlySet<string> = new Set(["thinking", "redacted_thinking"])
@@ -122,4 +129,68 @@ export function isAnchorMarkerRemoval(path: string, before: unknown, after: unkn
   const { cache_control: marker, ...rest } = blockBefore as Record<string, unknown>
   const blockAfter = atPath(after, `$.requests[${r}].messages[${i}].content[${j}]`)
   return marker !== undefined && JSON.stringify(rest) === JSON.stringify(blockAfter)
+}
+
+/**
+ * True when a block object carries a defined `cache_control` marker.
+ *
+ * @param block - One system or message content block.
+ * @returns Whether `block` has a defined `cache_control` property.
+ */
+function hasCacheControl(block: unknown): boolean {
+  return (
+    block !== null &&
+    typeof block === "object" &&
+    (block as { cache_control?: unknown }).cache_control !== undefined
+  )
+}
+
+/**
+ * True when a `shape` difference is the removed `cache_control` on `system[2]`
+ * (`afterInstructions`): only `cache_control` was removed at
+ * `$.requests[r].system[2]`, a later system block (`k > 2`, `sessionContext`)
+ * in `after` carries `cache_control`, the rest of `system[2]` is
+ * byte-identical, and at most 2 system markers remain in `after`.
+ *
+ * @param path - The `shape` path from the leaf diff.
+ * @param before - The merge-base golden.
+ * @param after - The current golden.
+ * @returns Whether the difference is the allowed `system[2]` marker removal.
+ */
+export function isAfterInstructionsMarkerRemoval(
+  path: string,
+  before: unknown,
+  after: unknown,
+): boolean {
+  const m = SYSTEM_2_MARKER_REMOVAL.exec(path)
+  if (!m) return false
+  const r = Number(m[1])
+  const system = atPath(after, `$.requests[${r}].system`)
+  if (!Array.isArray(system)) return false
+  // A later system block (sessionContext, k > 2) must carry cache_control.
+  if (!system.slice(3).some(hasCacheControl)) return false
+  // At most 2 system markers may remain (global instructions + sessionContext).
+  if (system.filter(hasCacheControl).length > 2) return false
+  const blockBefore = atPath(before, `$.requests[${r}].system[2]`)
+  if (!blockBefore || typeof blockBefore !== "object") return false
+  const { cache_control: marker, ...rest } = blockBefore as Record<string, unknown>
+  return marker !== undefined && JSON.stringify(rest) === JSON.stringify(system[2])
+}
+
+/**
+ * True when a `shape` difference matches one of the narrow prompt-cache marker
+ * allow-rules ({@link isAnchorMarkerAddition}, {@link isAnchorMarkerRemoval},
+ * or {@link isAfterInstructionsMarkerRemoval}).
+ *
+ * @param path - The `shape` path from the leaf diff.
+ * @param before - The merge-base golden.
+ * @param after - The current golden.
+ * @returns Whether the difference is an allowed marker change.
+ */
+export function isAllowedMarkerChange(path: string, before: unknown, after: unknown): boolean {
+  return (
+    isAnchorMarkerAddition(path, before, after) ||
+    isAnchorMarkerRemoval(path, before, after) ||
+    isAfterInstructionsMarkerRemoval(path, before, after)
+  )
 }
