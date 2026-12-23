@@ -1,1 +1,1 @@
-cache: use %%strategy%% after %%count%% hits of %%cause%%
+cache: %%strategy%% after %%count%% hits of %%cause%% (recorded only, not applied)

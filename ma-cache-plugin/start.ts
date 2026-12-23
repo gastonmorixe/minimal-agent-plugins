@@ -183,10 +183,17 @@ export function start(ctx: StartContext): (() => void) | undefined {
   const trackerFor = (sessionId: string): CacheSummaryTracker => {
     const k = sessionId || "\u0000"
     let t = trackers.get(k)
-    if (!t) {
+    if (t) {
+      // Delete and set again: the map order is the use order (least recent first).
+      trackers.delete(k)
+    } else {
+      if (trackers.size >= MAX_DETECTORS) {
+        const oldest = trackers.keys().next().value
+        if (oldest !== undefined) trackers.delete(oldest)
+      }
       t = new CacheSummaryTracker({ ratesFor })
-      trackers.set(k, t)
     }
+    trackers.set(k, t)
     return t
   }
   const detectorFor = (req: WireRequest, snapshot: RequestFacts): CacheAnomalyDetector => {
@@ -206,8 +213,9 @@ export function start(ctx: StartContext): (() => void) | undefined {
           ctx.emit?.(CACHE_DID_BREAK, payload)
           const tracker = trackerFor(payload.sessionId)
           const summary = tracker.add(payload)
-          // The saved strategy change: one log line when 3 fixable misses had
-          // the same cause. Never a resend; the next session reads it.
+          // The intended strategy change: one log line when 3 fixable misses
+          // had the same cause. Never a resend. This version only records and
+          // logs it; nothing saves it and core does not read it yet.
           const change = tracker.strategyChange()
           if (change && change.count === STRATEGY_AFTER) {
             ctx.log.info?.(SUMMARY_SOURCE, strategyLine(change), {
@@ -283,8 +291,8 @@ export function summaryDiagData(s: CacheSummaryPayload): Record<string, string |
 }
 
 /**
- * One log line for a saved strategy change. The fixed words live in
- * `prompts/strategy.md`, so the STE gate reads them.
+ * One log line for an intended strategy change (recorded only, not saved).
+ * The fixed words live in `prompts/strategy.md`, so the STE gate reads them.
  */
 export function strategyLine(c: { cause: string; count: number; strategy: string }): string {
   return strategyMd

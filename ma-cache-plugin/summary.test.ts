@@ -86,6 +86,19 @@ describe("CacheSummaryTracker", () => {
     expect(t.strategyChange()?.count).toBe(3)
   })
 
+  it("does not name a thinking strategy for a changed message", () => {
+    const t = new CacheSummaryTracker()
+    const p = brk({ cause: "prefix_changed", changed: "message", actionable: false })
+    t.add(p)
+    t.add(p)
+    t.add(p)
+    expect(t.strategyChange()).toEqual({
+      cause: "prefix_changed",
+      count: 3,
+      strategy: "inspected_by_owner",
+    })
+  })
+
   it("is loud only for a fixable miss with a real cost", () => {
     const rates = { cacheWriteUSD: 8 }
     // 100k tokens at $8/MTok = $0.80: real cost.

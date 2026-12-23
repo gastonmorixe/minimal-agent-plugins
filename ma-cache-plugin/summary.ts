@@ -9,7 +9,7 @@
  *
  * | Cause | Group | Action |
  * | --- | --- | --- |
- * | old history changed, a marker was not sent | `fixable` | After 3 misses with the same cause, change the strategy and save it. One log line. |
+ * | old history changed, a marker was not sent | `fixable` | After 3 misses with the same cause, record the intended strategy and log it. This version does not apply or save it. One log line. |
  * | model switch, compaction, new tools or system prompt | `expected` | Accept. Info line only. |
  * | TTL expiry, eviction, server fault | `external` | Accept. Record quietly. |
  * | unknown | `unknown` | Accept. Keep the full diagnostics. One summary notice. |
@@ -24,7 +24,7 @@ import type {
   CacheSummaryPayload,
 } from "@minimal-agent/core/plugin-api"
 
-/** How many misses with the same cause make the strategy change. */
+/** How many misses with the same cause record an intended strategy. */
 export const STRATEGY_AFTER = 3
 
 /**
@@ -106,14 +106,22 @@ export interface CacheSummaryOptions {
   realCostUSD?: number
 }
 
-/** The strategy change that repeated misses asked for. */
+/**
+ * The strategy change that repeated misses asked for. This version only
+ * records and logs it: nothing saves it, and core does not read it yet.
+ */
 export interface CacheStrategyChange {
   /** The cause that repeated. */
   cause: string
   /** The number of misses with that cause. */
   count: number
-  /** The new strategy: keep the thinking history append-only (no strip). */
-  strategy: "keep_thinking_history"
+  /**
+   * The intended strategy for a repeated `thinking_older_entry` or
+   * `thinking_lookback`: keep the thinking history append-only (no strip).
+   * `inspected_by_owner` for any other fixable cause (a changed message, a
+   * missing marker): the strategy is not a thinking setting.
+   */
+  strategy: "keep_thinking_history" | "inspected_by_owner"
 }
 
 /** Default floor of a "real" cost, in USD. */
@@ -123,8 +131,9 @@ export const DEFAULT_REAL_COST_USD = 0.5
  * Counts the misses of one session and makes its one summary.
  *
  * `add` records a miss. `summary` gives the current summary without changing
- * the count. `strategyChange` gives the saved strategy change when 3 misses
- * had the same fixable cause, or `undefined`.
+ * the count. `strategyChange` gives the intended strategy change when 3
+ * misses had the same fixable cause, or `undefined`. It is recorded only; the
+ * caller logs it, and this version does not save or apply it.
  */
 export class CacheSummaryTracker {
   private readonly items: CacheSummaryMiss[] = []
@@ -167,7 +176,13 @@ export class CacheSummaryTracker {
       const n = (this.byCause.get(p.cause) ?? 0) + 1
       this.byCause.set(p.cause, n)
       if (!this.strategy && n >= STRATEGY_AFTER) {
-        this.strategy = { cause: p.cause, count: n, strategy: "keep_thinking_history" }
+        const thinking = p.cause === "thinking_older_entry" || p.cause === "thinking_lookback"
+        this.strategy = {
+          cause: p.cause,
+          count: n,
+          strategy: thinking ? "keep_thinking_history" : "inspected_by_owner",
+        }
+        // (inspected_by_owner: not a thinking setting; nothing applies it)
       }
     }
     return this.summary()
