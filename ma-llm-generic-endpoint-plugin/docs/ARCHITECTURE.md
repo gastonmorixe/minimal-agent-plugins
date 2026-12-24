@@ -7,7 +7,7 @@ Source of truth files:
 1. `adapter.ts` (`bootstrapGenericEndpoint`, `genericEndpointAdapter`, `registerGenericEndpointAdHocModel`, `probeGenericEndpointModel`, `genericEndpointEstimator`)
 2. `models-probe.ts` (`modelsEndpointFor`, `buildModelsProbeHeaders`, `extractModelLimits`, `fetchGenericEndpointModelLimits`)
 3. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `translateDeltaStream`)
-4. `@minimal-agent/core/plugin-api/llm/delta-proxy` (the shared protocol module of core: envelope, session store, `readDeltaSse`, `LateContent`, `deltaFrameError`, proxy headers)
+4. `@minimal-agent/core/plugin-api/llm/delta-proxy` (the shared protocol module of core: envelope, session store, `openDeltaSession`, `markDeltaDirty`, `prefixBlame`, `deltaScopeKey`, `readDeltaSse`, `LateContent`, `deltaFrameError`, proxy headers)
 5. `delta-sse.ts` (re-exports of the shared module)
 6. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
 7. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
@@ -175,7 +175,7 @@ The client never computes the proxy `prefix_hash`. It only sends back the value 
 │                            │  │   reset state -> prefix_len=0    │  │   forceFull: true          │
 │ History edited earlier:    │  │                                  │  │   holdsInFlightLock: false │
 │   fallback prefix_len=0    │  │ 409 turn_in_flight:              │  │   skips commitDeltaTurn &  │
-│   clear stale checkpoints  │  │   sleep 150ms, retry once (<1)   │  │   dirty-mark on primary    │
+│   clear stale checkpoints  │  │   sleep 150ms, retry once (<1)   │  │   markDeltaDirty on primary│
 └────────────────────────────┘  └──────────────────────────────────┘  └────────────────────────────┘
 ```
 
@@ -183,24 +183,32 @@ The client never computes the proxy `prefix_hash`. It only sends back the value 
 
 Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `resolveSessionId(req, ctx.sessionId)` (`ctx.sessionId.trim()` > `req.metadata?.sessionId?.trim()` > `"default"`). Per-request in-flight metadata lives in a `WeakMap<CanonicalRequest, PendingDeltaTurn>`.
 
-| Field                   | Type                              | Role                                                                                                                                                       |
-| ----------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverPrefixHash`      | `string`                          | Server `prefix_hash` returned in the last `delta.done`.                                                                                                    |
-| `serverPrefixLen`       | `number`                          | Server `prefix_len` returned in the last `delta.done`.                                                                                                     |
-| `sentFingerprints`      | `string[]`                        | Local `messageFingerprint` values of `reqMessages[0..L)` sent on the last committed turn.                                                                  |
-| `expectedAssistantText` | `string \| undefined`             | Concatenated `delta.content` observed during the last turn, checked on the appended assistant turn.                                                        |
-| `expectedToolCalls`     | `StreamedToolCall[] \| undefined` | `delta.tool_calls` joined with the rules of the proxy and sorted by `index`, checked on the appended assistant turn.                                       |
-| `sentMedia`             | `Map<string, string>`             | Media confirmed uploaded to this session: decoded-byte sha256 to the last uploaded media type.                                                             |
-| `inFlight`              | `boolean`                         | `true` while a primary turn holds the session lock.                                                                                                        |
-| `dirty`                 | `boolean`                         | `true` after stream error, abort, missing `delta.done`, request failure, or a reply that the proxy did not store. Forces `prefix_len: 0` on the next turn. |
-| `checkpoints`           | `Map<number, string>`             | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                                                          |
-| `cacheDurable`          | `boolean \| undefined`            | `cache_durable` of the last `delta.done`. `false`: RAM only. `undefined`: an older proxy. Recorded only, not shown.                                        |
+| Field                   | Type                              | Role                                                                                                                                             |
+| ----------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `serverPrefixHash`      | `string`                          | Server `prefix_hash` returned in the last `delta.done`.                                                                                          |
+| `serverPrefixLen`       | `number`                          | Server `prefix_len` returned in the last `delta.done`.                                                                                           |
+| `sentFingerprints`      | `string[]`                        | Local `messageFingerprint` values of `reqMessages[0..L)` sent on the last committed turn.                                                        |
+| `expectedAssistantText` | `string \| undefined`             | Concatenated `delta.content` observed during the last turn, checked on the appended assistant turn.                                              |
+| `expectedToolCalls`     | `StreamedToolCall[] \| undefined` | `delta.tool_calls` joined with the rules of the proxy and sorted by `index`, checked on the appended assistant turn.                             |
+| `sentMedia`             | `Map<string, string>`             | Media confirmed uploaded to this session: decoded-byte sha256 to the last uploaded media type.                                                   |
+| `inFlight`              | `boolean`                         | `true` while a primary turn holds the session lock.                                                                                              |
+| `dirty`                 | `boolean`                         | `true` when the last turn did not commit. It does not select the prefix.                                                                         |
+| `scopeKey`              | `string \| undefined`             | The target that the prefix is valid for (`deltaScopeKey`). It holds no credential.                                                               |
+| `tryFull`               | `boolean \| undefined`            | `true` while each turn is a full resend, because the prefix can be the cause of a failure. The prefix stays in the state.                        |
+| `suspectFailures`       | `number \| undefined`             | Failures with an unknown cause since the last commit or change of `tryFull`. While `tryFull` is set, also failures that the prefix cannot cause. |
+| `memoryFailures`        | `number \| undefined`             | 507 answers to a request with a prefix, since the last commit or change of `tryFull`.                                                            |
+| `checkpoints`           | `Map<number, string>`             | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                                                |
+| `cacheDurable`          | `boolean \| undefined`            | `cache_durable` of the last `delta.done`. `false`: RAM only. `undefined`: an older proxy. Recorded only, not shown.                              |
+
+### The Target of a Prefix (`scopeKey`)
+
+The proxy keeps one history for each upstream and credential, and the history holds the reasoning of the model. So a prefix is valid only for its target: the provider id, the endpoint, the upstream (`MINIMAL_AGENT_PROXY_UPSTREAM`), the model id on the wire, and the credential and account headers that the proxy uses for its tenant. `buildRequest` gives the key of the target to `openDeltaSession`. If the target changed, `openDeltaSession` calls `resetDeltaSession`, and the turn is a full resend with all media. The way back to the old target is also a full resend. The native proxy speedup of core uses the same two functions. The key holds a digest of the credential and of the full URLs, never the values.
 
 ### Prefix Matching, Assistant Verification, and Rewind Checkpoints
 
 `matchPrefix(messages, state)` resolves `{ prefixLen, prefixHash }` in four steps:
 
-1. If `state` is absent, `state.dirty` is `true`, or `state.serverPrefixLen <= 0`, returns `{ prefixLen: 0, prefixHash: "" }`.
+1. If `state` is absent, `state.tryFull` is set, or `state.serverPrefixLen <= 0`, returns `{ prefixLen: 0, prefixHash: "" }`.
 2. Checks the current head: if `messages.length >= state.serverPrefixLen`, `sentLen <= messages.length`, and every message in `messages[0..sentLen)` matches `state.sentFingerprints`, accepts either:
    a. Exact length match (`serverPrefixLen === sentLen`), or
    b. Server-appended assistant match (`serverPrefixLen === sentLen + 1`) when `matchesAppendedAssistant(messages[sentLen], state)` passes. That check requires `role === "assistant"`, exact text equality against `expectedAssistantText`, and the same tool calls as `expectedToolCalls`: position, id, name, and arguments. Arguments are compared as parsed JSON, so key order and spaces do not count. Arguments that do not parse are different. An empty argument text also does not parse, so a provider that sends `""` for a tool with no parameters costs a larger resend after that call: from an earlier checkpoint, or the full history. A call with no `index` counts as index 0, as in the proxy. Two such calls in one reply never match, because the proxy joins them into one call and core keeps the first id and name.
@@ -214,6 +222,44 @@ On `commitDeltaTurn`, when `matchedPrefixLen === 0`, all stale checkpoints are c
 ### Reply Not Stored (`prefix_len` 0)
 
 A proxy that cannot store a complete reply sends `delta.done` with `prefix_len: 0`, `prefix_hash: ""` and `cache_durable: false`. The client keeps the reply. `commitDeltaTurn` clears the prefix, the checkpoints and `sentMedia`, and sets `dirty`. The next turn sends the full history with all media. A fork commits nothing, so this answer on a fork does not change the primary session.
+
+### The Turn After a Failure
+
+The proxy stores a turn only after a complete reply. So a failed turn leaves its last committed history, and the next turn continues from the head or from the longest matching checkpoint. A full resend loses the reasoning that only the proxy holds, and the provider must read a large part of the prompt again.
+
+`markDeltaDirty(sessionId, turn)` ends each turn that did not commit. It always clears `inFlight`: without that, each later turn is a full `:fork:`. It also removes the media of the failed request from `sentMedia`, so they are uploaded again. Then the cause (`prefixBlame`) decides about the prefix. Both functions are in the shared module of core, and the native proxy speedup of core uses the same rules:
+
+| Cause                                                                                                                                                                   | Prefix in the next turn                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| User abort, early break, missing `delta.done`, a reset or a cut of the connection between the client and the proxy                                                      | Kept, with no limit                                                    |
+| 401, 402, 404, 408, 409, 429, 503, 504, 521, 522, 523, 524, 525, 529, 530, `upstream_timeout`, or a code for a rate limit, an overload, billing or auth with any status | Kept, with no limit                                                    |
+| An error of the proxy itself: 413 (`max_body_mb`), 400 `bad_headers`, `bad_upstream` or `bad_envelope`                                                                  | Kept, with no limit                                                    |
+| 507 (no memory for the prompt)                                                                                                                                          | Kept until `MAX_MEMORY_FAILURES` (3) with no commit, then full resend  |
+| 500, other statuses, a 400 or 422 with no mark of the proxy and an unknown code, an SSE `error` frame with an unknown cause                                             | Kept until `MAX_SUSPECT_FAILURES` (2) with no commit, then full resend |
+| Upstream 400, 413, 422, or a frame with one of these as its code, `invalid_request*`, `invalid_prompt`, `bad_request` or a context overflow code                        | Full resend at once                                                    |
+| A full resend that fails: one failure of the row above, or 2 for any other cause. A 507 and a user abort do not count                                                   | The stored prefix again                                                |
+| `prefix_len` 0, `session_unknown`, `prefix_mismatch`, a 200 with no `x-delta-proxy` header and no `delta.done`                                                          | Full resend at once, and the stored prefix is forgotten                |
+
+An HTTP error is from the provider when `isMarkedUpstreamError` is true: the `x-delta-proxy` header, `type: "upstream_error"` or a numeric `upstream_status`.
+
+The limits are necessary because the provider can reject a message that only the proxy holds. The client fingerprints then match, the proxy accepts the prefix, and each repeat fails in the same way. The limits count requests, not user turns. Core repeats a transient failure by itself, so one user turn can reach a limit. A commit starts both counts again.
+
+The full resend after such a failure does not forget the prefix. It sets `tryFull`. Only the prefix leads to the reasoning that the proxy holds, and a provider can require this reasoning: it then answers 400 to each full resend. DeepSeek documents this for requests with `tools` (https://api-docs.deepseek.com/guides/thinking_mode/). So when the full resend fails too, `markDeltaDirty` clears `tryFull`, and the next turn uses the stored prefix again:
+
+1. A bad prefix: the full resend is stored, and its `delta.done` gives a new prefix.
+2. A bad message, or two failures of the provider: one failed full resend, then the stored prefix again. It is two full resends when the proxy hides the cause.
+3. A full resend that is too large or too slow (a proxy 413, 503, 504, 524, a timeout or a cut stream): after two of them, the stored prefix again. While `tryFull` is not set, these failures never drop the prefix.
+4. A message that always fails: the turns change between the two forms. This adds no request. Each turn still sends one request, plus the inline retries of the proxy conflicts.
+
+The cost: if the prefix is bad and two full resends fail for another cause, for example two 429, the next request uses the bad prefix and fails one more time. Then the full resend goes out again.
+
+A 507 for a full resend does not bring the prefix back, because the prompt is larger with it. A user abort, an early break and a complete reply with no `delta.done` are not failures of the request, so they are not counted. A failure of a request that has no matching prefix is not counted while `tryFull` is not set. After the way back, the prefix goes through the same checks as before: the scope, the fingerprints and the hash check of the proxy.
+
+Known limit: when the prefix is forgotten (a new target, `session_unknown`, `prefix_mismatch`, or a reply that was not stored), a provider that requires the reasoning rejects each full resend. The client does not have that reasoning.
+
+If the proxy did commit and only `delta.done` was lost, its history is longer than the client knows. The earlier prefix is still correct: the proxy cuts its history there, and the client sends its own copy of the reply. Only the reasoning of that one reply is lost. If the lost turn was a rewind, the proxy holds another branch and answers 409 `prefix_mismatch`: one extra request, then a full resend.
+
+For a provider error event in a stream, a proxy after 0.2.3 keeps `code: "upstream_error"` and adds `provider_code`, `provider_type` and `type`. `deltaFrameError` reads the cause from all of them. Known limit: proxies up to 0.2.3 send no such fields, and no proxy sends them for a reset of the provider connection or a cut reply. The codec cannot see the cause then, so it is unknown. Two resets of the provider connection in a row, with no commit, thus give a full resend.
 
 ### Session LRU Eviction and Concurrent `:fork:` Isolation
 
@@ -233,7 +279,7 @@ A proxy that cannot store a complete reply sends `delta.done` with `prefix_len: 
 |                      `409` | `prefix_mismatch` | `attempt < 2`   | Calls `resetDeltaSession(state)` on non-fork sessions, then rebuilds with `{ forceFull: true, forceResendMedia: true }`.                              |
 | Any other `422` or non-2xx | Any other code    | Always          | Returns `undefined` immediately (no inline retry). Passes through to `onRequestFailed` and `classifyError`.                                           |
 
-Because non-delta `422` responses (such as upstream schema or parameter validation errors without `code: "media_missing"`) are not in the allowlist, they never trigger redundant retries or wipe session prefix state.
+Non-delta `422` responses (such as upstream schema or parameter validation errors without `code: "media_missing"`) are not in the allowlist, so they never cause an inline retry. They do not forget the stored prefix, but the next turn is a full resend (see "The Turn After a Failure").
 
 ## Stream Errors and Incomplete Streams (`deltaFrameError`)
 
@@ -246,7 +292,7 @@ The codec puts a core error class on each failure. Core decides on the repeat. T
 | EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`. |
 | EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                      |
 
-The SSE `error` rows apply before the reply is complete. The reply is complete at the first `finish_reason` or `[DONE]`. After that, an error frame, a transport error or a watchdog limit ends the stream: the codec keeps the reply, commits no prefix and leaves the session `dirty`, so the next turn is a full resend. A user abort of `req.signal` still throws. `[DONE]` with no `finish_reason` and no `delta.done` gives the `EOF` rows of the table.
+The SSE `error` rows apply before the reply is complete. The reply is complete at the first `finish_reason` or `[DONE]`. After that, an error frame, a transport error or a watchdog limit ends the stream: the codec keeps the reply, commits nothing, and the next turn continues from the last committed prefix. A user abort of `req.signal` still throws. `[DONE]` with no `finish_reason` and no `delta.done` gives the `EOF` rows of the table.
 
 An SSE `error` frame arrives after the provider ran, so each repeat can be a billed call. A stream with only one of `finish_reason` and `delta.done` is complete: a plain passthrough sends no `delta.done`, and some upstreams send no `finish_reason`.
 
@@ -261,4 +307,4 @@ Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta
 2. **CRLF/LF line framing and buffer cap:** Decodes chunks with `TextDecoder({ stream: true })`, enforces `MAX_SSE_BUFFER_LENGTH` (5 MiB, throwing `stream_error` on overflow), splits on `\n`, strips optional trailing `\r`, and processes lines starting with `data:`. Flushes any remaining decoder bytes and parses a final unterminated line at EOF.
 3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. An object with a non-null `error` throws `deltaFrameError` (the codec drops it after a `finish_reason`). All other parsed JSON objects yield as `OpenAIChatChunk` into `replyChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
 4. **Grace and cancellation:** When the reply is complete, one grace starts. With the `x-delta-proxy` header it is `DELTA_DONE_GRACE_MS` (4 s), and nothing extends it. Without the header it is `SHORT_GRACE`: at most 2 s for usage or `[DONE]`, then 250 ms. If the 4 s pass with no `delta.done` (an upstream that holds its socket), the session state sets `noDeltaDone`, and the next turns use `SHORT_GRACE` until a `delta.done` arrives. The reader yields `REPLY_END` at `[DONE]`, or 50 ms after `finish_reason`. The codec then sends `message_stop` before the wait for `delta.done`, so the idle and attempt limits of the core watchdog are off. Content that comes after `message_stop` goes through the same translator (`LateContent`), and a new `message_delta` follows it. If the reader stops before EOF, it starts `reader.cancel()` and does not wait for it. The lock goes when the cancel settles.
-5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `replyChunks()` accumulates `streamedText` and `streamedToolCalls` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.
+5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `replyChunks()` accumulates `streamedText` and `streamedToolCalls` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty`, which keeps the last committed prefix (see "The Turn After a Failure"), and deletes the `pendingTurns` entry.
