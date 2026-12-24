@@ -123,19 +123,20 @@ enum AXService {
     /// that is itself a window returns itself.
     static func ancestorWindow(of el: AXUIElement, deadline: DispatchTime) -> WindowTarget {
         // In a sheet this can be the sheet, so take it only when it is a window.
-        if let w: AXUIElement = el.value(kAXWindowAttribute as String), timed(w).role == "AXWindow" {
+        if let w: AXUIElement = timed(el, by: deadline).value(kAXWindowAttribute as String),
+           timed(w, by: deadline).role == "AXWindow" {
             return .window(w)
         }
         var cur = el
         for _ in 0..<maxAncestorHops {
             guard DispatchTime.now() < deadline else { break }
-            switch ancestorStep(role: cur.role) {
+            switch ancestorStep(role: timed(cur, by: deadline).role) {
             case .window: return .window(cur)
             case .appLevel: return .none
             case .failed: return .windowNotFound
             case .up:
-                guard let p = cur.parent else { return .windowNotFound }
-                cur = timed(p)
+                guard let p = timed(cur, by: deadline).parent else { return .windowNotFound }
+                cur = p
             }
         }
         return .windowNotFound
@@ -181,8 +182,11 @@ enum AXService {
             // timeout on `AXUIElementCreateSystemWide()`, passing 0 restores
             // macOS's built-in 6-second default for any later `perform`.
             defer { AXUIElementSetMessagingTimeout(el, 0) }
-            guard timed(el).isAlive(), let p = el.pid else { return (.staleElement, nil) }
-            return (ancestorWindow(of: el, deadline: deadline), p)
+            guard timed(el, by: deadline).isAlive(), let p = el.pid else { return (.staleElement, nil) }
+            let found = ancestorWindow(of: el, deadline: deadline)
+            // The caller reads the window next, with the usual limit.
+            if case .window(let w) = found { _ = timed(w) }
+            return (found, p)
         }
         return (.none, nil)
     }
@@ -211,14 +215,14 @@ enum AXService {
     /// True when input to the app goes to the target window. Identity is
     /// compared with CFEqual, not by frame, so two windows with the same
     /// bounds do not pass.
-    static func isFocusedWindow(_ pid: pid_t, _ target: AXUIElement) -> Bool {
-        let appEl = timed(AXUIElementCreateApplication(pid))
-        let main: AXUIElement? = appEl.value(kAXMainWindowAttribute as String)
+    static func isFocusedWindow(_ pid: pid_t, _ target: AXUIElement, deadline: DispatchTime) -> Bool {
+        let appEl = AXUIElementCreateApplication(pid)
+        let main: AXUIElement? = timed(appEl, by: deadline).value(kAXMainWindowAttribute as String)
         var focused = FocusedWindow.unreadable
-        if let f: AXUIElement = appEl.value(kAXFocusedWindowAttribute as String) {
+        if let f: AXUIElement = timed(appEl, by: deadline).value(kAXFocusedWindowAttribute as String) {
             if CFEqual(f, target) {
                 focused = .target
-            } else if timed(f).role == "AXSheet", let p = f.parent, CFEqual(p, target) {
+            } else if timed(f, by: deadline).role == "AXSheet", let p = timed(f, by: deadline).parent, CFEqual(p, target) {
                 focused = .sheetOfTarget
             } else {
                 focused = .other
@@ -234,11 +238,13 @@ enum AXService {
         for (attr, value) in [(kAXMinimizedAttribute as String, kCFBooleanFalse!),
                               (kAXMainAttribute as String, kCFBooleanTrue!)] {
             guard DispatchTime.now() < deadline else { return true }
-            guard w.isSettable(attr) else { continue }
+            guard timed(w, by: deadline).isSettable(attr) else { continue }
+            timed(w, by: deadline)
             guard checkpoint() == nil else { return false }
             w.set(attr, value)
         }
         guard DispatchTime.now() < deadline else { return true }
+        timed(w, by: deadline)
         guard checkpoint() == nil else { return false }
         _ = w.perform("AXRaise")
         return true
@@ -433,10 +439,12 @@ enum AXService {
     /// `resolved` gets the app and the window when the outcome is `ok`.
     /// `checkpoint` runs immediately before each write. After a stop, `activate`
     /// writes nothing more and gives `stopped`.
+    /// `budget` is the time for the full call, `activateBudget` maximum.
     static func activate(pid: pid_t?, bundleId: String?, windowId: UInt32?,
-                         windowEl: String?, resolved: inout InputTarget,
+                         windowEl: String?, budget: TimeInterval = activateBudget,
+                         resolved: inout InputTarget,
                          checkpoint: @escaping () -> InputStop?) -> ActivateOutcome {
-        let deadline = DispatchTime.now() + activateBudget
+        let deadline = DispatchTime.now() + max(0, min(budget, activateBudget))
         // Resolve the target app and, when a window is named, that window.
         var appPid: pid_t?
         var targetWindow: AXUIElement?
@@ -485,7 +493,7 @@ enum AXService {
         // poll below instead of being blocked behind this call.
         if !isFrontmost(finalPid) {
             let el = AXUIElementCreateApplication(finalPid)
-            AXUIElementSetMessagingTimeout(el, messagingTimeout)
+            timed(el, by: deadline)
             guard checkpoint() == nil else { return .stopped }
             AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         }
@@ -503,7 +511,7 @@ enum AXService {
             guard isFrontmost(finalPid) else { continue }
             // Strict: a window that is not proven to have the focus keeps
             // polling, and the loop ends in windowNotFocused, never a silent ok.
-            if let targetWindow, !isFocusedWindow(finalPid, targetWindow) { continue }
+            if let targetWindow, !isFocusedWindow(finalPid, targetWindow, deadline: deadline) { continue }
             // The AX reads can take seconds: check again just before the ok.
             if isFrontmost(finalPid), DispatchTime.now() < deadline { return .ok }
         }
@@ -536,10 +544,14 @@ enum AXService {
         guard let (appEl, app) = appElement(pid: pid, bundleId: bundleId) else {
             return ["error": "app not found"]
         }
-        _ = appEl.role  // wake the tree
+        let list: [AXUIElement]
+        switch WindowsRead.of(appEl) {
+        case .answer(let found): list = found
+        case .noAnswer(let error): return WindowsRead.refusal(error).merging(["app": appInfo(app)]) { a, _ in a }
+        }
         var wins: [[String: Any]] = []
         var axKeys: [(frame: CGRect?, title: String?)] = []
-        for w in appEl.windows {
+        for w in list {
             defer { untimed(w) }
             let handle = Registry.shared.put(timed(w))
             let title = w.title
@@ -894,10 +906,13 @@ enum AXService {
         guard available.contains(action) else {
             return ["error": "action not supported", "available": available]
         }
+        let note = action != "AXConfirm" ? nil : reading(el) {
+            ConfirmCheck.warning(action: action, role: $0.role, focused: $0.value(kAXFocusedAttribute as String))
+        }
         guard checkpoint() == nil else { return stoppedBody }
         let err = el.perform(action)
         // cannotComplete can mean "app slow"; treat success/cannotComplete leniently.
-        if err == .success { return ["ok": true] }
+        if err == .success { return note.map { ["ok": true, "warning": $0] } ?? ["ok": true] }
         if err == .cannotComplete {
             return ["ok": true, "warning": "cannotComplete (app may be slow); action likely dispatched"]
         }
@@ -910,6 +925,21 @@ enum AXService {
     /// from an attribute read does not get the timeout of its app element.
     static func timed(_ el: AXUIElement) -> AXUIElement {
         AXUIElementSetMessagingTimeout(el, messagingTimeout)
+        return el
+    }
+
+    /// The timeout of one message when `left` seconds are left. Not 0: that is the default of macOS.
+    static func messageLimit(left: TimeInterval) -> Float {
+        Float(min(TimeInterval(messagingTimeout), max(0.05, left)))
+    }
+
+    /// `timed`, but the next message to `el` also ends at the deadline. Call it
+    /// before each message, so a slow app cannot add the time of many messages.
+    @discardableResult
+    static func timed(_ el: AXUIElement, by deadline: DispatchTime) -> AXUIElement {
+        let now = DispatchTime.now()
+        let left = deadline > now ? TimeInterval(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000_000 : 0
+        AXUIElementSetMessagingTimeout(el, messageLimit(left: left))
         return el
     }
 

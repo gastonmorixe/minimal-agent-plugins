@@ -102,9 +102,9 @@ function makeRecoveryCtx(infraError: string, abort?: AbortSignal): ToolRecoveryC
   }
 }
 
-describe("Item 2.1: passive /ping telemetry and HELPER_VERSION 10", () => {
-  test("HELPER_VERSION is 10 and HELPER_PROTOCOL is 3", () => {
-    expect(HELPER_VERSION).toBe(10)
+describe("Item 2.1: passive /ping telemetry and HELPER_VERSION 11", () => {
+  test("HELPER_VERSION is 11 and HELPER_PROTOCOL is 3", () => {
+    expect(HELPER_VERSION).toBe(11)
     expect(HELPER_PROTOCOL).toBe(3)
   })
 

@@ -314,6 +314,7 @@ describe("an older helper of the same protocol gets reads and no input", () => {
       perms: [true, {}],
       apps: [true, {}],
       activate: [false, { bundleId: "a.b" }],
+      open: [false, { bundleId: "a.b" }],
       windows: [true, {}],
       snapshot: [true, {}],
       find: [true, { role: "AXButton" }],

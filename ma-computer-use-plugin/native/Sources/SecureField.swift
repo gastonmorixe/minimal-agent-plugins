@@ -370,7 +370,7 @@ enum SecureField {
         // An id gives access to an open input session.
         for name in ["inputSession", "session"] { out[name] = nil }
         if body["text"] != nil { out["text"] = logRedacted }
-        for name in ["value", "valueContains"] where body[name] != nil { out[name] = logRedacted }
+        for name in ["value", "valueContains", "url"] where body[name] != nil { out[name] = logRedacted }
         if let key = body["key"] {
             let mods = body["modifiers"] as? [String] ?? []
             if !keyIsLoggable(key as? String, modifiers: mods) { out["key"] = logRedacted }

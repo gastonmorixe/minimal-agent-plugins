@@ -87,6 +87,10 @@ describe("the Computer manifest", () => {
     expect(text("title")).toContain("A `batch` that uses the result must also give `role`.")
     expect(text("format")).toContain("messages (`text=`)")
     expect(text("format")).toContain("Read a message before you push its buttons.")
+    expect(text("timeoutMs")).toContain("Less than 30000 can stop after 5 s with no change.")
+    expect(text("action")).toContain("It gives `pid` and usually `windowId`.")
+    expect(text("windowId")).toContain("For `open`, `ok:true` can have `front:false`")
+    expect(text("url")).toContain('`page:"new"` shows only a UI change')
     // Facts that a shorter text must not lose.
     expect(text("action")).toContain("`yielded_to_human`")
     expect(text("sequence")).toContain("`yielded_to_human`")

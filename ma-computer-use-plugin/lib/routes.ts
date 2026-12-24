@@ -14,6 +14,7 @@ export const ROUTES = [
   "perms",
   "apps",
   "activate",
+  "open",
   "windows",
   "snapshot",
   "find",
@@ -49,6 +50,7 @@ const MUTATING_ROUTES: ReadonlySet<string> = new Set<Route>([
   "key",
   "keypress",
   "activate",
+  "open",
 ])
 
 /**
@@ -220,7 +222,7 @@ const STEP_KEYS: ReadonlySet<string> = new Set(
   `action ref pid bundleId maxDepth maxNodes visibleOnly flatten role title identifier
   valueContains limit el axAction value op x y toX toY button clicks steps dy dx text combo key
   modifiers holdMs mode w h display displayId windowId maxSize cursor format for
-  timeoutMs pollMs outputDir prompt pane includeMenuBar boxes`.split(/\s+/),
+  timeoutMs pollMs outputDir prompt pane includeMenuBar boxes url`.split(/\s+/),
 )
 
 /** The first field that only `snapshot` reads, when the action is a different one. */
@@ -348,6 +350,21 @@ export function resolveOutputDir(
   return { ok: true, dir: resolve(ctx.cwd, dir) }
 }
 
+/** Check an `open` body. The error never has the URL, because it can hold a secret. */
+function openError(body: Record<string, unknown>): string | null {
+  if (body.bundleId === undefined && body.url === undefined) return "open requires bundleId or url."
+  const bad = ["pid", "windowId", "el"].find((k) => body[k] !== undefined)
+  if (bad !== undefined) return `open does not accept '${bad}'. Use bundleId, url or both.`
+  if (body.timeoutMs !== undefined && !INT_IN(body.timeoutMs, 1000, 20_000))
+    return "open: timeoutMs must be an integer from 1000 to 20000."
+  if (body.url === undefined) return null
+  const ok =
+    typeof body.url === "string" &&
+    /^https?:\/\/[^/?#\s\\][^\s\\]*$/i.test(body.url) &&
+    URL.canParse(body.url)
+  return ok ? null : "open: url must start with http:// or https:// and have no spaces."
+}
+
 /**
  * Validate the raw tool input. The tool takes `action` plus action-specific
  * params; we forward everything except `action` as the daemon body.
@@ -410,6 +427,11 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       if (error) return { ok: false, error }
       // The default of the daemon is `json`, for an old plugin.
       body.format ??= SNAPSHOT_FORMATS[0]
+      break
+    }
+    case "open": {
+      const error = openError(body)
+      if (error) return { ok: false, error }
       break
     }
     case "find":

@@ -102,6 +102,12 @@ export function summarize(route: Route, body: unknown): string {
       const windows = (o.windows as unknown[] | undefined)?.length ?? 0
       return `${displays} display(s), ${windows} window(s)${o.truncated ? " (truncated)" : ""}`
     }
+    case "open": {
+      const title = typeof o.title === "string" && o.title ? ` ${JSON.stringify(o.title)}` : ""
+      const note = typeof o.warning === "string" ? ` (${o.warning})` : ""
+      const page = typeof o.page === "string" ? `, page ${o.page}` : ""
+      return `${o.started ? "started" : "showed"} ${o.app ?? "?"}, window ${o.windowId ?? "?"}${title}${page}${note}`
+    }
     case "type":
       return o.ok ? `typed ${o.typed ?? ""} chars` : "blocked"
     case "wait": {

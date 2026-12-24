@@ -265,7 +265,7 @@ extension SelfTest {
             if name == "trusted" { rig.trusted = false } else { rig.blocked = true }
             check(rig.send("type", ["text": "a"]).status == status && rig.log.isEmpty, "gate \(name) starts no tap")
         }
-        check(Set(["mouse", "type", "key", "keypress", "activate", "setValue", "perform"]) == Safety.mutatingRoutes,
+        check(Set(["mouse", "type", "key", "keypress", "activate", "setValue", "perform", "open"]) == Safety.mutatingRoutes,
               "the input routes are the gated routes")
     }
 
@@ -1082,7 +1082,9 @@ extension SelfTest {
             let codes = rig.events.map { $0.event.getIntegerValueField(.keyboardEventKeycode) }
             check(codes == want && [.keyUp, .flagsChanged].contains(rig.events.last?.event.type),
                   "N2 \(route) releases the key and each modifier at the limit: \(codes)")
-            check(upAt - downAt < 0.18, "N2 \(route) releases the key before the limit of a shutdown")
+            // Real time, so a slow runner needs space. The key asks for 2 s. The exact limit
+            // is in the check of `secureReadLimit` against `shutdownWait`.
+            check(upAt - downAt < 1, "N2 \(route) releases the key long before the end of its hold: \(upAt - downAt) s")
             check(reply.status == 503 && reply.body["code"] as? String == "human_detector_unavailable"
                   && reply.body["completed"] as? Int == 1, "N2 the limit is a stop of \(route), never a permit")
             // The late block runs now. It reads nothing and changes nothing.

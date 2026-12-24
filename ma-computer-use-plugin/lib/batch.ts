@@ -37,6 +37,7 @@ import {
   validateToolInput,
 } from "./routes.ts"
 import type { ToolAttachment } from "./types.ts"
+import { createProgressCheck } from "./wait-progress.ts"
 
 /** Pattern matching a full ref token such as `$prev.el` or `$0.matches[0].el`. */
 const EXACT_REF_RE = /^\$(prev|\d+)((?:\.[A-Za-z_]\w*|\[\d+\])*)$/
@@ -100,6 +101,8 @@ function refIndex(anchor: string | undefined, stepCount: number): number {
 export interface MovingStep {
   index: number
   action: string
+  /** The last step that can move a window: each one but a scroll. */
+  windowIndex?: number
 }
 
 /** A ref path that reads coordinates. */
@@ -134,7 +137,10 @@ export function resolveRefPath(
     return { ok: false, error: `unresolved ref '${expr}' (step ${idx} failed)` }
   }
 
-  if (moved && moved.index > idx && COORDINATE_RE.test(m[2] ?? "")) {
+  // A scroll moves the content, but not the window that `open` gave.
+  const isWindow = asRecord(results[idx])?.started !== undefined
+  const movedAt = isWindow ? (moved?.windowIndex ?? moved?.index) : moved?.index
+  if (moved && movedAt !== undefined && movedAt > idx && COORDINATE_RE.test(m[2] ?? "")) {
     return {
       ok: false,
       error: `unresolved ref '${expr}' (step ${moved.index} (${moved.action}) possibly moved the UI after step ${idx}). Run \`find\` again first.`,
@@ -390,6 +396,11 @@ const OWNER_LOOKUP_LIMIT = 10_000
  * the timeout error includes the last one (H-04). A different 409, 429 and 500
  * are transient because a UI that changes, the rate limit and a busy helper can
  * each give them for a short time.
+ *
+ * A wait for a page or a window also ends, with the code `no_change`, when
+ * nothing changes for 5 s: see {@link createProgressCheck}. One more poll comes
+ * first, so that a match in the last gap is not lost. A failed poll proves
+ * nothing, so the wait then continues.
  */
 export async function executeWait(
   body: Record<string, unknown>,
@@ -409,6 +420,10 @@ export async function executeWait(
   let initialFocusSig: string | undefined
   let ownerPid: number | undefined
   const errors: { last?: string; fatal?: DaemonResponse } = {}
+  // The last poll failed, and its error does not tell that the target is absent.
+  let pollFailed = false
+  let ended: string | undefined
+  const noProgress = createProgressCheck(body, timeoutMs, { ...deps, now, endsAt: deadline })
 
   const facts = (): Record<string, unknown> => ({
     for: cond,
@@ -444,6 +459,7 @@ export async function executeWait(
         ...(signal ? { signal } : {}),
       })
     } catch (e) {
+      pollFailed = true
       errors.last =
         e instanceof HelperTimeoutError
           ? `the helper did not answer in ${e.timeoutMs} ms`
@@ -457,9 +473,11 @@ export async function executeWait(
       errors.fatal = res
       return null
     }
-    if (cond === "gone" && isTargetGone(body, res.body)) {
+    const targetGone = isTargetGone(body, res.body)
+    if (cond === "gone" && targetGone) {
       return { status: 200, body: { matches: [] } }
     }
+    pollFailed = !targetGone && asRecord(res.body)?.code !== "window_not_found"
     errors.last = String(errorBody(res.status, res.body).error)
     if (res.status === 400 || res.status === 403) errors.fatal = res
     return null
@@ -468,6 +486,7 @@ export async function executeWait(
   while (true) {
     if (signal?.aborted) return { kind: "aborted" }
     polls += 1
+    pollFailed = false
 
     if (cond === "element" || cond === "gone") {
       const res = await request("find", buildFindFilter(body))
@@ -569,14 +588,21 @@ export async function executeWait(
       return failed(errors.last ?? `status ${errors.fatal.status}`, errors.fatal.status, extra)
     }
 
+    const last = errors.last === undefined ? "" : ` Last error: ${errors.last}`
+    if (ended !== undefined && !pollFailed) {
+      const early = `wait ended early after ${facts().waitedMs}ms: ${ended}${last}`
+      return failed(early, 200, { code: "no_change" })
+    }
     const remaining = deadline - now()
     if (remaining <= 0) {
-      const last = errors.last === undefined ? "" : `. Last error: ${errors.last}`
-      return failed(`wait timed out after ${facts().waitedMs}ms waiting for ${cond}${last}`)
+      const end = last && `.${last}`
+      return failed(`wait timed out after ${facts().waitedMs}ms waiting for ${cond}${end}`)
     }
 
     try {
-      await sleep(Math.min(pollMs, remaining), signal)
+      // Together, so that the check adds little or no time.
+      const gap = sleep(Math.min(pollMs, remaining), signal)
+      ;[ended] = await Promise.all([noProgress(), gap])
     } catch {
       if (signal?.aborted) return { kind: "aborted" }
       throw new Error("wait sleep interrupted")
@@ -768,7 +794,14 @@ async function runSteps(
       } else {
         stepRan = true
         // A failed request possibly moved the UI too.
-        if (isMutatingRequest(v.route, v.body)) moved = { index: i, action: v.route }
+        if (isMutatingRequest(v.route, v.body)) {
+          const scroll = v.route === "mouse" && v.body.op === "scroll"
+          moved = {
+            index: i,
+            action: v.route,
+            windowIndex: scroll ? (moved?.windowIndex ?? -1) : i,
+          }
+        }
         const res = await deps.socketFetch(
           v.route,
           v.body,

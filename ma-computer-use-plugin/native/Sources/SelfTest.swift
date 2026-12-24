@@ -153,6 +153,7 @@ enum SelfTest {
         privateModeChecks()
         privateFilesOnDisk()
         inputRouteChecks()
+        openChecks()
         agentCursorChecks()
         eventSuppressionChecks()
         jsonTypeChecks()
@@ -171,8 +172,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 10,
-              "ping gives helperVersion 10")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 11,
+              "ping gives helperVersion 11")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -268,7 +269,7 @@ enum SelfTest {
         var body: [String: Any] = [:]
         do {
             let _: Int = try Bridge.wait("probe", timeout: 0.05) { done in
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
                     done(1, nil)
                     late.signal()
                 }
@@ -278,12 +279,12 @@ enum SelfTest {
             body = Bridge.softError("probe failed", error)
         }
         let waited = Date().timeIntervalSince(start)
-        check(timedOut && waited < 0.15, "bridge times out and does not wait for the callback")
+        check(timedOut && waited < 1, "bridge times out and does not wait for the callback: \(waited) s")
         check((body["error"] as? String)?.contains("timeout") == true && body["hint"] is String,
               "bridge timeout soft error has error and hint")
         check((body["code"] as? String) == "capture_timeout" && (body["ok"] as? Bool) == false,
               "bridge timeout soft error has capture_timeout code and ok false")
-        check(late.wait(timeout: .now() + 2) == .success, "bridge late callback runs safely")
+        check(late.wait(timeout: .now() + 10) == .success, "bridge late callback runs safely")
 
         // CUD_DIR path derivation
         let envDir = ["CUD_DIR": "/custom/cud"]

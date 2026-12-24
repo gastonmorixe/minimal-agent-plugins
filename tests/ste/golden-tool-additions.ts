@@ -226,14 +226,14 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
             additionalProperties: true,
           },
           description:
-            "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`. `yielded_to_human` always stops the sequence.",
+            "For `batch`: 1 to 20 operations. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x`. `yielded_to_human` always stops the sequence.",
         },
       },
       {
         name: "stopOnError",
         schema: {
           type: "boolean",
-          description: "For `batch`: stop after the first error. The default is `true`.",
+          description: "For `batch`: stop after the first error (default `true`).",
         },
       },
       {
@@ -249,15 +249,23 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
         name: "timeoutMs",
         schema: {
           type: "number",
-          description: "For `wait`: time limit in milliseconds, 50 to 30000. The default is 5000.",
+          description:
+            "The time limit in milliseconds. For `wait`: 50 to 30000 (default 5000). Less than 30000 can stop after 5 s with no change. For `open`: 1000 to 20000 (default 10000).",
         },
       },
       {
         name: "pollMs",
         schema: {
           type: "number",
+          description: "For `wait`: milliseconds between checks, 50 to 1000 (default 150).",
+        },
+      },
+      {
+        name: "url",
+        schema: {
+          type: "string",
           description:
-            "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150.",
+            'For `open`: an `http` or `https` page. Use `wait` for the page title: `page:"new"` shows only a UI change, and `page:"not_confirmed"` can be the previous page. Example, with the `scroll` step 3 times: `{"action":"open","url":"https://a.com"},{"action":"wait","for":"title","title":"News","pid":"$0.pid","windowId":"$0.windowId"},{"action":"mouse","op":"scroll","dy":-20,"windowId":"$0.windowId","x":"$0.center[0]","y":"$0.center[1]"},{"action":"snapshot","format":"text","windowId":"$0.windowId"}`',
         },
       },
       {
@@ -327,9 +335,57 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           "batch",
         ],
       },
+      {
+        property: "action",
+        from: [
+          "ping",
+          "perms",
+          "apps",
+          "activate",
+          "windows",
+          "snapshot",
+          "find",
+          "elementAtPoint",
+          "focused",
+          "describe",
+          "getValue",
+          "setValue",
+          "perform",
+          "mouse",
+          "type",
+          "key",
+          "screenshot",
+          "targets",
+          "wait",
+          "batch",
+        ],
+        to: [
+          "ping",
+          "perms",
+          "apps",
+          "activate",
+          "open",
+          "windows",
+          "snapshot",
+          "find",
+          "elementAtPoint",
+          "focused",
+          "describe",
+          "getValue",
+          "setValue",
+          "perform",
+          "mouse",
+          "type",
+          "key",
+          "screenshot",
+          "targets",
+          "wait",
+          "batch",
+        ],
+      },
     ],
     reason:
-      "ma-computer-use P0-3: add the `wait` and `batch` actions and their params. Wave 1A: add the compact `snapshot` formats, `includeMenuBar` and `boxes`",
+      "ma-computer-use P0-3: add the `wait` and `batch` actions and their params. Wave 1A: add the compact `snapshot` formats, `includeMenuBar` and `boxes`. 2026-12-24: add the `open` action with `url`",
     date: "2026-12-23",
   },
 ]

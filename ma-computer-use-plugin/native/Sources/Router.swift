@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 10
+    static let helperVersion = 11
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -104,6 +104,8 @@ enum Router {
             return pingResponse()
         } else if route == "inputSession" {
             result = handleSession(body, clientGone: clientGone, store: .shared, effects: .live)
+        } else if route == "open" {
+            result = handleOpen(body, clientGone: clientGone, endsAt: endsAt, store: .shared, effects: .live)
         } else if Safety.mutatingRoutes.contains(route) {
             result = handleInput(route, body, clientGone: clientGone, endsAt: endsAt,
                                  store: .shared, effects: .live)

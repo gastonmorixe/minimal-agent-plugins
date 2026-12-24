@@ -56,6 +56,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- **`Computer` can start an app and open a page** (`ma-computer-use-plugin`). `open` takes
+  `bundleId`, `url` or both, waits for a window that answers, and gives its `windowId`
+  and `pid` for the next steps of a `batch`. Only `http` and `https` URLs are permitted.
+  `page` says if a new page was seen. Also, `windows` gives `app_no_answer`, not an empty
+  list, when the app does not answer, and `AXConfirm` in a text field with no focus gives a
+  warning. The live test is not complete.
+
 - **`Computer` draws its own cursor and leaves your mouse alone when it can**
   (`ma-computer-use-plugin`). A colored pointer glides to the target, shows a ripple
   on a click and a badge while the agent types, and fades out. A single left click on
@@ -66,6 +73,14 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   real pointer did not move. Move, down, up and a scroll at a point still move it.
 
 ### Changed
+
+- **`Computer` `wait` stops early when more time does not help** (`ma-computer-use-plugin`).
+  A `wait` for a page, a title or a window stops with the code `no_change` when nothing
+  changed for 5 s, for example because the app has no window or the previous page stayed. The
+  error gives the window titles, the front app and what to do next. `gone`, `focused` and a
+  control in an open window keep the full `timeoutMs`, and `timeoutMs: 30000` always does. So
+  does a wait while its last check failed. `helperVersion` is `11`. The live
+  test is not complete: it stopped at its first case because the user typed.
 
 - `14:53:37 -0500` **`Computer` input starts at once when the user is idle**
   (`ma-computer-use-plugin`). Before, each call waited 2 s, also when the user did

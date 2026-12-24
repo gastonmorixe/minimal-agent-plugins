@@ -35,7 +35,7 @@ final class Safety {
     /// Routes that mutate state (input + AX writes). Reads are always allowed.
     /// These are also the input routes of `Router.handleInput`.
     static let mutatingRoutes: Set<String> = [
-        "perform", "setValue", "mouse", "type", "key", "keypress", "activate",
+        "perform", "setValue", "mouse", "type", "key", "keypress", "activate", "open",
     ]
 
     /// Gate a mutating action. Returns nil if allowed, or an error dict if blocked.

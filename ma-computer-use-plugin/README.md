@@ -144,7 +144,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `10`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `11`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -207,6 +207,7 @@ AX-first. The tool and parameter descriptions in `manifest.json` are the agent-f
 
 ```jsonc
 {"action":"apps"}                                    // list GUI apps
+{"action":"open","bundleId":"com.apple.Safari","url":"https://example.com"} // start or show an app, open a page
 {"action":"snapshot","bundleId":"com.apple.TextEdit"} // one line for each control, with its handle
 {"action":"snapshot","format":"text"}                 // the readable content, no handles
 {"action":"snapshot","format":"json","flatten":false} // all elements as JSON, as a tree
@@ -227,6 +228,45 @@ AX-first. The tool and parameter descriptions in `manifest.json` are the agent-f
 Coordinates are **logical points, top-left origin**, across all displays. AX `bbox`
 is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
 `y=bbox[1]+bbox[3]/2`.
+
+### Open an app or a page
+
+`open` takes `bundleId`, `url` (only `http` and `https`) or both, and `timeoutMs` (1000 to
+20000, default 10000). It waits until a window answers, and gives `pid`, `windowId`, `el`,
+`title`, `bbox`, `started`, `front` and `waitedMs`.
+
+1. It opens in the background. The window comes to the front only if you are not active. Known
+   limit: an app that runs with no window can take the front itself.
+2. With `url`, `page` is `new` when the title or the window changed, else `not_confirmed`. A
+   started app always gives `not_confirmed`. `new` does not prove that the page is complete.
+3. Error codes: `app_not_found`, `app_cannot_open_url`, `open_failed` and `open_timeout`.
+4. The action log does not keep the URL.
+
+`windows` gives the code `app_no_answer` when the app does not answer, never an empty list.
+
+### Wait
+
+`wait` returns at once when its condition is true. Else it stops at `timeoutMs` (50 to 30000,
+default 5000). It stops earlier, with the code `no_change`, when nothing changed for 5 s and
+one of these is true:
+
+1. The app does not run, or it has no window, or it does not have the window of `windowId`.
+   For a closed window, also give `pid` or `bundleId`. With only its `windowId`, the wait runs
+   the full time.
+2. The window titles stayed the same, and the wait is for `title`, or for an element with the
+   role `AXWebArea` or `AXWindow` and no `valueContains` or `identifier`.
+
+A change of the windows or the titles starts the 5 s again. So does an app that does not
+answer. The condition gets one more check before the early end, and the wait continues while
+that check fails. The answer `the search root could not be read` is no proof, so the wait then
+runs the full time. The error gives the present titles, the front app, the last error and what
+to do next.
+
+These waits keep the full time: `gone`, `focused`, an `el` target, a menu of an app with no
+window, a control in an open window, and an element of Finder or Dock with no `windowId`
+when the app has no window. Long work in an app looks the same as no progress.
+`timeoutMs: 30000` also keeps the full time. Known limit: a page that shows no change for more
+than 5 s and then loads needs it.
 
 ### Screenshots
 

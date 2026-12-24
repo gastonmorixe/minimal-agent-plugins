@@ -23,6 +23,7 @@
                     "perms",
                     "apps",
                     "activate",
+                    "open",
                     "windows",
                     "snapshot",
                     "find",
@@ -40,15 +41,19 @@
                     "wait",
                     "batch"
                   ],
-                  "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `targets`: display and window ids.\n- `snapshot`: the tree with element ids.\n- `activate`: move an app to the front for input.\n- `focused`: the element with the keyboard input."
+                  "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `open`: start or show an app, or open a page. Use it for each new page. It gives `pid` and usually `windowId`.\n- `apps`: the GUI apps.\n- `targets`: display and window ids.\n- `snapshot`: the tree with element ids.\n- `activate`: move an app to the front.\n- `focused`: the element with the keyboard input."
                 },
                 "pid": {
                   "type": "number",
-                  "description": "The app process id for `targets`, `screenshot`, `windows`, `snapshot` and `find`. For the last three, the default is the front app."
+                  "description": "The process id for `targets`, `screenshot`, `windows`, `snapshot` and `find`. For the last three, the default is the front app."
                 },
                 "bundleId": {
                   "type": "string",
-                  "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid`. For `type`, `key` and `mouse`, the tool first moves the app to the front."
+                  "description": "The bundle id, for example `com.apple.TextEdit`. For `type`, `key` and `mouse`, the tool first moves the app to the front."
+                },
+                "url": {
+                  "type": "string",
+                  "description": "For `open`: an `http` or `https` page. Use `wait` for the page title: `page:\"new\"` shows only a UI change, and `page:\"not_confirmed\"` can be the previous page. Example, with the `scroll` step 3 times: `{\"action\":\"open\",\"url\":\"https://a.com\"},{\"action\":\"wait\",\"for\":\"title\",\"title\":\"News\",\"pid\":\"$0.pid\",\"windowId\":\"$0.windowId\"},{\"action\":\"mouse\",\"op\":\"scroll\",\"dy\":-20,\"windowId\":\"$0.windowId\",\"x\":\"$0.center[0]\",\"y\":\"$0.center[1]\"},{\"action\":\"snapshot\",\"format\":\"text\",\"windowId\":\"$0.windowId\"}`"
                 },
                 "maxDepth": {
                   "type": "number",
@@ -64,7 +69,7 @@
                 },
                 "flatten": {
                   "type": "boolean",
-                  "description": "For a `json` `snapshot`: `true` (default) gives a flat sequence, `false` the tree."
+                  "description": "For a `json` `snapshot`: `false` gives the tree, not a flat sequence."
                 },
                 "role": {
                   "type": "string",
@@ -76,7 +81,7 @@
                 },
                 "identifier": {
                   "type": "string",
-                  "description": "For `find`: the full `AXIdentifier`. Frequently not available."
+                  "description": "For `find`: the full `AXIdentifier`."
                 },
                 "valueContains": {
                   "type": "string",
@@ -84,11 +89,11 @@
                 },
                 "limit": {
                   "type": "number",
-                  "description": "The maximum results. For `find`, the default is 25. For `targets`, 50."
+                  "description": "The maximum results (`find`: 25, `targets`: 50)."
                 },
                 "el": {
                   "type": "string",
-                  "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an id from `snapshot` (`[e7]`), `find`, `elementAtPoint` or `focused`. `find` gives role, title, value and area (`bbox: [x,y,w,h]`). `snapshot` gives the area only with `boxes` or `json`. For `stale:true` or the code `stale_element` after a UI change, use `find` again."
+                  "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an id from `snapshot` (`[e7]`), `find`, `elementAtPoint` or `focused`. `find` gives role, title, value and area (`bbox: [x,y,w,h]`). `snapshot` gives the area only with `boxes` or `json`. For `stale:true` or the code `stale_element`, use `find` again."
                 },
                 "axAction": {
                   "type": "string",
@@ -118,7 +123,7 @@
                 },
                 "y": {
                   "type": "number",
-                  "description": "The Y coordinate in points from the top. For an AX element, use `bbox[1]+bbox[3]/2`."
+                  "description": "Y in points from the top. For an AX element, use `bbox[1]+bbox[3]/2`."
                 },
                 "toX": {
                   "type": "number",
@@ -151,11 +156,11 @@
                 },
                 "text": {
                   "type": "string",
-                  "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. A tab pushes `tab`, and a new line pushes `return`, which can send a message or a `<form>`. A password field gives `[redacted]`, and `type` and `key` into it give an error: the user must type passwords. `focusUnknown:true`: no password field check was possible. If a page moves the keyboard input, a password field with no `secure_input` can get up to 25 characters. `text_too_long_for_time`: no text was typed: send it in parts."
+                  "description": "For `type`: the text, also emoji and CJK. A tab pushes `tab`, and a new line pushes `return`, which can send a message or a `<form>`. A password field gives `[redacted]`, and `type` and `key` into it give an error: the user must type passwords. `focusUnknown:true`: no password field check was possible. If a page moves the keyboard input, a password field with no `secure_input` can get up to 25 characters. `text_too_long_for_time`: no text was typed: send it in parts."
                 },
                 "combo": {
                   "type": "string",
-                  "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers: `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`. For an unknown modifier, the tool gives an error and pushes no key."
+                  "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers: `cmd`, `shift`, `alt`, `ctrl` and `fn`. For an unknown modifier, the tool gives an error."
                 },
                 "key": {
                   "type": "string",
@@ -166,11 +171,11 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "For `key`: the modifiers to hold, as in `combo`."
+                  "description": "For `key`: modifiers, as in `combo`."
                 },
                 "holdMs": {
                   "type": "number",
-                  "description": "For `key`: milliseconds to hold it (default 0)."
+                  "description": "For `key`: hold time in milliseconds."
                 },
                 "mode": {
                   "type": "string",
@@ -179,15 +184,15 @@
                 },
                 "w": {
                   "type": "number",
-                  "description": "For `area`: the width in points."
+                  "description": "For `area`: width in points."
                 },
                 "h": {
                   "type": "number",
-                  "description": "For `area`: the height in points."
+                  "description": "For `area`: height in points."
                 },
                 "display": {
                   "type": "number",
-                  "description": "For `screenshot`: the display index from `targets`. 0 is usually the primary."
+                  "description": "For `screenshot`: the display index from `targets`."
                 },
                 "displayId": {
                   "type": "number",
@@ -195,7 +200,7 @@
                 },
                 "windowId": {
                   "type": "number",
-                  "description": "The window id from `targets` or `windows`. For `activate`, `snapshot`, `find`, `wait` (not `focused`) and `screenshot`: the window to use. For `mouse`, `type` and `key`, the tool first moves the window to the front."
+                  "description": "The window id from `targets` or `windows`. For `open`, `ok:true` can have `front:false`: not in front. For `activate`, `snapshot`, `find`, `wait` (not `focused`) and `screenshot`: the window to use. For `mouse`, `type` and `key`, the tool first moves the window to the front."
                 },
                 "maxSize": {
                   "type": "number",
@@ -203,7 +208,7 @@
                 },
                 "cursor": {
                   "type": "boolean",
-                  "description": "For `screenshot`: show the pointer. The default is `false` for `window` and `app`."
+                  "description": "For `screenshot`: show the pointer (default `false` for `window` and `app`)."
                 },
                 "format": {
                   "type": "string",
@@ -224,11 +229,11 @@
                     "type": "object",
                     "additionalProperties": true
                   },
-                  "description": "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`. `yielded_to_human` always stops the sequence."
+                  "description": "For `batch`: 1 to 20 operations. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x`. `yielded_to_human` always stops the sequence."
                 },
                 "stopOnError": {
                   "type": "boolean",
-                  "description": "For `batch`: stop after the first error. The default is `true`."
+                  "description": "For `batch`: stop after the first error (default `true`)."
                 },
                 "for": {
                   "type": "string",
@@ -237,11 +242,11 @@
                 },
                 "timeoutMs": {
                   "type": "number",
-                  "description": "For `wait`: time limit in milliseconds, 50 to 30000. The default is 5000."
+                  "description": "The time limit in milliseconds. For `wait`: 50 to 30000 (default 5000). Less than 30000 can stop after 5 s with no change. For `open`: 1000 to 20000 (default 10000)."
                 },
                 "pollMs": {
                   "type": "number",
-                  "description": "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150."
+                  "description": "For `wait`: milliseconds between checks, 50 to 1000 (default 150)."
                 },
                 "outputDir": {
                   "type": "string",
@@ -249,7 +254,7 @@
                 },
                 "prompt": {
                   "type": "boolean",
-                  "description": "For `perms`: if `true`, show missing `ax` and `screen` prompts and open the pane. For the `input` prompt, set `pane` to `input`. Only the user can give a permission: tell the user which one."
+                  "description": "For `perms`: show missing `ax` and `screen` prompts. For `input`, also set `pane`. Only the user can give a permission."
                 },
                 "pane": {
                   "type": "string",
