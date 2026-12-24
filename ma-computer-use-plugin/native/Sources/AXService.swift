@@ -322,13 +322,23 @@ enum AXService {
         return window == nil ? pointIsInApp(path) : pointIsInWindow(path)
     }
 
-    /// The refusal of keyboard input when the element at `p` is a password
-    /// field, or in one, else nil. `p` is the point of the last press.
-    static func passwordFieldRefusal(at p: CGPoint) -> [String: Any]? {
+    /// The element at the point of a press, read before the press. The verdict is
+    /// nil when it cannot be read. The pid is only for a password field.
+    static func clickedField(at p: CGPoint) -> (verdict: SecureField.Verdict?, pid: pid_t?) {
         var hit: AXUIElement?
         let error = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
-        guard error == .success, let hit else { return SecureField.clickedFieldError(nil) }
-        return SecureField.clickedFieldError(reading(hit) { $0.secureKind().verdict })
+        guard error == .success, let hit else { return (nil, nil) }
+        let verdict = reading(hit) { $0.secureKind().verdict }
+        guard SecureField.clickedFieldError(verdict) != nil else { return (verdict, nil) }
+        return (verdict, clickedApp(hit.pid) { pid in
+            onMainSync { NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular }
+        })
+    }
+
+    /// The pid to compare with the front app. Web content can have the pid of a
+    /// helper process, which is never the front app: that pid is not known. Pure.
+    static func clickedApp(_ pid: pid_t?, isRegular: (pid_t) -> Bool) -> pid_t? {
+        pid.flatMap { isRegular($0) ? $0 : nil }
     }
 
     /// Where the keyboard focus of the Mac is, compared with the target app.

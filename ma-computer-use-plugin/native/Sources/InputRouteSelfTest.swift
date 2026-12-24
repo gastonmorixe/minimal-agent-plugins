@@ -60,6 +60,8 @@ private final class RouteRig {
     /// The element at a point of the fake Mac. Nil: it cannot be read.
     var fieldAt: (CGPoint) -> SecureField.Verdict? = { _ in .plain }
     var fieldReads = 0
+    /// The app of the elements. Nil: not known.
+    var fieldPid: pid_t? = 500
     var softError = false
     var onActivate: () -> Void = {}
     /// Runs after an action that posts no event through `out`.
@@ -143,7 +145,7 @@ private final class RouteRig {
         },
         clickedField: { [unowned self] in
             fieldReads += 1
-            return SecureField.clickedFieldError(fieldAt($0))
+            return (fieldAt($0), fieldPid)
         },
         // The real functions for a key, a click and a character.
         post: { [unowned self] request, call in
@@ -738,16 +740,58 @@ extension SelfTest {
         _ = step(refused, "mouse", user.merging(["pid": 7]) { a, _ in a })
         check(step(refused, "type", ["text": "ab"]).status == 409 && refused.rig.typedText.isEmpty,
               "clicked field: a click that was not sent does not clear it")
-        // Normal typing: a newer press replaces the click, and one read is sufficient.
+        // The element counts at the time of the click, not at the time of the text.
+        for (atClick, atType, status) in [(.secure, .plain, 409), (.insideSecure, .plain, 409), (.secure, nil, 409),
+                                          (.plain, .secure, 200), (nil, .secure, 200)]
+            as [(SecureField.Verdict?, SecureField.Verdict?, Int)] {
+            let p = page(.none, delay: 9, atClick)
+            _ = step(p, "mouse", password)
+            p.rig.fieldAt = { _ in atType }
+            check(step(p, "type", ["text": "ab"]).status == status && p.rig.typedText == (status == 200 ? "ab" : ""),
+                  "clicked field: \(String(describing: atClick)) at the click, \(String(describing: atType)) at the text")
+        }
+        // The read comes before the first event of the press, also for a down and a drag.
+        for (op, more) in [("click", [:]), ("doubleclick", [:]), ("down", [:]), ("drag", ["toX": 1, "toY": 1])]
+            as [(String, [String: Any])] {
+            let p = page(.none, delay: 9)
+            var before: [Int] = []
+            p.rig.onEvent = { [unowned rig = p.rig] _ in before.append(rig.fieldReads) }
+            p.rig.onAction = { [unowned rig = p.rig] in before.append(rig.fieldReads) }
+            _ = step(p, "mouse", ["op": op, "x": 5, "y": 5].merging(more) { a, _ in a })
+            check(before.first == 1 && step(p, "type", ["text": "ab"]).status == 409 && p.rig.fieldReads == 1,
+                  "clicked field: one read before a \(op)")
+        }
+        // Another app in front does not get the focus of the clicked field.
+        let apps = page(RouteRig.element("AXTextField"), delay: 9)
+        _ = step(apps, "mouse", password)
+        apps.rig.front = { 501 }
+        check(step(apps, "key", ["key": "escape"]).status == 200, "clicked field: Escape in a different front app")
+        apps.rig.front = { 500 }
+        check(step(apps, "type", ["text": "ab"]).status == 409 && apps.rig.typedText.isEmpty,
+              "clicked field: the app of the click comes back to the front")
+        apps.rig.front = { 501 }
+        check(step(apps, "type", ["text": "ab"]).status == 200 && apps.rig.typedText == "ab",
+              "clicked field: a different front app permits the text")
+        for (name, field, front) in [("element", nil, 501), ("front app", 500, nil)] as [(String, pid_t?, pid_t?)] {
+            let p = page(RouteRig.element("AXTextField"), delay: 9)
+            p.rig.fieldPid = field
+            _ = step(p, "mouse", password)
+            p.rig.front = { front }
+            check(step(p, "type", ["text": "ab"]).status == 409 && p.rig.typedText.isEmpty,
+                  "clicked field: an unknown pid of the \(name) refuses the text")
+        }
+        check(AXService.clickedApp(500) { _ in true } == 500 && AXService.clickedApp(500) { _ in false } == nil
+              && AXService.clickedApp(nil) { _ in true } == nil, "clicked field: the pid of a helper process is not known")
+        // Normal typing: a newer press replaces the click, and there is no read for the text.
         let next = page(RouteRig.element("AXTextField"), delay: 2)
         _ = step(next, "mouse", password)
         _ = step(next, "mouse", user)
         check(step(next, "type", ["text": "ab"]).status == 200 && step(next, "type", ["text": "cd"]).status == 200
-              && next.rig.fieldReads == 1, "clicked field: a click on a plain field permits the text with one read")
+              && next.rig.fieldReads == 2, "clicked field: a click on a plain field permits the text, one read for each click")
         let pressed = page(RouteRig.element("AXTextField"), delay: 2)
         _ = step(pressed, "mouse", password)
         _ = step(pressed, "perform", press)
-        check(step(pressed, "type", ["text": "ab"]).status == 200 && pressed.rig.fieldReads == 0,
+        check(step(pressed, "type", ["text": "ab"]).status == 200 && pressed.rig.fieldReads == 1,
               "clicked field: AXPress on an element replaces the click")
         for verdict: SecureField.Verdict? in [nil, .unreadable, .plain] {
             let p = page(.none, delay: 9, verdict)
@@ -759,7 +803,7 @@ extension SelfTest {
         let old = page(RouteRig.element("AXTextField"), delay: 60)
         _ = old.rig.send("mouse", password)
         old.rig.now += FocusMoves.clickLimit + 0.1
-        check(old.rig.send("type", ["text": "ab"]).status == 200 && old.rig.fieldReads == 0, "clicked field: an old click does not count")
+        check(old.rig.send("type", ["text": "ab"]).status == 200 && old.rig.fieldReads == 1, "clicked field: an old click does not count")
         check(SecureField.clickedFieldError(.insideSecure)?["code"] as? String == "secure_field",
               "clicked field: an element in a password field")
     }

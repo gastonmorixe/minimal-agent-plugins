@@ -308,12 +308,13 @@ An action here is each input that can move the focus: `mouse`, `key`, `type`, `p
 different call or a different session. With no such action in the last 80 ms, there is no
 wait. The wait uses the time of the call, and it stops when the user is active.
 
-After a mouse click, a press or a drag, the helper keeps the point for 5 s. Before the
-first character of the next `type`, or the next `key`, it reads the element at that
-point one time. If it is a password field, or in one, the result is `secure_field` and
-the helper sends nothing. So a page that moves the focus to the clicked password field
-late gets no character. If the helper cannot read that element, it permits the input,
-and the focus checks still run. Escape has no such check.
+Directly before a mouse click, a press or a drag, the helper reads the element at that
+point one time. If it is a password field, or in one, the helper keeps this for 5 s. While
+the app of that field is in front, the next `type` or `key` then gives `secure_field`, and
+the helper sends nothing. So a page that moves the focus to the clicked password field late
+gets no character. A click on a different element, or a `perform` that works, ends this.
+If the helper cannot tell the app of the field, it refuses in each app. If it cannot read
+the element, it permits the input, and the focus checks still run. Escape has no such check.
 
 The helper also reads secure input before each typed character and each key. So a field
 that turns on secure input stops the text at the next character. If the helper cannot
@@ -322,9 +323,11 @@ read secure input in 100 ms, it releases the key and the modifiers and stops wit
 
 Known limits, for a password field that does not turn on secure input:
 
-1. When a page moves the focus late, up to about 25 characters can reach a password
-   field. This occurs when the focus moves more than 500 ms after the last action, when a
-   page moves the focus by itself, or when the front app changes.
+1. Characters can reach a password field when the focus moves more than 500 ms after the
+   last action, when a page moves the focus by itself, or when the front app changes. Up to
+   25 characters pass if the app reports the new focus at once. This is not a maximum: a
+   late report adds more. A calculation, not a measurement, gives 29 to 34 characters for a
+   report that is 20 ms late, 37 to 49 for 50 ms, and 49 to 73 for 100 ms.
 2. In the first 500 ms, one character can go to it, when the focus moves between the
    check and the character. An app that is slow to report its new focus can get more. A
    Tab has this limit too, for example `user<Tab>password` in one text.

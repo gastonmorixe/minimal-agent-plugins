@@ -115,26 +115,34 @@ final class FocusMoves: @unchecked Sendable {
     private let clock: () -> TimeInterval
     private let lock = NSLock()
     private var last: TimeInterval?
-    private var click: (point: CGPoint, at: TimeInterval)?
+    /// The last click, only when it was on a password field.
+    private var passwordClick: (pid: pid_t?, at: TimeInterval)?
 
-    /// How long a click point counts. It is a guess: a page moves the focus of a
-    /// click in less time.
+    /// How long a click on a password field counts. It is a guess: a page moves
+    /// the focus of a click in less time.
     static let clickLimit: TimeInterval = 5
 
     /// - clock: monotonic seconds.
     init(clock: @escaping () -> TimeInterval) { self.clock = clock }
 
-    /// Keep the point of a press by the agent, or clear it with nil. Call it
-    /// before the press. A press through Accessibility must call it too.
-    func noteClick(_ point: CGPoint?) {
+    /// Keep a click on a password field. Call it before the press.
+    /// - pid: the app of the field, or nil when it is not known.
+    func notePasswordClick(pid: pid_t?) {
         let now = clock()
-        lock.withLock { click = point.map { ($0, now) } }
+        lock.withLock { passwordClick = (pid, now) }
     }
 
-    /// The point of the last press, while it is not older than `clickLimit`.
-    func clickPoint() -> CGPoint? {
+    /// A press on another element, or accepted keyboard input, came after it.
+    func clearPasswordClick() { lock.withLock { passwordClick = nil } }
+
+    /// True when the last click was on a password field of the front app, not
+    /// more than `clickLimit` ago. An unknown pid counts as the same app.
+    /// - frontPid: called only when there is such a click.
+    func passwordClickCounts(frontPid: () -> pid_t?) -> Bool {
         let now = clock()
-        return lock.withLock { click.flatMap { now - $0.at <= Self.clickLimit ? $0.point : nil } }
+        guard let click = lock.withLock({ passwordClick }), now - click.at <= Self.clickLimit else { return false }
+        guard let pid = click.pid, let front = frontPid() else { return true }
+        return pid == front
     }
 
     /// Call it after the action.
