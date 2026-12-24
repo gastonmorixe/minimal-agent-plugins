@@ -94,7 +94,7 @@ export function summarize(route: Route, body: unknown): string {
     case "snapshot":
       return `${o.nodeCount ?? 0} node(s)${o.truncated ? " (truncated)" : ""} · ${o.snapshotId ?? ""}`
     case "find":
-      return `${o.count ?? 0} match(es)`
+      return `${o.count ?? 0} match(es)${o.truncated ? " (truncated)" : ""}`
     case "screenshot":
       return summarizeScreenshot(o)
     case "targets": {
@@ -133,8 +133,79 @@ export function withoutBase64(body: unknown): unknown {
   return typeof base64 === "string" ? { ...body, base64: base64Placeholder(base64) } : body
 }
 
-/** The model-facing content: pretty JSON, capped so a huge snapshot doesn't flood. */
+/** The text of a compact `snapshot` body, or undefined for each other body. */
+export function compactText(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined
+  const { format, content } = body as Record<string, unknown>
+  const compact = format === "interactive" || format === "text"
+  return compact && typeof content === "string" ? content : undefined
+}
+
+/**
+ * True for a footer line of a compact text. App text is always between `"`
+ * characters, so only the helper can start a line with `... (`.
+ */
+function isNote(line: string): boolean {
+  return line.startsWith("... (")
+}
+
+/** The last line of a compact text that was cut, alone and in a `batch`. */
+const CUT_NOTE = "... (cut to fit the result. Use find to get the others.)"
+const BATCH_CUT_NOTE = "... (cut to fit the batch result. Use find, or one snapshot call.)"
+
+/** The end of a compact text that was cut: its footer, and the reason. */
+function cutTail(text: string, note: string): string {
+  return [...text.split("\n").filter(isNote), note].join("\n")
+}
+
+/** Cut a compact text at a line end, and keep its footer. */
+function cutCompact(text: string, maxChars: number, note: string): string {
+  if (text.length <= maxChars) return text
+  const tail = cutTail(text, note)
+  let room = maxChars - tail.length
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    if (isNote(line)) continue
+    room -= line.length + 1
+    if (room < 0) break
+    kept.push(line)
+  }
+  return [...kept, tail].join("\n")
+}
+
+/** More than the length of the note that `prettyJson` adds after a cut. */
+const JSON_NOTE_ROOM = 120
+
+/**
+ * The content of a compact `snapshot`: its text with no JSON. For a `batch`
+ * with such a last result, the batch JSON and then the text. Undefined for each
+ * other body.
+ */
+function compactContent(body: unknown, maxChars: number): string | undefined {
+  const own = compactText(body)
+  if (own !== undefined) return cutCompact(own, maxChars, CUT_NOTE)
+  const last = (body as { last?: unknown } | null | undefined)?.last
+  const text = compactText(last)
+  if (text === undefined) return undefined
+  const rest = {
+    ...(body as object),
+    last: { ...(last as object), content: "(after this JSON)" },
+  }
+  // Not `renderContent`: `rest.last` still has the format of a compact body.
+  // Keep space for the text, or for its footer when the text is cut.
+  const room = maxChars - Math.min(text.length, cutTail(text, BATCH_CUT_NOTE).length) - 1
+  const full = prettyJson(rest, room)
+  const json = full.length <= room ? full : prettyJson(rest, Math.max(0, room - JSON_NOTE_ROOM))
+  return `${json}\n${cutCompact(text, maxChars - json.length - 1, BATCH_CUT_NOTE)}`
+}
+
+/** The model-facing content: the text of a compact snapshot, or pretty JSON. */
 export function renderContent(body: unknown, maxChars = 24_000): string {
+  return compactContent(body, maxChars) ?? prettyJson(body, maxChars)
+}
+
+/** Pretty JSON, capped so a huge snapshot doesn't flood. */
+function prettyJson(body: unknown, maxChars: number): string {
   // Strip base64 blobs at each depth (they're noise to read).
   const json = JSON.stringify(
     body,

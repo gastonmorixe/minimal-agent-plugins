@@ -19,6 +19,12 @@ extension AXUIElement {
         return (err, ref)
     }
 
+    /// A text read that keeps the error, for a filter of `find`.
+    func rawText(_ attribute: String) -> (AXError, String?) {
+        let (err, ref) = rawRead(attribute)
+        return (err, err == .success ? ref as? String : nil)
+    }
+
     func attributeNames() -> [String] {
         var names: CFArray?
         let err = AXUIElementCopyAttributeNames(self, &names)
@@ -105,13 +111,17 @@ extension AXUIElement {
     }
 
     /// Stringified kAXValueAttribute (text content / slider value / etc).
-    /// Not redacted: use it only with `SecureField.shown` or `matches`.
-    var rawValueString: String? {
-        guard let v: CFTypeRef = value(kAXValueAttribute as String) else { return nil }
-        if let s = v as? String { return s }
-        if CFGetTypeID(v) == AXValueGetTypeID() { return nil }  // geometry, not text
-        if let n = v as? NSNumber { return n.stringValue }
-        return nil
+    /// Not redacted: use it only with `SecureField.shown` or `matches`, or in
+    /// `AXSource.value`, which `SnapshotWalk` never calls for a secure element.
+    var rawValueString: String? { rawValueRead().1 }
+
+    /// `rawValueString` with the error of the read. The same limits.
+    func rawValueRead() -> (AXError, String?) {
+        let (err, ref) = rawRead(kAXValueAttribute as String)
+        guard err == .success, let v = ref else { return (err, nil) }
+        if let s = v as? String { return (err, s) }
+        if CFGetTypeID(v) == AXValueGetTypeID() { return (err, nil) }  // geometry, not text
+        return (err, (v as? NSNumber)?.stringValue)
     }
 
     var position: CGPoint? {

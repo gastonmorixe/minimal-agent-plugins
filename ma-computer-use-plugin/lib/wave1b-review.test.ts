@@ -213,14 +213,14 @@ describe("D3: a center or bbox ref after a step that can move the UI", () => {
 })
 
 describe("D5: fields that the helper does not read", () => {
-  test("includeMenuBar and a snapshot format are errors that name the field", () => {
+  test("includeMenuBar and a snapshot format are errors for the other actions", () => {
     for (const [input, field] of [
-      [{ action: "snapshot", includeMenuBar: true }, "includeMenuBar"],
       [{ action: "find", includeMenuBar: false }, "includeMenuBar"],
       [batch([{ action: "find", includeMenuBar: true }]), "includeMenuBar"],
-      [{ action: "snapshot", format: "json" }, "format"],
-      [{ action: "snapshot", format: "text" }, "format"],
-      [{ action: "snapshot", format: "interactive" }, "format"],
+      [{ action: "snapshot", format: "path" }, "format"],
+      [{ action: "screenshot", format: "json" }, "format"],
+      [{ action: "screenshot", format: "text" }, "format"],
+      [{ action: "screenshot", format: "interactive" }, "format"],
     ] as Array<[Body, string]>) {
       const v = validateToolInput(input)
       expect(v.ok).toBe(false)

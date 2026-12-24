@@ -144,7 +144,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `7`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `8`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -203,7 +203,9 @@ AX-first. The tool and parameter descriptions in `manifest.json` are the agent-f
 
 ```jsonc
 {"action":"apps"}                                    // list GUI apps
-{"action":"snapshot","bundleId":"com.apple.TextEdit"} // flat element list w/ handles
+{"action":"snapshot","bundleId":"com.apple.TextEdit"} // one line for each control, with its handle
+{"action":"snapshot","format":"text"}                 // the readable content, no handles
+{"action":"snapshot","format":"json","flatten":false} // all elements as JSON, as a tree
 {"action":"find","role":"AXButton","title":"Bold"}    // search the tree
 {"action":"perform","el":"e7","axAction":"AXPress"}   // click a real element
 {"action":"setValue","el":"e12","value":"hello"}      // set a text field

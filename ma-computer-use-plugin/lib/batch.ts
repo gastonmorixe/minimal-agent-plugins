@@ -18,7 +18,14 @@ import {
   type InputSessionDeps,
   isInputStop,
 } from "./input-session.ts"
-import { errorBody, isErrorBody, screenshotImage, summarize, withoutBase64 } from "./render.ts"
+import {
+  compactText,
+  errorBody,
+  isErrorBody,
+  screenshotImage,
+  summarize,
+  withoutBase64,
+} from "./render.ts"
 import {
   BLOCKED_KEYS,
   DEFAULT_WAIT_POLL_MS,
@@ -75,6 +82,13 @@ function primaryBox(body: unknown): unknown {
   const rec = asRecord(body)
   if (!rec || rec.bbox !== undefined) return body
   return asRecord(rec.element) ?? (Array.isArray(rec.matches) ? rec.matches[0] : body)
+}
+
+/** The end of a ref error when the step is a compact `snapshot`, else empty. */
+function compactHint(body: unknown): string {
+  return compactText(body) === undefined
+    ? ""
+    : '. A compact snapshot has no element list. Use `find`, or `format: "json"`.'
 }
 
 /** The step index of a ref. */
@@ -145,14 +159,20 @@ export function resolveRefPath(
       if (key === "center" && !Object.hasOwn(cur, key)) {
         const center = centerOf(cur)
         if (!center) {
-          return { ok: false, error: `unresolved ref '${expr}' (no bbox with an area)` }
+          return {
+            ok: false,
+            error: `unresolved ref '${expr}' (no bbox with an area)${compactHint(results[idx])}`,
+          }
         }
         cur = center
         seg = SEGMENT_RE.exec(tail)
         continue
       }
       if (BLOCKED_KEYS.has(key) || !Object.hasOwn(cur as object, key)) {
-        return { ok: false, error: `unresolved ref '${expr}' (missing '${key}')` }
+        return {
+          ok: false,
+          error: `unresolved ref '${expr}' (missing '${key}')${compactHint(results[idx])}`,
+        }
       }
       cur = (cur as Record<string, unknown>)[key]
     } else if (seg[2] !== undefined) {
@@ -269,6 +289,32 @@ function buildFindFilter(body: Record<string, unknown>): Record<string, unknown>
 /** The value that the helper gives for a secure field (`SecureField.redacted` in Swift). */
 const REDACTED_VALUE = "[redacted]"
 
+/** The attribute that holds the text of `title`: `FindSearch.Field` in the helper. */
+type MatchedBy = "title" | "description" | "help"
+
+/**
+ * The first attribute that holds `title`, with the rule of `find`: the help
+ * counts only when there is no title and no description.
+ */
+function matchedField(el: Record<string, unknown>, title: string): MatchedBy | undefined {
+  const needle = title.toLowerCase()
+  const has = (v: unknown): boolean => typeof v === "string" && v.toLowerCase().includes(needle)
+  if (has(el.title)) return "title"
+  if (has(el.desc)) return "description"
+  return !el.title && !el.desc && has(el.help) ? "help" : undefined
+}
+
+/**
+ * The `matchedBy` of the element that `$prev.el` gives, for the step summary.
+ * A description or help match can be the wrong element, so the model must see it.
+ */
+function primaryMatchedBy(body: unknown): MatchedBy | undefined {
+  const rec = asRecord(body)
+  const first = Array.isArray(rec?.matches) ? asRecord(rec.matches[0]) : rec
+  const by = first?.matchedBy
+  return by === "title" || by === "description" || by === "help" ? by : undefined
+}
+
 function matchesFocusedFilter(
   el: Record<string, unknown>,
   filter: Record<string, unknown>,
@@ -276,10 +322,7 @@ function matchesFocusedFilter(
   if (typeof filter.role === "string" && el.role !== filter.role) return false
   if (typeof filter.identifier === "string" && el.id !== filter.identifier) return false
   if (typeof filter.pid === "number" && el.pid !== filter.pid) return false
-  if (typeof filter.title === "string") {
-    const t = typeof el.title === "string" ? el.title.toLowerCase() : ""
-    if (!t.includes(filter.title.toLowerCase())) return false
-  }
+  if (typeof filter.title === "string" && !matchedField(el, filter.title)) return false
   if (typeof filter.valueContains === "string") {
     // Not the text of the field, so no text can match it.
     if (el.value === REDACTED_VALUE) return false
@@ -505,8 +548,11 @@ export async function executeWait(
           else hit = sig !== initialFocusSig
         }
         if (hit) {
+          const matchedBy =
+            elRec && typeof body.title === "string" ? matchedField(elRec, body.title) : undefined
           return matched({
             ...(typeof elRec?.el === "string" ? { el: elRec.el } : {}),
+            ...(matchedBy ? { matchedBy } : {}),
             ...(elRec ? { element: elRec } : {}),
           })
         }
@@ -547,6 +593,8 @@ export interface BatchStepSummary {
   el?: string
   /** The helper could not check for a password field. The other fields of the body come with it. */
   focusUnknown?: boolean
+  /** Where `el` has the text of the `title` filter. */
+  matchedBy?: MatchedBy
   /** The reason why the image of a screenshot is not attached (H-08). */
   imageWarning?: string
 }
@@ -752,6 +800,7 @@ async function runSteps(
     rawBodies.push(stepErr ? FAILED_STEP : lastBody)
 
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
+    const matchedBy = !stepErr ? primaryMatchedBy(stepBody) : undefined
     const summary: BatchStepSummary = {
       ...focusUnknownFields(stepBody),
       index: i,
@@ -760,6 +809,7 @@ async function runSteps(
       summary: summarize(v.route, stepBody),
       ...(stepErr ? { error: String(asRecord(stepBody)?.error) } : {}),
       ...(el !== undefined ? { el } : {}),
+      ...(matchedBy ? { matchedBy } : {}),
       ...(shot?.warning !== undefined ? { imageWarning: shot.warning } : {}),
     }
     results.push(summary)

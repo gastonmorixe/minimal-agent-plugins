@@ -574,7 +574,7 @@
           "name": "CompactContext"
         },
         {
-          "description": "Control this Mac with the Accessibility tree or with mouse and keyboard input. Use the tree first: its elements have names. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
+          "description": "Control this Mac with the Accessibility tree or mouse and keyboard input. Use the tree first: its elements have names. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -605,15 +605,19 @@
                 "type": "string"
               },
               "axAction": {
-                "description": "For `perform`: the AX operation, for example `AXPress` (click), `AXShowMenu` or `AXRaise`.",
+                "description": "For `perform`: the AX operation, for example `AXPress` (click) or `AXShowMenu`.",
                 "type": "string"
               },
+              "boxes": {
+                "description": "For `snapshot`: add `box=x,y,w,h` to each `interactive` line.",
+                "type": "boolean"
+              },
               "bundleId": {
-                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid` (also for `targets` and `screenshot`). For `type`, `key` and `mouse`, the tool first moves the app to the front.",
+                "description": "The app bundle id, for example `com.apple.TextEdit`, or use `pid`. For `type`, `key` and `mouse`, the tool first moves the app to the front.",
                 "type": "string"
               },
               "button": {
-                "description": "For `mouse`: the button. The default is `left`.",
+                "description": "For `mouse`: the button (default `left`).",
                 "enum": [
                   "left",
                   "right",
@@ -622,11 +626,11 @@
                 "type": "string"
               },
               "clicks": {
-                "description": "For `click`: 1, 2 or 3 clicks.",
+                "description": "For `click`: 1, 2 or 3.",
                 "type": "number"
               },
               "combo": {
-                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`. For an unknown modifier, the tool gives an error and pushes no key.",
+                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers: `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`. For an unknown modifier, the tool gives an error and pushes no key.",
                 "type": "string"
               },
               "cursor": {
@@ -650,11 +654,11 @@
                 "type": "number"
               },
               "el": {
-                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). For `stale:true` or the code `stale_element` after a UI change, use `find` or `snapshot` again.",
+                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an id from `snapshot` (`[e7]`), `find`, `elementAtPoint` or `focused`. `find` gives role, title, value and area (`bbox: [x,y,w,h]`). `snapshot` gives the area only with `boxes` or `json`. For `stale:true` or the code `stale_element` after a UI change, use `find` again.",
                 "type": "string"
               },
               "flatten": {
-                "description": "For `snapshot`: `true` (default) gives a flat sequence, `false` the tree.",
+                "description": "For a `json` `snapshot`: `true` (default) gives a flat sequence, `false` the tree.",
                 "type": "boolean"
               },
               "for": {
@@ -668,8 +672,11 @@
                 "type": "string"
               },
               "format": {
-                "description": "For `screenshot`: `path` (default) saves a PNG and gives the image. `base64` gives the image only.",
+                "description": "For `snapshot`: `interactive` (default) gives the controls and messages (`text=`). Read a message before you push its buttons. `text` gives the content with no ids or `AXToolbar`, `json` all data. For `screenshot`: the image, and `path` (default) also saves a PNG.",
                 "enum": [
+                  "interactive",
+                  "text",
+                  "json",
                   "path",
                   "base64"
                 ],
@@ -680,15 +687,19 @@
                 "type": "number"
               },
               "holdMs": {
-                "description": "For `key`: the time to hold the key, in milliseconds. The default is 0.",
+                "description": "For `key`: milliseconds to hold it (default 0).",
                 "type": "number"
               },
               "identifier": {
-                "description": "For `find`: the full `AXIdentifier`. Apps frequently do not set it.",
+                "description": "For `find`: the full `AXIdentifier`. Frequently not available.",
                 "type": "string"
               },
+              "includeMenuBar": {
+                "description": "For `snapshot`: also read the `AXMenuBar`.",
+                "type": "boolean"
+              },
               "key": {
-                "description": "For `key`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`.",
+                "description": "For `key`: the key, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`.",
                 "type": "string"
               },
               "limit": {
@@ -696,11 +707,11 @@
                 "type": "number"
               },
               "maxDepth": {
-                "description": "For `snapshot`: the maximum depth. The default is 20.",
+                "description": "For `snapshot`: the maximum depth (default 20).",
                 "type": "number"
               },
               "maxNodes": {
-                "description": "For `snapshot`: the maximum nodes. The default is 2000.",
+                "description": "For `snapshot`: the maximum nodes (default 2000).",
                 "type": "number"
               },
               "maxSize": {
@@ -725,7 +736,7 @@
                 "type": "array"
               },
               "op": {
-                "description": "For `mouse`: the operation. The default is `move`. Use `down` only in a `batch` that also has the `up`.",
+                "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`.",
                 "enum": [
                   "move",
                   "click",
@@ -761,11 +772,11 @@
                 "type": "number"
               },
               "prompt": {
-                "description": "For `perms`: if `true`, show the missing `ax` and `screen` prompts and open the permission pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission: tell the user which one.",
+                "description": "For `perms`: show the missing `ax` and `screen` prompts and open the pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission: tell the user which one.",
                 "type": "boolean"
               },
               "role": {
-                "description": "For `find`: the AX role, for example `AXButton` or `AXTextField`.",
+                "description": "For `find`: the AX role, for example `AXButton`.",
                 "type": "string"
               },
               "sequence": {
@@ -777,7 +788,7 @@
                 "type": "array"
               },
               "steps": {
-                "description": "For `drag`: the number of mouse positions between the start and the end. The default is 20.",
+                "description": "For `drag`: mouse position count (default 20).",
                 "type": "number"
               },
               "stopOnError": {
@@ -793,26 +804,26 @@
                 "type": "number"
               },
               "title": {
-                "description": "For `find`: case-insensitive text in the `AXTitle` only. For `targets` and `screenshot`: text in the window title.",
+                "description": "For `find`: case-insensitive text in the title, description or help. `matchedBy` gives the field: check it before `perform`. A `batch` that uses the result must also give `role`. For `targets` and `screenshot`: text in the window title.",
                 "type": "string"
               },
               "toX": {
-                "description": "For `drag`: the end X coordinate.",
+                "description": "For `drag`: end X.",
                 "type": "number"
               },
               "toY": {
-                "description": "For `drag`: the end Y coordinate.",
+                "description": "For `drag`: end Y.",
                 "type": "number"
               },
               "value": {
-                "description": "For `setValue`: the new value, usually a string."
+                "description": "For `setValue`: new value, usually text."
               },
               "valueContains": {
                 "description": "For `find`: case-insensitive text in the value.",
                 "type": "string"
               },
               "visibleOnly": {
-                "description": "For `snapshot` and `targets`: only the elements or windows on the screen. The default is `true`.",
+                "description": "For `snapshot` and `targets`: only the parts on the screen (default `true`).",
                 "type": "boolean"
               },
               "w": {

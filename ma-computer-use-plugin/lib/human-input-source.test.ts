@@ -96,11 +96,16 @@ describe("the live effects", () => {
 describe("a walk of the tree", () => {
   test("stops before the client does, and when the app does not answer", () => {
     const ax = lines("AXService.swift").join("\n")
-    const end = "let walkEnd = walkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())"
-    expect(ax.split(end)).toHaveLength(3)
+    // Three walks: the JSON snapshot, and the two that also have a limit of 8 s
+    // (`find` and the compact snapshot).
+    const end = "(endsAt: endsAt, now: HumanActivityMonitor.uptime())"
+    expect(ax.split(`let walkEnd = walkEnd${end}`)).toHaveLength(2)
+    expect(ax.split(`let walkEnd = shortWalkEnd${end}`)).toHaveLength(3)
+    expect(ax).toContain("min(walkEnd(endsAt: endsAt, now: now), now + shortWalkBudget)")
     expect(
       ax.split("stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd"),
-    ).toHaveLength(3)
+    ).toHaveLength(4)
+    expect(ax.split("AXSource(onStuck: { stuck = true })")).toHaveLength(2)
     expect(ax.split("stuck = stuck || appIsStuck(role: kind.role,")).toHaveLength(3)
     expect(ax).toContain("AXUIElementSetMessagingTimeout(el, messagingTimeout)\nreturn el")
   })

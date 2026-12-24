@@ -40,13 +40,17 @@ describe("validateToolInput", () => {
     expect(r.ok).toBe(true)
     if (r.ok) {
       expect(r.route).toBe("snapshot")
-      expect(r.body).toEqual({ bundleId: "com.apple.TextEdit", maxNodes: 50 })
+      expect(r.body).toEqual({
+        bundleId: "com.apple.TextEdit",
+        maxNodes: 50,
+        format: "interactive",
+      })
       expect("action" in r.body).toBe(false)
     }
   })
 
   test("drops null/undefined values from the body", () => {
-    const r = validateToolInput({ action: "snapshot", bundleId: null, pid: undefined })
+    const r = validateToolInput({ action: "find", bundleId: null, pid: undefined })
     expect(r.ok).toBe(true)
     if (r.ok) expect(r.body).toEqual({})
   })

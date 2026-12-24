@@ -141,6 +141,12 @@ enum SecureField {
         needle != nil && othersMatch && v != .plain
     }
 
+    /// The same for the `title` test: with a failed secret read, `label` hides
+    /// each text of the field.
+    static func titleTestIsBlind(_ needle: String?, othersMatch: Bool, secret: Read) -> Bool {
+        needle != nil && othersMatch && secret == .failed
+    }
+
     static func walksChildren(_ v: Verdict) -> Bool { v == .plain }
 
     /// The only label filter: a title, description or help for a response. On

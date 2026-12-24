@@ -159,6 +159,9 @@ enum SelfTest {
         modifierSequenceChecks()
         readTimeChecks()
         httpParseChecks()
+        snapshotRequestChecks()
+        findChecks()
+        SnapshotFormatTests.run()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
@@ -167,8 +170,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 7,
-              "ping gives helperVersion 7")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 8,
+              "ping gives helperVersion 8")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -455,8 +458,86 @@ enum SelfTest {
             check(!AXService.childrenReadFailed(e), "find children read is no failure: \(axErrorName(e))")
         }
 
+        check(AXService.filterReadFailed(.cannotComplete), "find W-A: a filter read with no answer is a missed part")
+        for e: AXError in [.success, .noValue, .attributeUnsupported, .failure] {
+            check(!AXService.filterReadFailed(e), "find W-A: filter read is no missed part: \(axErrorName(e))")
+        }
+
         check(AXService.findRootError(role: "AXWindow") == nil, "find root readable ok")
         check(AXService.findRootError(role: nil) != nil, "find root unreadable is an error")
+    }
+
+    /// Wave 1A: the format of a snapshot, and the sequence of the find matches.
+    private static func snapshotRequestChecks() {
+        func format(_ body: [String: Any]) -> Router.SnapshotRequest { Router.snapshotFormat(Body(body)) }
+        check(format([:]) == .json, "snapshot format: absent is json, for an old plugin")
+        // A session that started before this helper keeps its old client. Such a
+        // client sends no `format` and reads `elements` or `tree`.
+        for old in [#"{"pid":7}"#, #"{"bundleId":"com.example.app","maxDepth":5,"maxNodes":50,"visibleOnly":true}"#,
+                    #"{"windowId":9,"flatten":false,"inputSession":"i1"}"#] {
+            guard case .success(let body) = HTTPServer.parseBody(Data(old.utf8), contentLength: old.utf8.count) else {
+                check(false, "snapshot format: the request of an old client parses: \(old)"); continue
+            }
+            check(format(body) == .json, "snapshot format: the request of an old client gives json: \(old)")
+        }
+        check(format(["format": "json"]) == .json, "snapshot format: json")
+        check(format(["format": "text"]) == .compact(.text), "snapshot format: text")
+        check(format(["format": "interactive"]) == .compact(.interactive), "snapshot format: interactive")
+        for bad: Any in ["path", "", "TEXT", 5, NSNull()] {
+            check(format(["format": bad]) == .unknown, "snapshot format: \(bad) is a 400")
+        }
+    }
+
+    /// `find`: the `title` filter, the limits and the time.
+    private static func findChecks() {
+        typealias Item = (title: String?, desc: String?, help: String?)
+        /// Search a flat list, as `AXService.find` does. Gives "index:matchedBy".
+        func find(_ text: String?, _ items: [Item], limit: Int = 25, seconds: Int = .max)
+            -> (found: [String], count: Int, truncated: Bool, visits: Int) {
+            var clock = 0
+            var search = FindSearch(limit: limit, expired: { clock >= seconds })
+            for (i, item) in items.enumerated() where search.enter(depth: 1) {
+                clock += 1
+                var field: FindSearch.Field?
+                if let text {
+                    field = FindSearch.field(holding: text, title: item.title, description: item.desc, help: item.help)
+                    if field == nil { continue }
+                }
+                if search.hasPlace(field) { search.add(["el": "\(i)"], field) }
+            }
+            let r = search.result
+            let found = (r["matches"] as? [[String: Any]] ?? []).map { "\($0["el"] ?? ""):\($0["matchedBy"] ?? "-")" }
+            return (found, r["count"] as? Int ?? -1, r["truncated"] as? Bool ?? false, clock)
+        }
+        let tip = "Send and delete the draft"
+        check(find("Delete", [("Send", nil, tip), (nil, "Send", tip)]).found.isEmpty,
+              "find W1: the help of an element with a label does not match")
+        check(find("Delete", [(nil, nil, tip), ("", "", tip)]).found == ["0:help", "1:help"],
+              "find W1: the help of an icon button matches")
+        check(find("delete", [(nil, "Delete", nil), ("x", nil, nil), ("Delete all", "delete", nil), ("X", "delete", nil)]).found
+                  == ["2:title", "0:description", "3:description"], "find gives the title matches first, in tree sequence")
+        let descriptions = [Item](repeating: (nil, "Delete", nil), count: 30)
+        let late = find("Delete", descriptions + [("Delete", nil, nil)])
+        check(late.found.first == "30:title" && late.count == 25 && late.found.count == 25 && late.truncated,
+              "find W1: 30 description matches do not hide a later title match")
+        let full = find("Delete", [Item](repeating: ("Delete", nil, nil), count: 30))
+        check(full.count == 25 && full.visits == 25 && full.truncated, "find W1: the limit of title matches stops the walk")
+        let exact = find("Delete", [(nil, "Delete", nil), ("Delete", nil, nil)], limit: 2)
+        check(exact.count == 2 && !exact.truncated, "find W1: no truncated when each match has a place")
+        check(find("Delete", [(nil, "Delete", nil), ("Delete", nil, nil), ("x", nil, nil)], limit: 1).truncated,
+              "find W1: truncated when a match was dropped")
+        check(find(nil, [("a", nil, nil)]).found == ["0:-"], "find: no matchedBy with no title filter")
+        check(find("a", [("a", nil, nil)], limit: -1).count == 0, "find: a negative limit does not trap")
+        let slow = find("Delete", descriptions, seconds: 8)
+        check(slow.visits == 8 && slow.count == 8 && slow.truncated, "find W2: the deadline stops the walk")
+        var search = FindSearch(limit: 1, expired: { true })
+        check(!search.hasTime() && search.result["truncated"] as? Bool == true, "find W2: a late role read is truncated")
+        var deep = FindSearch(limit: 1, expired: { false })
+        check(deep.enter(depth: 40) && !deep.enter(depth: 41), "find: the depth limit")
+        var room = FindSearch(limit: 1, expired: { false })
+        check(room.hasRoom() && !room.truncated, "find: room for the next child")
+        room.add(["el": "e1"], .title)
+        check(!room.hasRoom() && room.truncated, "find: a full search does not go to the next child")
     }
 
     /// H-06: the value of a secure field is in no response.
@@ -493,6 +574,13 @@ enum SelfTest {
         check(S.secretRead(.success, NSNumber(value: 1234)) == .text("1234"), "secret read number")
         check(S.secretRead(.success, [1]) == .failed, "secret read of a wrong type fails")
         check(S.secretRead(.cannotComplete, nil) == .failed, "secret read error fails")
+
+        check(S.titleTestIsBlind("Pass", othersMatch: true, secret: .failed), "find W-A: a failed secret read hides the title")
+        check(!S.titleTestIsBlind(nil, othersMatch: true, secret: .failed), "find W-A: no title filter, not blind")
+        check(!S.titleTestIsBlind("Pass", othersMatch: false, secret: .failed), "find W-A: another filter fails, not blind")
+        for r: S.Read in [.absent, .text("abcd")] {
+            check(!S.titleTestIsBlind("Pass", othersMatch: true, secret: r), "find W-A: a good secret read is not blind")
+        }
 
         // The secure subrole counts on each role, also on a container.
         for r in ["AXGroup", "AXCell", "AXTextField"] {
@@ -866,6 +954,10 @@ enum SelfTest {
         check(abs(margin(0.1) - 0.02) < 0.001, "F9 margin of a short read keeps most of its time")
         check(AXService.walkEnd(endsAt: 99, now: 100) == 99, "F9 no margin after the end")
         check(AXService.walkEnd(endsAt: .infinity, now: 100) == .infinity, "F9 no limit stays no limit")
+        check(AXService.shortWalkEnd(endsAt: 130, now: 100) == 108, "find and compact snapshot: 8 s for the walk")
+        check(AXService.shortWalkEnd(endsAt: .infinity, now: 100) == 108, "find and compact snapshot: 8 s with no client limit")
+        check(abs(AXService.shortWalkEnd(endsAt: 100.1, now: 100) - 100.08) < 0.001,
+              "find and compact snapshot: a short client limit comes first")
         for (route, limit, want) in [("targets", nil, 50), ("targets", 0, 1), ("targets", 501, 501),
                                      ("targets", 10_000, 10_000), ("targets", 10_001, 10_000),
                                      ("find", nil, 25), ("find", 0, 1), ("find", 501, 500)] as [(String, Int?, Int)] {

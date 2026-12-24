@@ -13,7 +13,13 @@ import { join } from "node:path"
 
 import { describe, expect, test } from "bun:test"
 
-import { isRoute, ROUTES, validateToolInput } from "./routes.ts"
+import {
+  isRoute,
+  ROUTES,
+  SCREENSHOT_FORMATS,
+  SNAPSHOT_FORMATS,
+  validateToolInput,
+} from "./routes.ts"
 
 interface Property {
   description?: string
@@ -43,9 +49,11 @@ describe("the Computer manifest", () => {
 
   test("a batch step accepts each manifest property, but not the batch properties", () => {
     for (const key of Object.keys(props)) {
+      // Only a `snapshot` step accepts these two.
+      const step = key === "includeMenuBar" || key === "boxes" ? "snapshot" : "ping"
       const r = validateToolInput({
         action: "batch",
-        sequence: [{ action: "ping", [key]: "ping" }],
+        sequence: [{ action: step, [key]: "ping" }],
       })
       expect([key, r.ok]).toEqual([key, key !== "sequence" && key !== "stopOnError"])
     }
@@ -67,8 +75,26 @@ describe("the Computer manifest", () => {
     expect(text("text")).toContain("`focusUnknown:true`")
     expect(text("text")).toContain("with no `secure_input` can get up to 25 characters")
     expect(text("combo")).toContain("For an unknown modifier, the tool gives an error")
-    expect(props.includeMenuBar).toBeUndefined()
-    expect(props.format?.enum).toEqual(["path", "base64"])
+    expect(props.format?.enum).toEqual([...SNAPSHOT_FORMATS, ...SCREENSHOT_FORMATS])
+    for (const name of ["format", "includeMenuBar", "boxes", "flatten"])
+      expect(text(name)).toContain("`snapshot`")
+    expect(text("format")).toContain("`interactive` (default)")
+    expect(text("flatten")).toContain("`json`")
+    expect(text("el")).toContain("`[e7]`")
+    expect(text("el")).toContain("`boxes`")
+    expect(text("title")).toContain("description or help")
+    expect(text("title")).toContain("`matchedBy`")
+    expect(text("title")).toContain("A `batch` that uses the result must also give `role`.")
+    expect(text("format")).toContain("messages (`text=`)")
+    expect(text("format")).toContain("Read a message before you push its buttons.")
+    // Facts that a shorter text must not lose.
+    expect(text("action")).toContain("`yielded_to_human`")
+    expect(text("sequence")).toContain("`yielded_to_human`")
+    expect(text("op")).toContain("`down` only in a `batch`")
+    expect(text("text")).toContain("`[redacted]`")
+    expect(text("text")).toContain("the user must type passwords")
+    expect(text("text")).toContain("`text_too_long_for_time`")
+    expect(text("pane")).toContain("The `input` permission is necessary")
     expect(tool.description).toContain("The tool has no sandbox.")
     expect(tool.description).toContain("Do not start a flow that ends a login")
   })

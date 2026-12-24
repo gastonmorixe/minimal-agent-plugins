@@ -260,8 +260,27 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
             "For `wait`: interval between checks in milliseconds, 50 to 1000. The default is 150.",
         },
       },
+      {
+        name: "includeMenuBar",
+        schema: {
+          type: "boolean",
+          description: "For `snapshot`: also read the `AXMenuBar`.",
+        },
+      },
+      {
+        name: "boxes",
+        schema: {
+          type: "boolean",
+          description: "For `snapshot`: add `box=x,y,w,h` to each `interactive` line.",
+        },
+      },
     ],
     enums: [
+      {
+        property: "format",
+        from: ["path", "base64"],
+        to: ["interactive", "text", "json", "path", "base64"],
+      },
       {
         property: "action",
         from: [
@@ -309,7 +328,8 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
         ],
       },
     ],
-    reason: "ma-computer-use P0-3: add the `wait` and `batch` actions and their params",
+    reason:
+      "ma-computer-use P0-3: add the `wait` and `batch` actions and their params. Wave 1A: add the compact `snapshot` formats, `includeMenuBar` and `boxes`",
     date: "2026-12-23",
   },
 ]

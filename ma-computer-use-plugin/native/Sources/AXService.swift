@@ -671,6 +671,28 @@ enum AXService {
         return result
     }
 
+    /// The compact `snapshot`: `text` or `interactive`.
+    /// 8 s for the walk. One late step adds 4 s (2 reads), or 10 s for the root check of a window (5 reads).
+    static func snapshotText(pid: pid_t?, bundleId: String?, options: SnapshotOptions, mode: SnapshotFormat.Mode,
+                             includeMenuBar: Bool, boxes: Bool, windowRoot: AXUIElement? = nil,
+                             clientGone: @escaping () -> Bool = { false },
+                             endsAt: TimeInterval = .infinity) -> [String: Any] {
+        guard let (appEl, app) = appElement(pid: pid, bundleId: bundleId) else { return ["error": "app not found"] }
+        let walkEnd = shortWalkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
+        var stuck = false
+        let screen = options.visibleOnly ? unionDisplayBounds() : nil
+        let walk = SnapshotWalk.run(windowRoot ?? appEl, source: AXSource(onStuck: { stuck = true }), focused: appEl.value(kAXFocusedUIElementAttribute as String),
+            options: .init(mode: mode, screen: screen, includeMenuBar: includeMenuBar, maxNodes: options.maxNodes,
+                           maxDepth: options.maxDepth, checkRoot: windowRoot != nil),
+            expired: { stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd })
+        guard let tree = walk.root else { return ["error": walk.error ?? "no snapshot"] }
+        let out = SnapshotFormat.render(tree, options: .init(
+            mode: mode, app: .init(name: app.localizedName, pid: Int(app.processIdentifier)), focus: walk.focus, screen: screen,
+            includeMenuBar: includeMenuBar, boxes: boxes, sourceTruncated: walk.stopped, skipped: walk.skipped))
+        return ["snapshotId": Registry.shared.newSnapshotId(), "app": appInfo(app), "format": mode.rawValue, "content": out.text,
+                "truncated": out.truncated, "nodeCount": walk.nodeCount, "hiddenNodes": out.hiddenNodes]
+    }
+
     // MARK: - Find
 
     /// The error text when the role of the root cannot be read, else nil. A
@@ -685,6 +707,11 @@ enum AXService {
         err == .cannotComplete || err == .failure
     }
 
+    /// True when the app did not answer a read that a filter of `find` needs,
+    /// so the element is possibly a match. Not `.failure`: some apps give it
+    /// for an attribute that an element does not have.
+    static func filterReadFailed(_ err: AXError) -> Bool { err == .cannotComplete }
+
     static func find(role: String?, title: String?, identifier: String?,
                      valueContains: String?, pid: pid_t?, bundleId: String?,
                      limit: Int, windowRoot: AXUIElement? = nil,
@@ -695,103 +722,86 @@ enum AXService {
         }
         // Target one window: walk from that window, not the whole app.
         let walkRoot = windowRoot ?? appEl
-        if let error = findRootError(role: timed(walkRoot).role) { return ["error": error] }
-        let maxLimit = min(max(1, limit), 500)
-        var matches: [[String: Any]] = []
-        var visited = 0
-        var truncated = false
-        let maxVisit = 6000
-
-        let walkEnd = walkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
+        // The reads of one late element can add some seconds.
+        let walkEnd = shortWalkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
         var stuck = false
         func stopped() -> Bool {
             stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd
         }
+        if let error = findRootError(role: reading(walkRoot) { $0.role }) { return ["error": error] }
+        var search = FindSearch(limit: min(max(1, limit), 500), expired: stopped)
 
         /// One read of the walk, or nil after its end.
-        func read<T>(_ value: @autoclosure () -> T?) -> T? {
-            if stopped() { truncated = true; return nil }
-            return value()
-        }
+        func read<T>(_ value: @autoclosure () -> T?) -> T? { search.hasTime() ? value() : nil }
 
         func walk(_ el: AXUIElement, depth: Int) {
-            if stopped() || matches.count >= maxLimit || visited >= maxVisit || depth > 40 {
-                truncated = true
-                return
-            }
-            visited += 1
+            guard search.enter(depth: depth) else { return }
             defer { untimed(el) }
             _ = timed(el)
             let startedAt = HumanActivityMonitor.uptime()
             let kind = el.ownKind()
             stuck = stuck || appIsStuck(role: kind.role, took: HumanActivityMonitor.uptime() - startedAt)
+            guard search.hasTime() else { return }
             let sec = kind.verdict
-            if sec == .unreadable { truncated = true }
-            var cachedSecret: SecureField.Read?
-            func secret() -> SecureField.Read {
-                if let s = cachedSecret { return s }
-                let s = el.secretForCompare()
-                cachedSecret = s
-                return s
+            if sec == .unreadable { search.missedPart() }
+            // Before the labels, so a field that changes has a small gap only.
+            let secret: SecureField.Read = sec == .secure ? el.secretForCompare() : .absent
+            func label(_ s: String?) -> String? { SecureField.label(s, secret: secret, sec) }
+            func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
+            /// The text of one read, or nil after the end of the walk.
+            func checked(_ read: @autoclosure () -> (AXError, String?)) -> String? {
+                guard search.hasTime() else { return nil }
+                let (error, text) = read()
+                if filterReadFailed(error) { search.missedPart() }
+                return text
             }
-            func label(_ s: @autoclosure () -> String?) -> String? {
-                SecureField.label(read(s()), secret: secret(), sec)
-            }
-            func fixedLabel(_ s: @autoclosure () -> String?) -> String? { SecureField.fixedLabel(read(s()), sec) }
-            var titleCached = false
-            var cachedTitle: String?
-            func filteredTitle() -> String? {
-                if !titleCached {
-                    titleCached = true
-                    cachedTitle = label(el.title)
-                }
-                return cachedTitle
-            }
-            var shownCached = false
-            var cachedShown: String?
-            func shownValue() -> String? {
-                if !shownCached {
-                    shownCached = true
-                    cachedShown = read(SecureField.shown(el.rawValueString, sec))
-                }
-                return cachedShown
-            }
+            // The filters and the match use the same read of each text.
+            lazy var ownTitle = label(checked(el.rawText(kAXTitleAttribute)))
+            lazy var ownDescription = label(checked(el.rawText(kAXDescriptionAttribute)))
+            lazy var ownHelp = label(checked(el.rawText(kAXHelpAttribute)))
+            lazy var ownValue = SecureField.shown(checked(el.rawValueRead()), sec)
             var ok = true
             if let role { ok = ok && (kind.role == role) }
-            if let title { ok = ok && (filteredTitle()?.localizedCaseInsensitiveContains(title) ?? false) }
-            if let identifier { ok = ok && (fixedLabel(el.identifier) == identifier) }
-            if SecureField.valueTestIsBlind(valueContains, othersMatch: ok, sec) { truncated = true }
-            if let valueContains {
-                ok = ok && SecureField.matches(shownValue(), contains: valueContains, sec)
+            if SecureField.titleTestIsBlind(title, othersMatch: ok, secret: secret) { search.missedPart() }
+            var field: FindSearch.Field?
+            if ok, let title {
+                field = FindSearch.field(holding: title, title: ownTitle, description: ownDescription, help: ownHelp)
+                ok = field != nil
             }
-            if ok {
+            if let identifier {
+                ok = ok && (fixedLabel(checked(el.rawText(kAXIdentifierAttribute))) == identifier)
+            }
+            if SecureField.valueTestIsBlind(valueContains, othersMatch: ok, sec) { search.missedPart() }
+            if let valueContains {
+                ok = ok && SecureField.matches(ownValue, contains: valueContains, sec)
+            }
+            if ok, search.hasPlace(field) {
                 let handle = Registry.shared.put(el)
                 var m: [String: Any] = ["el": handle]
                 if sec == .unreadable { m["unreadable"] = true }
                 if let r = kind.role { m["role"] = r }
-                if let t = filteredTitle() { m["title"] = t }
-                if let v = shownValue() { m["value"] = clip(v, 300) }
+                if let t = ownTitle { m["title"] = t }
+                if let d = ownDescription, !d.isEmpty { m["desc"] = clip(d, 200) }
+                if let h = ownHelp, !h.isEmpty { m["help"] = clip(h, 200) }
+                if let v = ownValue { m["value"] = clip(v, 300) }
                 if let f = read(el.frame) {
                     m["bbox"] = [round2(f.origin.x), round2(f.origin.y),
                                  round2(f.size.width), round2(f.size.height)]
                 }
                 if let acts = read(el.actionNames()), !acts.isEmpty { m["actions"] = acts }
-                matches.append(m)
+                search.add(m, field)
             }
             guard SecureField.walksChildren(sec) else { return }
-            if stopped() { truncated = true; return }
+            guard search.hasTime() else { return }
             let (err, ref) = el.rawRead(kAXChildrenAttribute as String)
-            if childrenReadFailed(err) { truncated = true }
+            if childrenReadFailed(err) { search.missedPart() }
             for c in (ref as? [AXUIElement]) ?? [] {
-                if stopped() || matches.count >= maxLimit || visited >= maxVisit {
-                    truncated = true
-                    break
-                }
+                guard search.hasRoom() else { break }
                 walk(c, depth: depth + 1)
             }
         }
         walk(walkRoot, depth: 0)
-        return ["matches": matches, "count": matches.count, "truncated": truncated]
+        return search.result
     }
 
     // MARK: - Hit test / focused
@@ -897,6 +907,14 @@ enum AXService {
         endsAt - min(2 * TimeInterval(messagingTimeout) + 0.5, max(0, endsAt - now) * 0.2)
     }
 
+    /// The time for the walk of `find` and of the compact `snapshot`.
+    static let shortWalkBudget: TimeInterval = 8
+
+    /// `walkEnd`, but not later than `shortWalkBudget` from now.
+    static func shortWalkEnd(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
+        min(walkEnd(endsAt: endsAt, now: now), now + shortWalkBudget)
+    }
+
     /// True when the reads of one role and subrole show that the app does not
     /// answer. A walk then stops, so it does not hold the work queue.
     static func appIsStuck(role: String?, took: TimeInterval) -> Bool {
@@ -949,6 +967,37 @@ enum AXService {
         if let p = el.pid { d["pid"] = Int(p) }
         return d
     }
+}
+
+/// The Accessibility reads of a compact `snapshot`. Each read uses
+/// `AXService.reading`, so no element keeps the short timeout.
+struct AXSource: SnapshotSource {
+    /// Called when the app does not answer. The walk must then stop.
+    let onStuck: () -> Void
+
+    func kind(_ e: AXUIElement) -> SnapshotKind? {
+        let startedAt = HumanActivityMonitor.uptime()
+        let k = AXService.reading(e) { $0.ownKind() }
+        if AXService.appIsStuck(role: k.role, took: HumanActivityMonitor.uptime() - startedAt) { onStuck() }
+        guard k.verdict != .unreadable, let role = k.role else { return nil }
+        return SnapshotKind(role: role, subrole: k.subrole)
+    }
+    func frame(_ e: AXUIElement) -> CGRect? { AXService.reading(e) { $0.frame } }
+    func title(_ e: AXUIElement) -> String? { AXService.reading(e) { $0.title } }
+    func description(_ e: AXUIElement) -> String? { AXService.reading(e) { $0.axDescription } }
+    func help(_ e: AXUIElement) -> String? { AXService.reading(e) { $0.help } }
+    /// Never called for a secure element.
+    func value(_ e: AXUIElement) -> String? { AXService.reading(e) { $0.rawValueString } }
+    func secret(_ e: AXUIElement) -> SecureField.Read { AXService.reading(e) { $0.secretForCompare() } }
+    func isEnabled(_ e: AXUIElement) -> Bool { AXService.reading(e) { $0.isEnabled } }
+    func actions(_ e: AXUIElement) -> [String] { AXService.reading(e) { $0.actionNames() } }
+    func children(_ e: AXUIElement) -> [AXUIElement]? {
+        let (error, ref) = AXService.reading(e) { $0.rawRead(kAXChildrenAttribute as String) }
+        return AXService.childrenReadFailed(error) ? nil : (ref as? [AXUIElement]) ?? []
+    }
+    func rootVerdict(_ e: AXUIElement) -> SecureField.Verdict { AXService.reading(e) { $0.secureKind().verdict } }
+    func isSame(_ a: AXUIElement, _ b: AXUIElement) -> Bool { CFEqual(a, b) }
+    func handle(_ e: AXUIElement) -> String { Registry.shared.put(e) }
 }
 
 // MARK: - Free helpers

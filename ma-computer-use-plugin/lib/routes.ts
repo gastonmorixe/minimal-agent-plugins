@@ -141,6 +141,12 @@ export const SCREENSHOT_MODES = ["screen", "area", "window", "app"] as const
 /** The `screenshot` formats that the daemon knows. */
 export const SCREENSHOT_FORMATS = ["path", "base64"] as const
 
+/** The `snapshot` formats that the daemon knows. The first one is the default of the tool. */
+export const SNAPSHOT_FORMATS = ["interactive", "text", "json"] as const
+
+/** The boolean fields that only `snapshot` reads. */
+const SNAPSHOT_ONLY_FIELDS = ["includeMenuBar", "boxes"] as const
+
 /** The conditions that `wait` supports. */
 export const WAIT_CONDITIONS = ["element", "gone", "title", "focused"] as const
 
@@ -214,13 +220,35 @@ const STEP_KEYS: ReadonlySet<string> = new Set(
   `action ref pid bundleId maxDepth maxNodes visibleOnly flatten role title identifier
   valueContains limit el axAction value op x y toX toY button clicks steps dy dx text combo key
   modifiers holdMs mode w h display displayId windowId maxSize cursor format for
-  timeoutMs pollMs outputDir prompt pane`.split(/\s+/),
+  timeoutMs pollMs outputDir prompt pane includeMenuBar boxes`.split(/\s+/),
 )
+
+/** The first field that only `snapshot` reads, when the action is a different one. */
+function snapshotOnlyField(action: unknown, body: Record<string, unknown>): string | undefined {
+  if (action === "snapshot") return undefined
+  return SNAPSHOT_ONLY_FIELDS.find((k) => body[k] !== undefined && body[k] !== null)
+}
 
 /** The error text of the first bad key of one `batch` step, or null. */
 function stepKeyError(step: Record<string, unknown>): string | null {
   const bad = Object.keys(step).find((k) => !STEP_KEYS.has(k))
-  return bad === undefined ? null : `has an unknown key '${bad}'. No step ran.`
+  if (bad !== undefined) return `has an unknown key '${bad}'. No step ran.`
+  const field = snapshotOnlyField(step.action, step)
+  return field === undefined ? null : `has '${field}', which is only for snapshot. No step ran.`
+}
+
+/** Check the fields of a `snapshot` body. Gives an error text, or null. */
+function snapshotError(body: Record<string, unknown>): string | null {
+  const format = body.format ?? SNAPSHOT_FORMATS[0]
+  if (typeof format !== "string" || !(SNAPSHOT_FORMATS as readonly string[]).includes(format))
+    return `snapshot: format '${String(format)}' is not known. Use ${SNAPSHOT_FORMATS.join(", ")}.`
+  for (const field of SNAPSHOT_ONLY_FIELDS) {
+    if (body[field] !== undefined && typeof body[field] !== "boolean")
+      return `snapshot: ${field} must be a boolean.`
+  }
+  if (body.flatten !== undefined && format !== "json")
+    return "snapshot: flatten is only for format json. Remove it, or set format to json."
+  return null
 }
 
 /** The minimum `maxSize` (long edge, in pixels) that the daemon accepts. */
@@ -358,9 +386,13 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
     return { ok: false, error: `${action}: bundleId must be a non-empty string.` }
   if (body.el !== undefined && !STR(body.el))
     return { ok: false, error: `${action}: 'el' must be a non-empty string` }
-  // The daemon does not read this field. An error is better than no effect.
-  if (body.includeMenuBar !== undefined)
-    return { ok: false, error: `${action}: includeMenuBar is not supported. Remove it.` }
+  // Only a snapshot reads these fields. An error is better than no effect.
+  const snapshotOnly = snapshotOnlyField(action, body)
+  if (snapshotOnly !== undefined)
+    return {
+      ok: false,
+      error: `${action}: ${snapshotOnly} is only for snapshot. Remove it.`,
+    }
   if (action !== "batch") {
     for (const [field, min, max] of FIELD_BOUNDS) {
       if (body[field] !== undefined && !INT_IN(body[field], min, max))
@@ -373,14 +405,13 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
 
   // Per-action required-field checks.
   switch (action) {
-    case "snapshot":
-      // The daemon does not read `format` for a snapshot.
-      if (body.format !== undefined)
-        return {
-          ok: false,
-          error: "snapshot: format is not supported. Remove it. It is only for screenshot.",
-        }
+    case "snapshot": {
+      const error = snapshotError(body)
+      if (error) return { ok: false, error }
+      // The default of the daemon is `json`, for an old plugin.
+      body.format ??= SNAPSHOT_FORMATS[0]
       break
+    }
     case "find":
     case "targets":
       // The helper cuts a large limit to its own maximum.

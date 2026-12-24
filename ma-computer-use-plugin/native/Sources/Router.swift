@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 7
+    static let helperVersion = 8
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -170,9 +170,20 @@ enum Router {
             if let n = body.int("maxNodes") { opts.maxNodes = min(max(1, n), 5000) }
             if let v = body.bool("visibleOnly") { opts.visibleOnly = v }
             if let f = body.bool("flatten") { opts.flatten = f }
-            result = wrap(AXService.snapshot(pid: tp, bundleId: body.string("bundleId"),
-                                             options: opts, windowRoot: tw,
-                                             clientGone: clientGone, endsAt: endsAt))
+            switch snapshotFormat(body) {
+            case .json:
+                result = wrap(AXService.snapshot(pid: tp, bundleId: body.string("bundleId"),
+                                                 options: opts, windowRoot: tw,
+                                                 clientGone: clientGone, endsAt: endsAt))
+            case .compact(let mode):
+                result = wrap(AXService.snapshotText(
+                    pid: tp, bundleId: body.string("bundleId"), options: opts, mode: mode,
+                    includeMenuBar: body.bool("includeMenuBar") ?? false,
+                    boxes: body.bool("boxes") ?? false, windowRoot: tw,
+                    clientGone: clientGone, endsAt: endsAt))
+            case .unknown:
+                result = (400, ["error": "unknown snapshot format", "hint": "use interactive, text or json"])
+            }
         case "find":
             let (fp, fw, fcode) = resolveReadTarget(body)
             if let fcode { result = (409, ["error": readTargetError(fcode), "code": fcode]); break }
@@ -348,6 +359,21 @@ enum Router {
     /// The windowId body key as a UInt32, when present and in range.
     static func windowIdArg(_ body: Body) -> UInt32? {
         body.int("windowId").flatMap { UInt32(exactly: $0) }
+    }
+
+    enum SnapshotRequest: Equatable {
+        case json
+        case compact(SnapshotFormat.Mode)
+        case unknown
+    }
+
+    /// The `format` of a snapshot. The default stays `json`, for an old plugin.
+    /// Pure, so the self-test can call it.
+    static func snapshotFormat(_ body: Body) -> SnapshotRequest {
+        guard body.any("format") != nil else { return .json }
+        guard let name = body.string("format") else { return .unknown }
+        if name == "json" { return .json }
+        return SnapshotFormat.Mode(rawValue: name).map { .compact($0) } ?? .unknown
     }
 
     /// The error text for an activate outcome, for input routes and activate.

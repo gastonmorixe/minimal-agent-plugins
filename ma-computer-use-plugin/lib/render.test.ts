@@ -52,6 +52,8 @@ describe("summarize", () => {
   })
   test("find reports match count", () => {
     expect(summarize("find", { count: 3 })).toBe("3 match(es)")
+    expect(summarize("find", { count: 3, truncated: false })).toBe("3 match(es)")
+    expect(summarize("find", { count: 0, truncated: true })).toBe("0 match(es) (truncated)")
   })
   test("screenshot reports geometry", () => {
     const s = summarize("screenshot", { path: "/x/y.png", width: 3024, height: 1964, scale: 2 })
