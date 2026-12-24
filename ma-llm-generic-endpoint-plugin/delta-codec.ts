@@ -450,7 +450,12 @@ export async function* translateDeltaStream(
       // A time limit can also close this generator with no error.
       const { signal } = req
       if (!tail.complete && signal?.aborted && !isUserAbort(signal)) blame ??= "none"
-      markDeltaDirty(sessionId, { ...pending, blame, notProxy: !isProxy && !deltaDone })
+      markDeltaDirty(sessionId, {
+        matchedPrefixLen: pending?.matchedPrefixLen,
+        uploadedMedia: pending?.uploadedMedia,
+        blame,
+        notProxy: !isProxy && !deltaDone,
+      })
     }
     pendingTurns.delete(req)
   }
@@ -557,7 +562,8 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     if (pending && !pending.isFork && pending.holdsInFlightLock) {
       // No blame yet: a network error, or a stop before the headers.
       const blame = pending.blame ?? (isUserAbort(input.req.signal) ? undefined : "none")
-      markDeltaDirty(pending.sessionId, { ...pending, blame })
+      const { sessionId, matchedPrefixLen, uploadedMedia } = pending
+      markDeltaDirty(sessionId, { matchedPrefixLen, uploadedMedia, blame })
     }
     pendingTurns.delete(input.req)
   },
