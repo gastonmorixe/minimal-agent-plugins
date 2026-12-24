@@ -28,6 +28,12 @@ describe("turn recovery texts (bytes pinned)", () => {
   test("aborted runtime", () => {
     expect(p.text("tool_result.aborted", { site: "runtime" })).toBe("tool aborted by user")
   })
+  test("canceled: each site that core sends has text", () => {
+    for (const site of ["subprocess", "module"]) {
+      expect(p.text("tool_result.canceled", { site })).toBe("The plugin tool call was stopped.")
+    }
+    expect(() => p.text("tool_result.canceled", { site: "nope" })).toThrow()
+  })
   test("non_tool_result (15e.1a, byte-equal to the old core text)", () => {
     expect(p.text("tool_result.non_tool_result", { tool: "FixtureNonResult" })).toBe(
       'Plugin tool "FixtureNonResult" returned a non-tool_result value',

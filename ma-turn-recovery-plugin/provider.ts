@@ -112,7 +112,7 @@ const INTERRUPTED_BY_STOP =
 const ABORTED_ORPHAN = "The user stopped this tool call before it finished."
 const ABORTED_RUNTIME = "tool aborted by user"
 const POLICY_DENIED_TOOL_WILL_INVOKE = "A lifecycle policy hook prevented this tool call."
-const CANCELED_SUBPROCESS = "The plugin tool call was stopped."
+const CANCELED_PLUGIN_CALL = "The plugin tool call was stopped."
 const SESSION_NO_EXECUTOR = "this session has no tool executor"
 const HOOK_DENIED_TURN_WILL_STOP = "The turn.willStop hook did not let the turn stop."
 const MODE_NO_EXECUTOR =
@@ -360,7 +360,7 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
     case "tool_result.invalid_input":
       return `${str(kind, facts, "tool")} error: ${schemaErrors(kind, facts)}`
     case "tool_result.canceled": {
-      if (facts.site === "subprocess") return CANCELED_SUBPROCESS
+      if (facts.site === "subprocess" || facts.site === "module") return CANCELED_PLUGIN_CALL
       throw new Error(`canceled: unknown site ${String(facts.site)}`)
     }
     case "runtime.hook_denied": {
