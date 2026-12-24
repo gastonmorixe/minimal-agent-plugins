@@ -34,6 +34,7 @@ import {
   HELPER_VERSION,
   HelperTimeoutError,
   MIN_READ_VERSION,
+  PING_TIMEOUT_MS,
   readsOnly,
 } from "./client.ts"
 import { HELPER_KEY } from "./embedded-helper.ts"
@@ -71,8 +72,14 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-/** A `sleep` process, and a server that answers as the helper with its pid. */
-function oldHelper(more: Record<string, unknown> = {}) {
+/**
+ * A `sleep` process, and a server that answers as the helper with its pid.
+ * `answer` can give its own response for a route.
+ */
+function oldHelper(
+  more: Record<string, unknown> = {},
+  answer?: (route: string) => Promise<Response | undefined>,
+) {
   const proc = Bun.spawn(["sleep", "60"])
   const requests: string[] = []
   const ping: Record<string, unknown> = {
@@ -84,9 +91,11 @@ function oldHelper(more: Record<string, unknown> = {}) {
   }
   const server = Bun.serve({
     unix: sock,
-    fetch(req) {
+    async fetch(req) {
       const route = new URL(req.url).pathname.slice(1)
       requests.push(route)
+      const own = await answer?.(route)
+      if (own) return own
       if (route === "inputSession") {
         return Response.json({ ok: true, session: "s1", humanSeen: false })
       }
@@ -383,6 +392,44 @@ describe("an older helper of the same protocol gets reads and no input", () => {
     expect(sent).toEqual(["apps"])
   })
 
+  test("a batch: no input after an older helper replaced the first one during a wait", async () => {
+    const older = Bun.spawn(["sleep", "60"])
+    cleanups.push(() => older.kill())
+    const helper = oldHelper({ helperVersion: HELPER_VERSION }, async (route) => {
+      if (route !== "find") return undefined
+      Object.assign(helper.ping, { helperVersion: HELPER_VERSION - 1, pid: older.pid })
+      return Response.json({ matches: [{ el: "e1", bbox: [0, 0, 1, 1], center: [0, 0] }] })
+    })
+    const sequence = [
+      { action: "wait", for: "element", role: "AXButton" },
+      { action: "type", text: "hello" },
+    ]
+    const r = await call({ action: "batch", sequence })
+    expect(helper.requests).toContain("find")
+    expect(helper.requests).not.toContain("type")
+    expect(r.is_error).toBe(true)
+  })
+
+  test("a batch: another pid of the same version also stops it, with stopOnError false", async () => {
+    const helper = oldHelper({ helperVersion: HELPER_VERSION }, async (route) => {
+      if (route === "apps") helper.ping.pid = 99_999_999
+      return undefined
+    })
+    const sequence = [{ action: "apps" }, KEY, { action: "windows" }]
+    const r = await call({ action: "batch", sequence, stopOnError: false })
+    expect(helper.requests).toEqual(["ping", "apps", "ping"])
+    expect(r.content).toContain("helper_changed")
+    expect(r.infraError).toBeUndefined()
+  })
+
+  test("a batch with two inputs pings one more time only", async () => {
+    const helper = oldHelper({ helperVersion: HELPER_VERSION })
+    const r = await call({ action: "batch", sequence: [{ action: "apps" }, KEY, KEY] })
+    expect(r.is_error).toBe(false)
+    const input = ["inputSession", "key", "key", "inputSession"]
+    expect(helper.requests).toEqual(["ping", "apps", "ping", ...input])
+  })
+
   test("a helper with no password redaction gets no read", async () => {
     const helper = oldHelper({ helperVersion: MIN_READ_VERSION - 1 })
     expect((await call({ action: "focused" })).content).toContain("this call did nothing")
@@ -465,6 +512,36 @@ describe("a restart needs a binary that is as good", () => {
     expect(helper.proc.signalCode).toBeNull()
 
     await restart("--force")
+    await helper.proc.exited
+    expect(helper.proc.signalCode).toBe("SIGTERM")
+  }, 20_000)
+
+  test("cud restart: refused also when the helper is slow to answer the first ping", async () => {
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    let pings = 0
+    const helper = oldHelper({}, async () => {
+      pings++
+      if (pings === 1) await Bun.sleep(PING_TIMEOUT_MS + 500)
+      return undefined
+    })
+    const r = await restart()
+    await Bun.sleep(50)
+    expect(helper.proc.signalCode).toBeNull()
+    expect(r.code).toBe(1)
+    expect(r.err).toContain("was not stopped")
+  }, 20_000)
+
+  test("cud restart: a helper that answers no ping is still stopped", async () => {
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    let pings = 0
+    const helper = oldHelper({}, async () => {
+      pings++
+      if (pings <= 2) await Bun.sleep(PING_TIMEOUT_MS + 500)
+      return undefined
+    })
+    const lock = JSON.stringify({ pid: helper.proc.pid, startTime: Date.now() })
+    writeFileSync(daemonLockPathFor(sock), lock)
+    await restart()
     await helper.proc.exited
     expect(helper.proc.signalCode).toBe("SIGTERM")
   }, 20_000)

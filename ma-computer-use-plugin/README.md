@@ -176,6 +176,10 @@ embedded in the same compiled CLI as this plugin is also good.
 
 1. A refused call sends nothing to the helper. One input step refuses the full `batch`.
    `perms` with `prompt: true` is also refused. Reads need version 6 or newer.
+   A `batch` pings again before its first input. When the helper changed or does not
+   answer, the batch stops with the code `helper_changed` and sends no input. A client
+   cannot close this window fully: another client can still replace the helper between a
+   ping and a later request.
 2. The error gives the agent the full command, `cud build --if-needed`. After it, the next
    `Computer` call replaces the helper.
 3. A helper that does not answer the ping can be stopped also with no good binary, with the

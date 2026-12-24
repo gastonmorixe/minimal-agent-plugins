@@ -560,11 +560,12 @@ async function runCall(
   // the budget also stops it.
   const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(deadline - now())))
   const ensureSignal = ctx.abort ? AbortSignal.any([ctx.abort, budgetSignal]) : budgetSignal
-  let observedFromProbe = false
+  /** The pid in the last ping answer. */
+  let pid: number | undefined
   const probe = async (): Promise<ProbeResult> => {
     const p = await probePing(rawFetch, PING_TIMEOUT_MS, ensureSignal)
     if (p.kind === "answer" && typeof p.info.pid === "number") {
-      observedFromProbe = true
+      pid = p.info.pid
       lastObservedPidBySock.set(sock, p.info.pid)
     }
     return p
@@ -637,7 +638,7 @@ async function runCall(
   // Not before: calls that wait for a stuck helper must not block the sweep of each other.
   active.end = beginActiveCall(sock, trigger)
 
-  if (!observedFromProbe) {
+  if (pid === undefined) {
     const lockPid = (deps.readDaemonPid ?? (() => readDaemonLockPid(sock)))()
     if (lockPid !== undefined) lastObservedPidBySock.set(sock, lockPid)
   }
@@ -768,7 +769,7 @@ async function runCall(
           displayFooter: dim(summarize("wait", w.body)),
         }
       }
-      const b = await executeBatch(v.body, { ...orchestratorDeps, endInputSession })
+      const b = await executeBatch(v.body, { ...orchestratorDeps, endInputSession, probe, pid })
       switch (b.kind) {
         case "aborted":
           return stoppedByAbort(b.partial)

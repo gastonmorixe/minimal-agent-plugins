@@ -28,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { buildHelper, NO_COMPILER_EXIT } from "./build-helper.ts"
 import { HELPER_PROTOCOL, HELPER_VERSION } from "./client.ts"
 import { HELPER_KEY } from "./embedded-helper.ts"
+import * as helperStamp from "./helper-stamp.ts"
 import { goodStamp, hashSources, readStamp, sourceVersions, stampPath } from "./helper-stamp.ts"
 
 const NEED = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION }
@@ -149,6 +150,20 @@ describe("cud build --if-needed", () => {
     expect(await build()).toBe(1)
     expect(errors.join()).toContain("changed during the build")
     expect(existsSync(bin)).toBe(false)
+    expect(readStamp(bin)).toBeUndefined()
+  })
+
+  test("sources that change directly after the read of the versions give no new binary", async () => {
+    const real = helperStamp.sourceVersions
+    spies.push(
+      spyOn(helperStamp, "sourceVersions").mockImplementation((d) => {
+        const versions = real(d)
+        sources(HELPER_PROTOCOL, HELPER_VERSION + 1)
+        return versions
+      }),
+    )
+    expect(await build()).toBe(1)
+    expect(errors.join()).toContain("changed during the build")
     expect(readStamp(bin)).toBeUndefined()
   })
 

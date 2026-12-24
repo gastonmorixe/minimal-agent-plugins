@@ -90,10 +90,15 @@ async function ping(sock: string): Promise<Record<string, unknown> | null> {
   }
 }
 
+/** The usable PID in a `/ping` body, or undefined. */
+function pidOf(body: Record<string, unknown> | null): number | undefined {
+  const pid = body?.pid
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 1 ? pid : undefined
+}
+
 /** The PID that the daemon at `sock` gives in its `/ping`, or undefined. */
 async function pingPid(sock: string): Promise<number | undefined> {
-  const pid = (await ping(sock))?.pid
-  return typeof pid === "number" && Number.isInteger(pid) && pid > 1 ? pid : undefined
+  return pidOf(await ping(sock))
 }
 
 function ensureDirs(logFile: string): void {
@@ -281,7 +286,8 @@ switch (cmd) {
   }
   case "restart": {
     const code = await withSpawnLock(async () => {
-      const body = await ping(sock)
+      // A busy helper can miss the first ping. The check and the stop below use the same answer.
+      const body = (await ping(sock)) ?? (await ping(sock))
       const running = body === null ? null : parsePing({ status: 200, body })
       const need = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION }
       if (
@@ -295,7 +301,7 @@ switch (cmd) {
         )
         return 1
       }
-      const stopRes = await stopScopedDaemon(sock, { pingPid })
+      const stopRes = await stopScopedDaemon(sock, { pingPid: async () => pidOf(body) })
       if (stopRes.kind === "failed") {
         console.error(`failed to stop existing daemon: ${stopRes.detail}`)
         return 1

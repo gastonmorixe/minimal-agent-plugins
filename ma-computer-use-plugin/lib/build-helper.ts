@@ -91,6 +91,8 @@ function buildLocked(opts: BuildOptions, bin: string): void {
   const target = `${process.arch === "x64" ? "x86_64" : "arm64"}-apple-macos14`
   const flags = ["-O", "-target", target, "-module-name", "ComputerUseHelper"]
 
+  // Hash first. The hash after the build then also finds a change before the read of the versions.
+  const sourcesSha256 = hashSources(sourcesDir, flags)
   const versions = sourceVersions(sourcesDir)
   if (versions === undefined) {
     throw new BuildError(`${sourcesDir}/Router.swift gives no protocolVersion or no helperVersion.`)
@@ -101,7 +103,6 @@ function buildLocked(opts: BuildOptions, bin: string): void {
     )
   }
 
-  const sourcesSha256 = hashSources(sourcesDir, flags)
   if (opts.ifNeeded && goodStamp(bin, versions)?.sourcesSha256 === sourcesSha256) {
     console.log(`up to date: ${bin}`)
     return

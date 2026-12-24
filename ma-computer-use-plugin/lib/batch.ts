@@ -255,8 +255,8 @@ export interface OrchestratorDeps {
   deadline?: number
 }
 
-/** The effects of a `batch`: also the end of its input session. */
-export type BatchDeps = OrchestratorDeps & Pick<InputSessionDeps, "endInputSession">
+/** The effects of a `batch`: also those of its input session. */
+export type BatchDeps = OrchestratorDeps & InputSessionDeps
 
 export type WaitOutcome =
   | { kind: "done"; status: number; body: Record<string, unknown>; isError: boolean }

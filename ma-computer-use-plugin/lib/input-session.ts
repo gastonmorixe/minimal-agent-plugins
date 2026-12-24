@@ -9,14 +9,18 @@
  * @module lib/input-session
  */
 
-import type { SocketFetch } from "./client.ts"
+import { type ProbeResult, type SocketFetch, useRunning } from "./client.ts"
 import { errorBody, isErrorBody } from "./render.ts"
 
 /** The time limit of the `end` request. The helper also ends an idle session itself. */
 export const END_SESSION_TIMEOUT_MS = 1_000
 
-/** The codes of `InputStop` in HumanActivity.swift that a client can get. */
+/**
+ * The codes of `InputStop` in HumanActivity.swift that a client can get, and
+ * `helper_changed` from {@link helperChanged}.
+ */
 const STOP_CODES: ReadonlySet<unknown> = new Set([
+  "helper_changed",
   "yielded_to_human",
   "secure_input",
   "session_expired",
@@ -41,6 +45,31 @@ export interface InputSessionDeps {
    * because it also runs after an abort. It must not throw.
    */
   endInputSession: (id: string) => Promise<void>
+  /** Ping the helper. */
+  probe?: () => Promise<ProbeResult>
+  /** The pid of the helper that the call started with. Undefined: no check before `begin`. */
+  pid?: number | undefined
+}
+
+/**
+ * Ping and judge again directly before the first input. A `wait` before it can
+ * take 30 s, and an older client can start its own helper in that time.
+ *
+ * @returns The error body when the helper changed or does not answer, else null.
+ */
+async function helperChanged(deps: InputSessionDeps): Promise<Record<string, unknown> | null> {
+  if (deps.probe === undefined || deps.pid === undefined) return null
+  const p = await deps.probe()
+  if (p.kind === "answer" && p.info.pid === deps.pid && useRunning(p.info, {}).ok) return null
+  const what =
+    p.kind === "timeout"
+      ? "the helper did not answer a ping before the first input"
+      : "the helper stopped or another one replaced it during this batch"
+  return {
+    ok: false,
+    code: "helper_changed",
+    error: `${what}. No input was sent. Read the screen again, then send the input steps in a new call`,
+  }
 }
 
 /** The input session of one batch. */
@@ -69,6 +98,8 @@ export function createInputSession(deps: InputSessionDeps): InputSession {
       deps.socketFetch(route, id === undefined ? body : { ...body, inputSession: id }, opts),
     isOpen: () => id !== undefined,
     begin: async (stepRan) => {
+      const changed = await helperChanged(deps)
+      if (changed) return changed
       const res = await deps.socketFetch(
         "inputSession",
         { op: "begin" },
