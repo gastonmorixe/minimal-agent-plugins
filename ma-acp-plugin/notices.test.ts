@@ -31,6 +31,7 @@ const SAMPLES: readonly TurnNotice[] = [
   },
   { kind: "model_adopt_failed", severity: "warn", model: "a", requested: "z", reason: "r" },
   { kind: "stop_hook_capped", severity: "warn", cap: 3 },
+  { kind: "media_stripped", severity: "warn", model: "text-model", count: 2 },
 ]
 
 /**
@@ -226,6 +227,16 @@ const PINNED_TEXT: readonly { name: string; notice: TurnNotice; text: string }[]
     notice: { kind: "stop_hook_capped", severity: "warn", cap: 3 } as TurnNotice,
     text: "[stop hook] A turn.willStop hook blocked the stop more than 3 times in a row; ended the turn.",
   },
+  {
+    name: "media_stripped",
+    notice: {
+      kind: "media_stripped",
+      severity: "warn",
+      model: "text-model",
+      count: 2,
+    } as TurnNotice,
+    text: '[media] Model "text-model" rejected media input; replaced 2 media block(s) with text and resent the turn.',
+  },
 ]
 
 describe("notice description text", () => {
@@ -332,6 +343,32 @@ describe("stop_hook_capped", () => {
     expect(u.sessionUpdate).toBe("agent_message_chunk")
     expect(u.messageId).toBe("n2")
     expect((u.content as { text: string }).text).toContain(capped.description ?? "")
+  })
+})
+
+describe("media_stripped", () => {
+  const stripped = toAcpNotice({
+    kind: "media_stripped",
+    severity: "warn",
+    model: "text-model",
+    count: 2,
+  })
+
+  it("maps to a warning notice with a clear title", () => {
+    const u = noticeUpdate(stripped, { clientNotices: true, fallbackMessageId: "n1" })
+    expect(u).toEqual({
+      sessionUpdate: "notice",
+      severity: "warning",
+      title: "Media input replaced with text",
+      description: stripped.description,
+    })
+  })
+
+  it("falls back to an agent_message_chunk without the capability", () => {
+    const u = noticeUpdate(stripped, { clientNotices: false, fallbackMessageId: "n2" })
+    expect(u.sessionUpdate).toBe("agent_message_chunk")
+    expect(u.messageId).toBe("n2")
+    expect((u.content as { text: string }).text).toContain(stripped.description ?? "")
   })
 })
 

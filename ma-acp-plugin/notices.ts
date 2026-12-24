@@ -84,6 +84,8 @@ export function noticeTitle(notice: TurnNotice): string {
       return "Model not changed"
     case "stop_hook_capped":
       return "Stop hook limit reached"
+    case "media_stripped":
+      return "Media input replaced with text"
     default: {
       const _exhaustive: never = notice
       throw new Error(`unknown notice kind: ${JSON.stringify(_exhaustive)}`)
