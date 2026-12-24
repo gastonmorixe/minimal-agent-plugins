@@ -136,6 +136,31 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   each provider error the type `upstream_error`, and the plugins read the type
   before the code. For this type they now use the code, for example
   `context_length_exceeded`. The class of a direct reply does not change.
+- `13:31:17 -0500` **A failed turn no longer costs a full resend through the delta
+  proxy** (`ma-llm-generic-endpoint-plugin`). After an abort, a timeout, a lost
+  connection to the proxy, a missing `delta.done`, a 429 or a 503, the next
+  request continues from the last stored prefix. Before, it sent the full
+  history, which lost the reasoning that only the proxy holds, so the provider
+  read a large part of the prompt again. The full history still goes out when the
+  proxy rejects the prefix, when it stored nothing, after an upstream 400, 413 or
+  422, after 2 failed requests with an unknown cause and no stored turn between
+  them, and after 3 with a 507. A 500 has an unknown cause, and so has a reset or
+  a cut reply of the provider. A provider error in a stream has a known cause only
+  when the proxy sends `provider_code`, `provider_type` or `type`. The automatic
+  retries of one turn count too. A 413 of the proxy itself (`max_body_mb`) and its
+  400 `bad_headers`, `bad_upstream` and `bad_envelope` keep the prefix. Images of
+  a failed turn are uploaded again. If the provider rejects the full history too,
+  or if it fails two times for another cause (for example a 504 or a proxy 413), the
+  next request uses the stored prefix again. Before, a provider that requires
+  the reasoning of earlier replies rejected each request after any failed turn, and
+  the session was stuck. The statuses 521, 523, 525 and 530 keep the prefix. The
+  rules are in `@minimal-agent/core/plugin-api/llm/delta-proxy`, so the native
+  proxy speedup of core has them too. Needs a core with `openDeltaSession`.
+- `14:33:06 -0500` **A new model, endpoint, upstream or credential no longer gets
+  the stored prefix of the old one** (`ma-llm-generic-endpoint-plugin`). The
+  first request after such a change sends the full history. Before, a new model
+  got the reasoning of the old model. The client keeps only a digest of the
+  credential.
 
 ## [0.1.2] - 2026-12-24
 
