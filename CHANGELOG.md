@@ -39,6 +39,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   limits: a panel of a different app, for example Spotlight, can hold the keyboard
   input, and then the helper reads the wrong app. With a target, `type` and `key`
   still give `focus_unreadable` on such a Mac.
+- `13:41:41 -0500` **Debug output and ACP warnings show no secret of the delta
+  proxy setup.** `ma-llm-generic-endpoint-plugin` shows only the scheme, host,
+  port and path of the endpoint and the upstream URL in its debug output. The
+  request does not change. `ma-acp-plugin` prints only the names of unknown
+  flags after `--host-mode acp`, not their values.
 
 ### Added
 
@@ -77,6 +82,12 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 - `13:02:41 -0500` **`Computer` can refuse keys in some apps**
   (`ma-computer-use-plugin`). Some apps with weak Accessibility support can now
   refuse `type` and `key`, because the helper cannot read their focus.
+- `13:41:41 -0500` **The delta protocol is now in core**
+  (`ma-llm-generic-endpoint-plugin`). The plugin uses
+  `@minimal-agent/core/plugin-api/llm/delta-proxy` and has no copy of its own.
+  With a proxy that sends `provider_code` and `provider_type`, a billing error in
+  a stream stops the turn, and a known overload is retried. Needs a core with
+  this export.
 
 ### Fixed
 
@@ -108,6 +119,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   100 ms the helper releases it and stops the input. All input events use one shared event source with no local event
   suppression, so the events of the agent do not block the keyboard and mouse of
   the user.
+- `13:41:41 -0500` **A full context behind the delta proxy starts a compaction**
+  (`ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`). The proxy gives
+  each provider error the type `upstream_error`, and the plugins read the type
+  before the code. For this type they now use the code, for example
+  `context_length_exceeded`. The class of a direct reply does not change.
 
 ## [0.1.2] - 2026-12-24
 
