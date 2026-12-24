@@ -91,6 +91,10 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `17:45:59 -0500` **The status file of a background job is never half written**
+  (`ma-background-plugin`). The runner now writes a temporary file in the same folder and
+  renames it. Before, it wrote into the file, so a reader could find it empty. This failed
+  a plugin test in CI.
 - `15:30:27 -0500` **`Computer` scrolls what is at the given point**
   (`ma-computer-use-plugin`). Before, a `scroll` with `x` and `y` could scroll
   what was below the old place of the pointer, and the result was still `ok`. The

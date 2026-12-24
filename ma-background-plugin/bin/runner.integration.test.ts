@@ -8,7 +8,15 @@
  * the unit suite but exercises the real OS path.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -144,6 +152,40 @@ describe("runner: normal completion", () => {
     const log = readFileSync(logPath, "utf-8")
     expect(log).toContain("\x1b[31m")
   })
+})
+
+describe("runner: atomic sidecar", () => {
+  test("replaces the status file on each write, never writes into it", async () => {
+    // A hard link keeps the old file. A rename leaves its text as it was. A write
+    // in place changes it, and a reader can then see an empty or a half file.
+    const statusPath = join(dir, "j1.status.json")
+    const beforeRunning = join(dir, "before-running")
+    const beforeExited = join(dir, "before-exited")
+    const go = join(dir, "go")
+    writeFileSync(statusPath, "old text")
+    linkSync(statusPath, beforeRunning)
+
+    const { proc } = spawnRunner({
+      command: `while [ ! -e "${go}" ]; do sleep 0.05; done`,
+      timeoutMs: 10000,
+    })
+    expect(await waitFor(() => readSidecar(statusPath)?.phase === "running")).toBe(true)
+    linkSync(statusPath, beforeExited)
+    writeFileSync(go, "")
+    await proc.exited
+
+    expect(readSidecar(statusPath)?.phase).toBe("exited")
+    expect(readFileSync(beforeRunning, "utf-8")).toBe("old text")
+    expect(readSidecar(beforeExited)?.phase).toBe("running")
+    // No temporary file stays behind.
+    expect(readdirSync(dir).sort()).toEqual([
+      "before-exited",
+      "before-running",
+      "go",
+      "j1.log",
+      "j1.status.json",
+    ])
+  }, 15000)
 })
 
 describe("runner: job env", () => {

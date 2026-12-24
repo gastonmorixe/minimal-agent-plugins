@@ -35,7 +35,7 @@
  * @module bin/runner
  */
 
-import { mkdirSync, openSync, writeFileSync } from "node:fs"
+import { mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 
 import { childEnv } from "@minimal-agent/core/plugin-api/utils/self-spawn"
@@ -94,11 +94,20 @@ export async function main(_argv: string[] = []): Promise<number> {
   const jobPid = proc.pid
 
   const base: SidecarBase = { jobId: cfg.jobId, startedAt, jobPid }
+  // Write a temporary file in the same directory, then rename it. A reader gets
+  // the old document or the new one, never an empty or a half file.
+  const sidecarTmp = `${cfg.statusPath}.${process.pid}.tmp`
   const writeSidecar = (s: Sidecar): void => {
     try {
-      writeFileSync(cfg.statusPath, serializeSidecar(s))
+      writeFileSync(sidecarTmp, serializeSidecar(s))
+      renameSync(sidecarTmp, cfg.statusPath)
     } catch {
       // best-effort, a missing sidecar reconciles as orphaned, never crashes
+      try {
+        rmSync(sidecarTmp, { force: true })
+      } catch {
+        // the directory is not writable, there is nothing more to do
+      }
     }
   }
 
