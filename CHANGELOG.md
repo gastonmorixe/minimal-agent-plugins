@@ -26,7 +26,10 @@ The `Computer` changes below are tested offline only. No live input test ran.
   password field that does not turn on secure input: up to 25 characters can go to
   it if the focus moves later than 500 ms after the action, if a page moves the
   focus by itself, or if the front app changes. In the 500 ms, one character can
-  go to it, and more if the app is slow to report its new focus.
+  go to it, and more if the app is slow to report its new focus. After a click,
+  the helper also reads the element at the click point one time before the next
+  `type` or `key`. If it is a password field, the result is `secure_field` and
+  nothing is sent, also when the page moves the focus late.
 - `13:02:41 -0500` **`Computer` reads the front app when macOS does not give the
   focus** (`ma-computer-use-plugin`). When macOS cannot give the focused element of
   the system (`cannotComplete`), the helper reads the focused element of the front

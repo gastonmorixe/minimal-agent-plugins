@@ -343,6 +343,20 @@ enum SecureField {
         }
     }
 
+    /// The error of keyboard input after a click on an element with this
+    /// verdict, or nil when input can proceed. A page can move the focus to the
+    /// clicked field late, so the focus check alone comes too early.
+    /// An element that is not readable (nil or `.unreadable`) is no refusal: apps
+    /// with a small Accessibility tree need it, and the focus check still runs.
+    static func clickedFieldError(_ v: Verdict?) -> [String: Any]? {
+        switch v {
+        case .secure, .insideSecure:
+            return ["error": "the last click was on a secure (password) field. Keyboard input is blocked. Ask the user to type it",
+                    "code": "secure_field"]
+        case .plain, .unreadable, nil: return nil
+        }
+    }
+
     // MARK: - Action log
 
     static let logRedacted = "<redacted>"

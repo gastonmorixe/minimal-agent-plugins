@@ -77,6 +77,7 @@ describe("the live effects", () => {
     const routes = lines("InputRoutes.swift").join("\n")
     expect(routes).toContain("pause: { usleep(useconds_t($0 * 1_000_000)) },")
     expect(routes).toContain("secureFocus: { AXService.focusedAnswer() },")
+    expect(routes).toContain("clickedField: { AXService.passwordFieldRefusal(at: $0) },")
     expect(routes).toContain("InputService.typeCharacter($0, call: $1, out: .live)")
     expect(routes.match(/out: \.live\)/g)).toHaveLength(3)
     const input = lines("InputService.swift").join("\n")

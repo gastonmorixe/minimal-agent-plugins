@@ -30,6 +30,10 @@ private final class RouteRig {
     var keyRefused = false
     /// The focused element of the fake Mac, at the time `now`.
     var focus: () -> SecureField.FocusAnswer = { RouteRig.element("AXTextField") }
+    /// What the app tells about its focus, when that is not `focus`.
+    var reported: (() -> SecureField.FocusAnswer)?
+    /// The time of one focus read. The answer is from the start of the read.
+    var focusReadTime: TimeInterval = 0
     /// The front app and its focused element, for the fallback.
     var front: () -> pid_t? = { 500 }
     var frontFocus: (pid_t) -> SecureField.FocusAnswer = { _ in .failed(.cannotComplete) }
@@ -53,6 +57,9 @@ private final class RouteRig {
     /// Runs before each character.
     var onType: () -> Void = {}
     var pointRefused = false
+    /// The element at a point of the fake Mac. Nil: it cannot be read.
+    var fieldAt: (CGPoint) -> SecureField.Verdict? = { _ in .plain }
+    var fieldReads = 0
     var softError = false
     var onActivate: () -> Void = {}
     /// Runs after an action that posts no event through `out`.
@@ -121,7 +128,9 @@ private final class RouteRig {
         },
         secureFocus: { [unowned self] in
             log.append("secureFocus")
-            return focus()
+            let answer = (reported ?? focus)()
+            now += focusReadTime
+            return answer
         },
         frontPid: { [unowned self] in front() },
         frontFocus: { [unowned self] pid in
@@ -131,6 +140,10 @@ private final class RouteRig {
         point: { [unowned self] _, _ in
             log.append("point")
             return pointRefused ? (409, ["code": "point_not_in_window"]) : nil
+        },
+        clickedField: { [unowned self] in
+            fieldReads += 1
+            return SecureField.clickedFieldError(fieldAt($0))
         },
         // The real functions for a key, a click and a character.
         post: { [unowned self] request, call in
@@ -195,6 +208,8 @@ extension SelfTest {
         secureInputPerEventChecks()
         focusMoveChecks()
         focusWaitChecks()
+        clickedFieldChecks()
+        tabLimitChecks()
         realEventChecks()
         busyMainThreadChecks()
         frontFallbackChecks()
@@ -659,6 +674,131 @@ extension SelfTest {
         check(r.status == 400 && (r.body["error"] as? String)?.contains("only 60 characters") == true,
               "N1 the wait and the watch are in the time budget: \(r.body["error"] ?? "")")
         check(InputService.focusSettle >= 0.08 && InputService.focusWatch >= 0.5, "N1 the settle time and the watch")
+    }
+
+    /// A click on a password field, and a page that moves the focus to it late.
+    private static func clickedFieldChecks() {
+        let secure = RouteRig.element("AXTextField", .secure)
+        let password: [String: Any] = ["op": "click", "x": 5, "y": 5]
+        let user: [String: Any] = ["op": "click", "x": 1, "y": 1]
+        /// The element at 5,5 has `verdict`. The focus goes there `delay` seconds
+        /// after a button up, and `before` has it until then.
+        func page(_ before: SecureField.FocusAnswer, delay: TimeInterval,
+                  _ verdict: SecureField.Verdict? = .secure) -> (rig: RouteRig, id: String) {
+            let rig = RouteRig()
+            var movesAt: TimeInterval?
+            rig.fieldAt = { $0 == CGPoint(x: 5, y: 5) ? verdict : .plain }
+            rig.onEvent = { [unowned rig] in
+                if $0.type == .leftMouseUp { movesAt = $0.location == CGPoint(x: 5, y: 5) ? rig.now + delay : nil }
+            }
+            rig.focus = { [unowned rig] in movesAt.map { rig.now >= $0 } == true ? secure : before }
+            return (rig, rig.open())
+        }
+        func step(_ p: (rig: RouteRig, id: String), _ route: String, _ body: [String: Any])
+            -> (status: Int, body: [String: Any]) {
+            p.rig.send(route, body.merging(["inputSession": p.id]) { a, _ in a })
+        }
+        for (name, before) in [("a plain field", RouteRig.element("AXTextField")), ("no field", .none),
+                               ("a web area", RouteRig.element("AXWebArea"))] {
+            for delay in [0, 0.03, 0.06, 0.1, 0.2, 0.4, 0.49, 0.51, 0.7, 2] {
+                for (route, body) in [("type", ["text": String(repeating: "x", count: 1200)]), ("key", ["key": "h"])]
+                    as [(String, [String: Any])] {
+                    let p = page(before, delay: delay)
+                    _ = step(p, "mouse", password)
+                    let r = step(p, route, body)
+                    check(r.status == 409 && r.body["code"] as? String == "secure_field"
+                          && p.rig.typedText.isEmpty && !p.rig.events.contains { $0.event.type == .keyDown },
+                          "clicked field: \(route), focus from \(name) after \(delay) s: \(p.rig.typedText.count) characters typed, \(p.rig.leaked) in the password field")
+                }
+            }
+        }
+        // The live failure: the focus moves about 200 ms after the click, in a
+        // focus read. The read takes time, so the next character comes too late.
+        let leaks = (0...13).map { ms in
+            let p = page(.none, delay: 0.2 + Double(ms) / 1000)
+            p.rig.focusReadTime = 0.0027
+            _ = step(p, "mouse", password)
+            _ = step(p, "type", ["text": String(repeating: "x", count: 400)])
+            return p.rig.leaked
+        }
+        check(leaks.max() == 0, "clicked field: focus after 200 to 213 ms, read of 2.7 ms: \(leaks) characters in the password field")
+        // A second try, and inputs that do not replace the click.
+        for (name, route, body) in [("type", "type", ["text": "a"]), ("escape", "key", ["key": "escape"]),
+                                    ("move", "mouse", ["op": "move", "x": 1, "y": 1]),
+                                    ("scroll", "mouse", ["op": "scroll", "dy": 1])] as [(String, String, [String: Any])] {
+            let p = page(.none, delay: 0.7)
+            _ = step(p, "mouse", password)
+            _ = step(p, route, body)
+            check(step(p, "type", ["text": "ab"]).body["code"] as? String == "secure_field" && p.rig.typedText.isEmpty,
+                  "clicked field: \(name) between does not clear it")
+        }
+        let refused = page(.none, delay: 0.7)
+        _ = step(refused, "mouse", password)
+        refused.rig.pointRefused = true
+        _ = step(refused, "mouse", user.merging(["pid": 7]) { a, _ in a })
+        check(step(refused, "type", ["text": "ab"]).status == 409 && refused.rig.typedText.isEmpty,
+              "clicked field: a click that was not sent does not clear it")
+        // Normal typing: a newer press replaces the click, and one read is sufficient.
+        let next = page(RouteRig.element("AXTextField"), delay: 2)
+        _ = step(next, "mouse", password)
+        _ = step(next, "mouse", user)
+        check(step(next, "type", ["text": "ab"]).status == 200 && step(next, "type", ["text": "cd"]).status == 200
+              && next.rig.fieldReads == 1, "clicked field: a click on a plain field permits the text with one read")
+        let pressed = page(RouteRig.element("AXTextField"), delay: 2)
+        _ = step(pressed, "mouse", password)
+        _ = step(pressed, "perform", press)
+        check(step(pressed, "type", ["text": "ab"]).status == 200 && pressed.rig.fieldReads == 0,
+              "clicked field: AXPress on an element replaces the click")
+        for verdict: SecureField.Verdict? in [nil, .unreadable, .plain] {
+            let p = page(.none, delay: 9, verdict)
+            _ = step(p, "mouse", password)
+            let r = step(p, "type", ["text": "ab"])
+            check(r.status == 200 && p.rig.typedText == "ab" && warned(r.body) && abs(p.rig.waited - 0.08) < 0.001,
+                  "clicked field: \(String(describing: verdict)) permits the text with no new wait")
+        }
+        let old = page(RouteRig.element("AXTextField"), delay: 60)
+        _ = old.rig.send("mouse", password)
+        old.rig.now += FocusMoves.clickLimit + 0.1
+        check(old.rig.send("type", ["text": "ab"]).status == 200 && old.rig.fieldReads == 0, "clicked field: an old click does not count")
+        check(SecureField.clickedFieldError(.insideSecure)?["code"] as? String == "secure_field",
+              "clicked field: an element in a password field")
+    }
+
+    /// Known limit: a Tab has no click point, so only the focus checks stop the
+    /// text. These are the real numbers of characters in the password field.
+    private static func tabLimitChecks() {
+        /// The most characters for a move at 200 to 213 ms after the Tab.
+        func most(inText: Bool, read: TimeInterval, late: TimeInterval = 0) -> Int {
+            (0...13).map { ms in
+                let rig = RouteRig()
+                var movesAt = TimeInterval.infinity
+                func field(at time: TimeInterval) -> SecureField.FocusAnswer {
+                    RouteRig.element("AXTextField", time >= movesAt ? .secure : .plain)
+                }
+                rig.onEvent = { [unowned rig] in
+                    let isTab = $0.getIntegerValueField(.keyboardEventKeycode) == 0x30
+                    if isTab, $0.type == .keyUp { movesAt = rig.now + 0.2 + Double(ms) / 1000 }
+                }
+                rig.focus = { [unowned rig] in field(at: rig.now) }
+                rig.reported = { [unowned rig] in field(at: rig.now - late) }
+                rig.focusReadTime = read
+                let id = rig.open()
+                let text = String(repeating: "x", count: 400)
+                if !inText { _ = rig.send("key", ["key": "tab", "inputSession": id]) }
+                let r = rig.send("type", ["text": inText ? "user\t" + text : text, "inputSession": id])
+                check(r.body["code"] as? String == "secure_field", "Tab limit: the text stops")
+                return rig.leaked
+            }.max() ?? 0
+        }
+        for inText in [true, false] {
+            let name = inText ? "a Tab in a text" : "a Tab key, then type"
+            for (read, want) in [(0, 0), (0.0005, 1), (0.0027, 1), (0.01, 1)] as [(TimeInterval, Int)] {
+                let n = most(inText: inText, read: read)
+                check(n == want, "Tab limit: \(name), read \(read) s: \(n) characters")
+            }
+            let n = most(inText: inText, read: 0.0027, late: 0.1)
+            check((20...25).contains(n), "Tab limit: \(name), the app reports 100 ms late: \(n) characters")
+        }
     }
 
     /// The events of the real functions, with a recorder.

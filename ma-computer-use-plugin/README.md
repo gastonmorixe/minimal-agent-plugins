@@ -306,6 +306,13 @@ An action here is each input that can move the focus: `mouse`, `key`, `type`, `p
 different call or a different session. With no such action in the last 80 ms, there is no
 wait. The wait uses the time of the call, and it stops when the user is active.
 
+After a mouse click, a press or a drag, the helper keeps the point for 5 s. Before the
+first character of the next `type`, or the next `key`, it reads the element at that
+point one time. If it is a password field, or in one, the result is `secure_field` and
+the helper sends nothing. So a page that moves the focus to the clicked password field
+late gets no character. If the helper cannot read that element, it permits the input,
+and the focus checks still run. Escape has no such check.
+
 The helper also reads secure input before each typed character and each key. So a field
 that turns on secure input stops the text at the next character. If the helper cannot
 read secure input in 100 ms, it releases the key and the modifiers and stops with
@@ -313,10 +320,14 @@ read secure input in 100 ms, it releases the key and the modifiers and stops wit
 
 Known limits, for a password field that does not turn on secure input:
 
-1. Up to 25 characters can go to it when the focus moves more than 500 ms after the last
-   action, when a page moves the focus by itself, or when the front app changes.
+1. When a page moves the focus late, up to about 25 characters can reach a password
+   field. This occurs when the focus moves more than 500 ms after the last action, when a
+   page moves the focus by itself, or when the front app changes.
 2. In the first 500 ms, one character can go to it, when the focus moves between the
-   check and the character. An app that is slow to report its new focus can get more.
+   check and the character. An app that is slow to report its new focus can get more. A
+   Tab has this limit too, for example `user<Tab>password` in one text.
+3. The check of the clicked element does not help when a label, an overlay or a different
+   element is at the point, or when no click came before the text.
 
 `completed` counts characters as a person sees them: an emoji family is 1, and a Return
 and a line feed together (`\r\n`) are 1. A character of more than 20 UTF-16 units has two

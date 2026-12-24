@@ -43,6 +43,14 @@ enum InputRequest {
         return false
     }
 
+    /// The point of a press, which can move the focus to the element there.
+    var clickPoint: CGPoint? {
+        switch self {
+        case .click(let p, _, _), .down(let p, _), .drag(let p, _, _, _): return p
+        default: return nil
+        }
+    }
+
     /// The point that must be in the target, or nil when no check is necessary.
     var pressPoint: CGPoint? {
         switch self {
@@ -81,6 +89,8 @@ struct InputEffects {
     var frontPid: () -> pid_t?
     var frontFocus: (pid_t) -> SecureField.FocusAnswer
     var point: (CGPoint, AXService.InputTarget?) -> Reply?
+    /// The refusal when the element at the last click point is a password field.
+    var clickedField: (CGPoint) -> [String: Any]?
     /// Post the events of a mouse or key request.
     var post: (InputRequest, InputCall) -> InputService.Outcome
     /// Post one character of a `type` request.
@@ -105,6 +115,7 @@ struct InputEffects {
         frontPid: { AXService.frontPid() },
         frontFocus: { AXService.focusedAnswer(ofApp: $0) },
         point: { Router.pointError($0, $1) },
+        clickedField: { AXService.passwordFieldRefusal(at: $0) },
         post: { request, call in InputEffects.post(request, call) },
         typeCharacter: { InputService.typeCharacter($0, call: $1, out: .live) },
         pause: { usleep(useconds_t($0 * 1_000_000)) },
@@ -314,7 +325,10 @@ extension Router {
         case let .setValue(el, value):
             return (wrap(effects.setValue(el, value, call.checkpoint)), 0)
         case let .perform(el, action):
-            return (wrap(effects.perform(el, action, call.checkpoint)), 0)
+            let json = effects.perform(el, action, call.checkpoint)
+            // This press is newer than the last click.
+            if json["ok"] as? Bool == true { call.focusMoves.noteClick(nil) }
+            return (wrap(json), 0)
         case .activate:
             var resolved = AXService.InputTarget()
             let outcome = effects.activate(body, &resolved, call.checkpoint)
@@ -359,9 +373,14 @@ extension Router {
             // move the focus. The activation of the target is such an action.
             if target != nil { call.focusMoves.note() }
             guard InputService.waitForFocus(call: call, pause: effects.pause) else { return stopped }
+            // A page can move the focus to the clicked field late. This comes before
+            // the focus check, so that check stays next to the input.
+            if !request.isPlainEscape, let p = call.focusMoves.clickPoint(),
+               let refused = effects.clickedField(p) { return ((409, refused), 0) }
             if let refused = focusRefusal() { return (refused, 0) }
         }
         if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
+        if let p = request.clickPoint { call.focusMoves.noteClick(p) }
 
         var typed: Int?
         let outcome: InputService.Outcome
@@ -371,6 +390,7 @@ extension Router {
             let watch = max(0, InputService.focusWatch - call.focusMoves.age())
             let fits = InputService.charactersThatFit(text, seconds: seconds, watch: watch)
             if count > fits { return (textTooLong(fits: fits), 0) }
+            call.focusMoves.noteClick(nil)
             typed = count
             var refused: Reply?
             outcome = InputService.typeString(text, call: call, post: effects.typeCharacter,
@@ -383,6 +403,7 @@ extension Router {
                 return ((refused.status, warned(body)), outcome.completed)
             }
         } else {
+            if request.goesToKeyFocus, !request.isPlainEscape { call.focusMoves.noteClick(nil) }
             outcome = effects.post(request, call)
         }
         if let failure = outcome.failure {

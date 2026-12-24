@@ -322,6 +322,15 @@ enum AXService {
         return window == nil ? pointIsInApp(path) : pointIsInWindow(path)
     }
 
+    /// The refusal of keyboard input when the element at `p` is a password
+    /// field, or in one, else nil. `p` is the point of the last press.
+    static func passwordFieldRefusal(at p: CGPoint) -> [String: Any]? {
+        var hit: AXUIElement?
+        let error = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
+        guard error == .success, let hit else { return SecureField.clickedFieldError(nil) }
+        return SecureField.clickedFieldError(reading(hit) { $0.secureKind().verdict })
+    }
+
     /// Where the keyboard focus of the Mac is, compared with the target app.
     enum KeyFocus {
         case target
