@@ -24,7 +24,9 @@
  * - Older proxies only (v0.1.x): 409 `turn_in_flight`.
  * - After the headers, a failure is an SSE `error` frame with no `delta.done`.
  *   After a `finish_reason` or `[DONE]` the reply is complete, so a failure
- *   there ends the stream, and the next turn is a full resend.
+ *   there ends the stream.
+ * - The proxy stores a turn only after a complete reply. So the turn after a
+ *   failure continues from the last committed prefix, see {@link markDeltaDirty}.
  *
  * @module llm/providers/generic-endpoint/delta-codec
  */
@@ -34,12 +36,9 @@ import { createHash, randomUUID } from "node:crypto"
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 import {
-  type Capabilities,
-  defaultCapabilities,
-} from "@minimal-agent/core/plugin-api/llm/capabilities"
-import {
   CapabilityViolation,
   classifyUpstreamError,
+  ProviderError,
   tagUpstreamError,
 } from "@minimal-agent/core/plugin-api/llm/errors"
 import {
@@ -62,6 +61,8 @@ import type {
 import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
+import { DELTA_DEFAULT_CAPABILITIES } from "./delta-capabilities.ts"
+import { type PrefixBlame, prefixBlame } from "./delta-errors.ts"
 import {
   DELTA_DONE_GRACE_MS,
   type DeltaSseOptions,
@@ -74,6 +75,8 @@ import {
 import { LateContent, type MessageDelta } from "./delta-tail.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
+export { DELTA_DEFAULT_CAPABILITIES }
+
 /** Surface id of the delta envelope. */
 export const DELTA_SURFACE_ID = "openai-chat-delta"
 
@@ -83,59 +86,22 @@ export const DELTA_DEFAULT_PATH = "/v1/delta/chat/completions"
 /** Maximum number of per-session states kept in memory (LRU eviction). */
 export const MAX_DELTA_SESSIONS = 256
 
-const MAX_CHECKPOINTS_PER_SESSION = 32
-const TURN_IN_FLIGHT_RETRY_MS = 150
-const BASE_CAPABILITIES = defaultCapabilities()
+/**
+ * Failures in a row, with no commit, that a bad stored message can cause (a 500
+ * or an unknown stream error). After them, the next turn is a full resend.
+ */
+const MAX_SUSPECT_FAILURES = 2
 
 /**
- * Default capabilities advertised for ad-hoc `openai-chat-delta` models.
- *
- * The proxy forwards to an upstream model whose exact knobs vary, so the
- * defaults enable image input, parallel tools, adaptive/visible thinking, and
- * standard effort levels so user config defaults never fail validation.
+ * The same limit for a 507 (the engine has no memory for the prompt). A full
+ * resend is smaller, because it has no old reasoning, but it costs a new
+ * prefill. The value 3 is a judgement, not a measurement.
+ * `Number.POSITIVE_INFINITY` always keeps the prefix.
  */
-export const DELTA_DEFAULT_CAPABILITIES: Capabilities = {
-  ...BASE_CAPABILITIES,
-  contextWindow: 1_000_000,
-  maxOutputTokens: 64_000,
-  outputTokensShareContextWindow: true,
-  thinking: {
-    adaptive: true,
-    extended: false,
-    visible: true,
-    interleaved: false,
-  },
-  effort: {
-    levels: ["low", "medium", "high"],
-    default: "medium",
-  },
-  acceptsTemperature: true,
-  acceptsTopP: true,
-  acceptsSeed: true,
-  acceptsStopSequences: true,
-  caching: {
-    explicit: false,
-    automatic: true,
-    ttls: [],
-    minPrefixTokens: 0,
-    reportsCacheHits: true,
-  },
-  tools: {
-    ...BASE_CAPABILITIES.tools,
-    userDefined: true,
-    parallel: true,
-    fineGrainedStreaming: true,
-    toolChoice: true,
-  },
-  midConversationSystem: true,
-  structuredOutputs: true,
-  modalities: {
-    image: true,
-    audio: false,
-    pdf: false,
-    video: false,
-  },
-}
+const MAX_MEMORY_FAILURES = 3
+
+const MAX_CHECKPOINTS_PER_SESSION = 32
+const TURN_IN_FLIGHT_RETRY_MS = 150
 
 /** Outbound request built by a surface codec. */
 export type SurfaceRequest = NetworkRequestInput
@@ -221,10 +187,14 @@ export interface DeltaSessionState {
   /** True while a turn is currently in flight for this session. */
   inFlight: boolean
   /**
-   * True after a stream error, an abort, a missing `delta.done`, or a reply that
-   * the proxy did not store: force a full resend next turn.
+   * True when the last turn did not commit. It does not select the prefix: the
+   * next turn continues from the last committed one, if the state has one.
    */
   dirty: boolean
+  /** Failures since the last commit that a bad stored prefix can cause. */
+  suspectFailures?: number
+  /** 507 answers since the last commit. */
+  memoryFailures?: number
   /** Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds. */
   checkpoints: Map<number, string>
   /** `cache_durable` of the last `delta.done`. Undefined for an older proxy. */
@@ -256,6 +226,18 @@ export interface CommitDeltaTurnOptions {
   expectedToolCalls?: StreamedToolCall[]
 }
 
+/** What {@link markDeltaDirty} must know about the failed turn. */
+export interface FailedDeltaTurn {
+  /** Prefix length of the failed request. */
+  matchedPrefixLen?: number
+  /** Media of the failed request. The proxy possibly did not store them. */
+  uploadedMedia?: ReadonlyMap<string, string>
+  /** Can the stored prefix be the cause? Default `none`. */
+  blame?: PrefixBlame
+  /** The server is not a delta proxy, so it stores no prefix. */
+  notProxy?: boolean
+}
+
 interface PendingDeltaTurn {
   sessionId: string
   wireSessionId: string
@@ -265,6 +247,8 @@ interface PendingDeltaTurn {
   matchedPrefixLen: number
   uploadedMedia: ReadonlyMap<string, string>
   holdsInFlightLock: boolean
+  /** Set by an HTTP error that ends the turn. */
+  blame?: PrefixBlame
 }
 
 const sessions = new Map<string, DeltaSessionState>()
@@ -530,7 +514,7 @@ function matchPrefix(
   messages: readonly unknown[],
   state: DeltaSessionState | undefined,
 ): { prefixLen: number; prefixHash: string } {
-  if (!state || state.dirty || state.serverPrefixLen <= 0) {
+  if (!state || state.serverPrefixLen <= 0) {
     return { prefixLen: 0, prefixHash: "" }
   }
   const sentLen = state.sentFingerprints.length
@@ -605,6 +589,16 @@ export function conflictCode(status: number, body: string): string {
   }
 }
 
+/** True when the proxy relays an answer of the provider. Its own errors have no `upstream_status`. */
+function hasUpstreamStatus(body: string): boolean {
+  try {
+    const parsed = JSON.parse(body) as { error?: { upstream_status?: unknown } } | null
+    return typeof parsed?.error?.upstream_status === "number"
+  } catch {
+    return false
+  }
+}
+
 /** True when the status is a delta conflict the adapter can retry inline. */
 export function isDeltaConflict(status: number): boolean {
   return status === 409 || status === 422
@@ -619,10 +613,7 @@ export function commitDeltaTurn(
 ): void {
   const prev = sessions.get(sessionId)
   if (!done) {
-    if (prev) {
-      prev.dirty = true
-      prev.inFlight = false
-    }
+    markDeltaDirty(sessionId, opts)
     return
   }
   if (done.prefix_len <= 0 || done.prefix_hash === "") {
@@ -667,12 +658,38 @@ export function commitDeltaTurn(
   })
 }
 
-/** Mark a session dirty and clear its in-flight flag: the next turn resends the full history. */
-export function markDeltaDirty(sessionId: string): void {
+/**
+ * End a turn that did not commit, and clear the in-flight flag.
+ *
+ * The committed prefix stays, because the proxy stores nothing for a failed
+ * turn. If the proxy did commit and only `delta.done` was lost, an earlier
+ * prefix is still correct: the proxy cuts its history there. If the proxy has
+ * another history, it answers 409, and the codec sends all messages.
+ *
+ * The prefix goes when it can be the cause: the provider can reject a message
+ * that only the proxy holds (for example its reasoning), and then each repeat
+ * fails in the same way. It also goes when the server is not a delta proxy.
+ */
+export function markDeltaDirty(sessionId: string, turn: FailedDeltaTurn = {}): void {
   const s = sessions.get(sessionId)
   if (!s) return
   s.dirty = true
   s.inFlight = false
+  // Also an earlier upload of the same bytes: an older proxy can now have
+  // another media type for them.
+  for (const sha of turn.uploadedMedia?.keys() ?? []) s.sentMedia.delete(sha)
+  if (turn.notProxy) return resetSessionPrefixAndMedia(s)
+  // Without a prefix in the request, the failure says nothing about it.
+  if (!turn.matchedPrefixLen) return
+  if (turn.blame === "maybe") s.suspectFailures = (s.suspectFailures ?? 0) + 1
+  if (turn.blame === "memory") s.memoryFailures = (s.memoryFailures ?? 0) + 1
+  if (
+    turn.blame === "likely" ||
+    (s.suspectFailures ?? 0) >= MAX_SUSPECT_FAILURES ||
+    (s.memoryFailures ?? 0) >= MAX_MEMORY_FAILURES
+  ) {
+    resetSessionPrefixAndMedia(s)
+  }
 }
 
 function resolveSessionId(req: CanonicalRequest, ctxSessionId: string): string {
@@ -808,6 +825,7 @@ export async function* translateDeltaStream(
   let streamedText = ""
   const streamedToolCalls = new Map<number, StreamedToolCall>()
   let committed = false
+  let blame: PrefixBlame = "none"
   const tail = new LateContent()
   // The `message_delta` that went out before the wait for `delta.done`.
   let early: MessageDelta | undefined
@@ -884,7 +902,7 @@ export async function* translateDeltaStream(
       if (event.type === "message_stop" && early) continue
       yield event
     }
-    // With no `delta.done`, commit nothing: the next turn is a full resend.
+    // With no `delta.done`, commit nothing: the last committed prefix stays.
     if (!isFork && deltaDone) {
       const fullMessages =
         pending?.fullMessages ?? (buildOpenAIChatBody(req, model).messages as unknown[])
@@ -897,9 +915,17 @@ export async function* translateDeltaStream(
       })
       committed = true
     }
+  } catch (err) {
+    // An error frame. A reset, a timeout or a stop is not a `ProviderError`.
+    if (err instanceof ProviderError && !req.signal?.aborted) {
+      blame = prefixBlame(undefined, err.code)
+    }
+    throw err
   } finally {
     await frames.return(false)
-    if (!isFork && !committed) markDeltaDirty(sessionId)
+    if (!isFork && !committed) {
+      markDeltaDirty(sessionId, { ...pending, blame, notProxy: !isProxy && !deltaDone })
+    }
     pendingTurns.delete(req)
   }
 }
@@ -949,8 +975,11 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
       (status === 409 &&
         (code === "session_unknown" || code === "prefix_mismatch" || code === "turn_in_flight")) ||
       (status === 422 && code === "media_missing")
-    if (!isProxyConflict) return undefined
     const pending = pendingTurns.get(input.req)
+    if (!isProxyConflict) {
+      if (pending) pending.blame = prefixBlame(status, code, hasUpstreamStatus(body))
+      return undefined
+    }
     const sessionId = pending?.sessionId ?? resolveSessionId(input.req, input.ctx.sessionId)
     const isFork = pending?.isFork ?? false
     const wireSessionId = pending?.wireSessionId ?? sessionId
@@ -998,7 +1027,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
   onRequestFailed({ input }): void {
     const pending = pendingTurns.get(input.req)
     if (pending && !pending.isFork && pending.holdsInFlightLock) {
-      markDeltaDirty(pending.sessionId)
+      markDeltaDirty(pending.sessionId, pending)
     }
     pendingTurns.delete(input.req)
   },

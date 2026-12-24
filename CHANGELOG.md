@@ -6,6 +6,21 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Fixed
+
+- `13:31:17 -0500` **A failed turn no longer costs a full resend through the delta
+  proxy** (`ma-llm-generic-endpoint-plugin`). After an abort, a timeout, a lost
+  connection to the proxy, a missing `delta.done`, a 429 or a 503, the next
+  request continues from the last stored prefix. Before, it sent the full
+  history, which lost the reasoning that only the proxy holds, so the provider
+  read a large part of the prompt again. The full history still goes out when the proxy rejects the
+  prefix, when it stored nothing, after an upstream 400, 413 or 422, after 2
+  failed requests with an unknown cause and no stored turn between them, and
+  after 3 with a 507. A 500 has an unknown cause, and so has a reset or a cut
+  reply of the provider, because the proxy reports them as `upstream_error`. The
+  automatic retries of one turn count too. A 413 of the proxy itself
+  (`max_body_mb`) keeps the prefix. Images of a failed turn are uploaded again.
+
 ## [0.1.2] - 2026-12-24
 
 The `Computer` input changes in this version are tested offline only. No live input test ran.

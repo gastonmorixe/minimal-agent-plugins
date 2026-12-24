@@ -34,6 +34,67 @@ const PROXY_TRANSIENT_CODES: ReadonlySet<string> = new Set([
   "upstream_too_large",
 ])
 
+/**
+ * Can the stored prefix of the proxy be the cause of a failed turn?
+ * - `likely`: the provider rejected the request.
+ * - `maybe`: a fault with no clear cause.
+ * - `memory`: the engine has no memory for the prompt.
+ * - `none`: a limit, a busy session, a timeout, an unreachable provider, or the
+ *   account.
+ */
+export type PrefixBlame = "none" | "memory" | "maybe" | "likely"
+
+const REJECTED: ReadonlySet<number> = new Set([400, 413, 422])
+const NOT_THE_PREFIX: ReadonlySet<number> = new Set([
+  401, 402, 404, 408, 409, 429, 503, 504, 522, 524, 529,
+])
+/** Codes for a rejected request, besides `invalid_request*` and a context overflow. */
+const REJECTED_CODES: ReadonlySet<string> = new Set(["invalid_prompt", "bad_request"])
+const NOT_THE_PREFIX_CODES: ReadonlySet<string> = new Set([
+  // The proxy sent nothing to the provider, or got no answer in time.
+  "bad_upstream",
+  "upstream_unreachable",
+  "upstream_timeout",
+  "timeout",
+  "overloaded",
+  "overloaded_error",
+  "service_unavailable",
+])
+
+/**
+ * Read the cause from the HTTP status, or from the code of an SSE `error` frame.
+ *
+ * The proxy uses `upstream_error` for a provider error event, for a reset and
+ * for a cut reply. They look the same here, so they are `maybe`: a bad prefix
+ * must reach the full resend after a small number of turns. A 507 in a stream
+ * also has this code, so it counts as `maybe`, not as `memory`.
+ *
+ * @param status - The HTTP status. Undefined for an SSE `error` frame.
+ * @param code - The error code of the body or of the frame.
+ * @param fromProvider - False when the proxy itself refused the request. Its
+ *   413 (`max_body_mb`) says nothing about the prefix.
+ */
+export function prefixBlame(
+  status: number | undefined,
+  code: unknown,
+  fromProvider = true,
+): PrefixBlame {
+  const word = String(code)
+  if (NOT_THE_PREFIX_CODES.has(word)) return "none"
+  if (status === 413 && !fromProvider) return "none"
+  // Before the status: some providers send a quota or a rate limit as a 400.
+  const { category, recovery } = classifyUpstreamError({ upstreamCode: code })
+  if (category === "rate_limit" || category === "billing" || category === "auth") return "none"
+  const n = status ?? (/^\d{3}$/.test(word) ? Number(word) : 0)
+  if (REJECTED.has(n)) return "likely"
+  if (n === 507) return "memory"
+  if (NOT_THE_PREFIX.has(n)) return "none"
+  // Core gives `compact` for a context overflow.
+  const rejected =
+    recovery === "compact" || word.startsWith("invalid_request") || REJECTED_CODES.has(word)
+  return rejected ? "likely" : "maybe"
+}
+
 /** The first field that core knows as a provider error, for example `insufficient_quota`. */
 function knownUpstreamClass(fields: readonly unknown[]): UpstreamErrorClassification | undefined {
   for (const field of fields) {

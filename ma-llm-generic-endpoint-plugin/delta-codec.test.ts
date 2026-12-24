@@ -210,7 +210,7 @@ describe("buildDeltaEnvelope", () => {
     expect(env.messages).toEqual([])
   })
 
-  it("sends the full history when the state is dirty", () => {
+  it("sends only the tail when the state is dirty but has a committed prefix", () => {
     const state = {
       serverPrefixHash: "abc",
       serverPrefixLen: 1,
@@ -221,9 +221,9 @@ describe("buildDeltaEnvelope", () => {
       checkpoints: new Map<number, string>(),
     }
     const env = buildDeltaEnvelope(body, "s1", "t3", state)
-    expect(env.prefix_len).toBe(0)
-    expect(env.prefix_hash).toBe("")
-    expect(env.messages).toEqual(body.messages)
+    expect(env.prefix_len).toBe(1)
+    expect(env.prefix_hash).toBe("abc")
+    expect(env.messages).toEqual(body.messages.slice(1))
   })
 })
 
