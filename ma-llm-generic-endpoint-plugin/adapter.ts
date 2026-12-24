@@ -15,6 +15,10 @@ import {
   type EffortSupport,
 } from "@minimal-agent/core/plugin-api/llm/capabilities"
 import {
+  redactDeltaUpstreamUrl,
+  stripDeltaHeaders,
+} from "@minimal-agent/core/plugin-api/llm/delta-proxy"
+import {
   classifyUpstreamError,
   type ErrorClassFields,
   parseRetryAfterMs,
@@ -80,19 +84,6 @@ function selectedCodec(): SurfaceCodec {
   return codec
 }
 
-/**
- * A copy of `headers` with no `x-delta-*` header (any case). Only the adapter
- * sets the delta proxy headers. So a user `--auth-header x-delta-proxy-key`
- * cannot put the provider key in the proxy key slot or make a duplicate.
- */
-function withoutDeltaHeaders(headers: Record<string, string> | undefined): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    if (!name.toLowerCase().startsWith("x-delta-")) out[name] = value
-  }
-  return out
-}
-
 function selectedEndpoint(codec: SurfaceCodec): string {
   const { endpoint } = readGenericEndpointConfig()
   return codec.normalizeEndpoint
@@ -127,10 +118,13 @@ export const genericEndpointAdapter: ProviderAdapter = {
     const buildInput: SurfaceBuildRequestInput = { req, model, auth: ctx.auth, endpoint, ctx }
     // The delta proxy headers go on top of the codec headers. The provider
     // auth header from the codec stays unchanged, and the proxy forwards it.
+    // Only the adapter sets `x-delta-*` headers. So a user
+    // `--auth-header x-delta-proxy-key` cannot put the provider key in the
+    // proxy key slot or make a duplicate.
     const proxyHeaders = deltaProxyHeaders(readGenericEndpointConfig().proxy)
     const withProxyHeaders = (r: SurfaceRequest): SurfaceRequest => ({
       ...r,
-      headers: { ...withoutDeltaHeaders(r.headers), ...proxyHeaders },
+      headers: { ...stripDeltaHeaders(r.headers), ...proxyHeaders },
     })
     let request: SurfaceRequest = withProxyHeaders(codec.buildRequest(buildInput))
     let response: NetworkResponse | undefined
@@ -138,7 +132,8 @@ export const genericEndpointAdapter: ProviderAdapter = {
 
     try {
       for (let attempt = 0; attempt <= MAX_INLINE_RETRIES; attempt++) {
-        ctx.debug?.header(`${request.method} ${request.url}`)
+        // The userinfo and the query of the endpoint can hold a secret.
+        ctx.debug?.header(`${request.method} ${redactDeltaUpstreamUrl(request.url)}`)
         ctx.debug?.kv("provider", PROVIDER_ID)
         ctx.debug?.kv("surface", codec.surfaceId)
         ctx.debug?.kv("model", model.vendorIds?.firstParty ?? req.modelId)

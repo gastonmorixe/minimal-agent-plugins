@@ -217,6 +217,32 @@ describe("opencode-go wire errors to error classes", () => {
     expect(err).toMatchObject({ errorClass: "recoverable", recovery: "compact" })
   })
 
+  it("uses the code when the delta proxy set the type upstream_error", async () => {
+    setup()
+    const proxied = (code: string) =>
+      JSON.stringify({ error: { code, type: "upstream_error", message: "m" } })
+    const overflow = await capture(run("deepseek-v4-pro", 400, proxied("context_length_exceeded")))
+    expect(overflow).toMatchObject({
+      errorClass: "recoverable",
+      recovery: "compact",
+      opts: { upstreamCode: "context_length_exceeded" },
+    })
+    const unnamed = await capture(run("deepseek-v4-pro", 400, proxied("upstream_error")))
+    expect(unnamed?.errorClass).toBe("permanent")
+    const busy = await capture(run("deepseek-v4-pro", 503, proxied("upstream_error")))
+    expect(busy?.errorClass).toBe("transient")
+  })
+
+  it("keeps the class of a direct reply that has a type and a code", async () => {
+    setup()
+    const direct = { type: "invalid_request_error", code: "context_length_exceeded", message: "m" }
+    const err = await capture(run("deepseek-v4-pro", 400, JSON.stringify({ error: direct })))
+    expect(err).toMatchObject({
+      errorClass: "permanent",
+      opts: { upstreamCode: "invalid_request_error" },
+    })
+  })
+
   it("maps billing, the client gates, and bad requests to permanent", async () => {
     setup()
     for (const [status, code] of [

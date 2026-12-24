@@ -351,7 +351,9 @@ describe("delta proxy headers", () => {
   ): Promise<{
     wire: Record<string, string>
     wires: Record<string, string>[]
+    urls: string[]
     logged: Record<string, string>
+    lines: string[]
   }> {
     const restore = setEnv({
       MINIMAL_AGENT_ENDPOINT: "https://delta-proxy.example.com/v1",
@@ -399,9 +401,12 @@ describe("delta proxy headers", () => {
         surfaceCodecs: makeCodecRegistry([codec]),
       })
       const wires: Record<string, string>[] = []
+      const urls: string[] = []
+      const lines: string[] = []
       const networkClient: NetworkClient = {
         async request(input) {
           wires.push({ ...input.headers })
+          urls.push(input.url)
           return opts.retryOnce && wires.length === 1
             ? mockResponse('{"error":{"code":"session_unknown"}}', 409)
             : mockResponse("data: [DONE]\n\n")
@@ -421,7 +426,9 @@ describe("delta proxy headers", () => {
         sessionId: "",
         networkClient,
         debug: {
-          header() {},
+          header(line) {
+            lines.push(line)
+          },
           kv() {},
           headers(map) {
             logged = { ...map }
@@ -431,7 +438,7 @@ describe("delta proxy headers", () => {
       }
       const req: CanonicalRequest = { modelId: "local-model", messages: [] }
       for await (const _ of genericEndpointAdapter.run(req, model, ctx)) void _
-      return { wire: wires.at(-1) ?? {}, wires, logged }
+      return { wire: wires.at(-1) ?? {}, wires, urls, logged, lines }
     } finally {
       restore()
     }
@@ -470,6 +477,38 @@ describe("delta proxy headers", () => {
     const { logged } = await runOnce({ MINIMAL_AGENT_PROXY_KEY: PROXY_KEY })
     expect(logged["X-Delta-Proxy-Key"]).toBe("[REDACTED]")
     expect(JSON.stringify(logged)).not.toContain(PROXY_KEY)
+  })
+
+  it("hides the upstream userinfo, query and fragment in the debug headers only", async () => {
+    const upstream = "https://user:pass-secret@api.example.com:8443/v1?key=query-secret#frag-secret"
+    const { wires, logged } = await runOnce(
+      { MINIMAL_AGENT_PROXY_KEY: PROXY_KEY, MINIMAL_AGENT_PROXY_UPSTREAM: upstream },
+      { retryOnce: true },
+    )
+    // The wire headers keep the full value, on the first and the retry request.
+    expect(wires.map((w) => w["X-Delta-Upstream"])).toEqual([upstream, upstream])
+    expect(logged["X-Delta-Upstream"]).toBe("https://api.example.com:8443/v1")
+    expect(JSON.stringify(logged)).not.toContain("secret")
+  })
+
+  it("hides an upstream that is not a URL in the debug headers only", async () => {
+    const { wire, logged } = await runOnce({ MINIMAL_AGENT_PROXY_UPSTREAM: "not a url" })
+    expect(wire["X-Delta-Upstream"]).toBe("not a url")
+    expect(logged["X-Delta-Upstream"]).toBe("[REDACTED]")
+  })
+
+  it("shows only the scheme, host, port and path of the endpoint in the debug output", async () => {
+    const { urls, lines } = await runOnce({
+      MINIMAL_AGENT_ENDPOINT:
+        "https://user:pass-secret@proxy.example.com:8443/v1/chat/completions?key=query-secret",
+    })
+    // The request itself keeps the full URL.
+    expect(urls).toHaveLength(1)
+    expect(urls[0]).toContain("pass-secret")
+    expect(urls[0]).toContain("query-secret")
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toStartWith("POST https://proxy.example.com:8443/v1/chat/completions")
+    expect(lines[0]).not.toMatch(/secret|user|[?@#]/)
   })
 
   it("sends no X-Delta header with no proxy config", async () => {

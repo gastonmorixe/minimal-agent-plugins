@@ -40,7 +40,8 @@ The request has two credentials, in different headers:
 The proxy checks `X-Delta-Proxy-Key`, forwards `Authorization` to the
 upstream unchanged, and never forwards an `x-delta-*` header. Without
 `X-Delta-Upstream`, the proxy uses its default upstream. The proxy key never
-goes into `Authorization`. The debug headers show it as `[REDACTED]`.
+goes into `Authorization`. The debug headers show it as `[REDACTED]`, and show
+only the scheme, host, port and path of the upstream URL.
 
 Override the surface id with `--proxy-speedup-surface <id>` (or
 `MINIMAL_AGENT_PROXY_SPEEDUP_SURFACE`), or invoke the generic endpoint flags
