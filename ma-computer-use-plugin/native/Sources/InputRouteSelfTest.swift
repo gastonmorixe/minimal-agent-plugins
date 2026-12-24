@@ -88,6 +88,7 @@ private final class RouteRig {
     lazy var held = HeldButton { [unowned self] _ in { _ in self.ups += 1 } }
     lazy var store = InputSessionStore(
         monitor: HumanActivityMonitor(
+            linger: 0,
             makeTap: { [unowned self] human, _ in
                 let t = FakeRouteTap(human)
                 t.error = tapError

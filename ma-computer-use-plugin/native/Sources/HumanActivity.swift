@@ -10,8 +10,9 @@ import Carbon.HIToolbox
 //
 // Privacy: this file never reads a key code, a character or a pointer
 // position. It keeps only the time and the class of the last human event, and a
-// count of the events. The last session that ends clears them. The sum of the
-// move deltas stays in the memory of the classifier. The check for a
+// count of the events. The tap stays on for `linger` after the last session, so
+// that the next call knows if the user is idle. The end of the tap clears the
+// data. The sum of the move deltas stays in the memory of the classifier. The check for a
 // held button or modifier gives only a yes or a no.
 //
 // Build flag: `-D HUMAN_ACTIVITY_NO_TAP` removes all code that can touch the
@@ -159,11 +160,13 @@ enum QuietDecision: Equatable, Sendable {
 /// The rule before the first input of a call: proceed after a quiet period, and
 /// yield as soon as a quiet period cannot end before the maximum wait.
 struct QuietPolicy: Sendable {
-    var quietPeriod: TimeInterval = 2
+    /// The user must send no input for this time before a call starts.
+    static let defaultQuietPeriod: TimeInterval = 0.4
+    var quietPeriod: TimeInterval = Self.defaultQuietPeriod
     var maxWait: TimeInterval = 5
 
-    /// - observedSince: when the tap started. The time before it is unknown,
-    ///   so it does not count as quiet.
+    /// - observedSince: the last input that the system knows and the tap did
+    ///   not see. When it is unknown, the start of the tap.
     /// - waitStart: when this call started to wait.
     func decide(events: [HumanEvent], observedSince: TimeInterval, waitStart: TimeInterval,
                 now: TimeInterval) -> QuietDecision {
@@ -217,7 +220,8 @@ protocol HumanTap: AnyObject {
     var finished: Bool { get }
 }
 
-/// Owns one tap while one or more sessions are open. Thread safe.
+/// Owns one tap while one or more sessions are open, and for `linger` after the
+/// last one. Thread safe.
 final class HumanActivityMonitor: @unchecked Sendable {
     typealias TapFactory = (_ onHuman: @escaping (HumanInputClass) -> Void,
                             _ onExit: @escaping () -> Void) -> HumanTap
@@ -230,6 +234,8 @@ final class HumanActivityMonitor: @unchecked Sendable {
         var humanCount: UInt64 = 0
         var realHumanCount: UInt64 = 0
         var last: HumanEvent?
+        /// The time of the last permit to post an event of the agent.
+        var ownInputAt = -TimeInterval.infinity
         /// A session can post input, and no human event came after its wait.
         var armed = false
         var onActivity: (() -> Void)?
@@ -242,6 +248,12 @@ final class HumanActivityMonitor: @unchecked Sendable {
     }
 
     let policy: QuietPolicy
+    private let linger: TimeInterval
+    /// Runs a block one time after a delay. It ends the linger.
+    private let schedule: (TimeInterval, @escaping () -> Void) -> Void
+    /// The seconds since the last input that the system got, possibly also input
+    /// of the agent. Nil when it is unknown.
+    private let systemIdle: () -> TimeInterval?
     private let makeTap: TapFactory
     fileprivate let clock: () -> TimeInterval
     private let sleep: (TimeInterval) -> Void
@@ -259,17 +271,27 @@ final class HumanActivityMonitor: @unchecked Sendable {
     /// A tap whose start did not return. No new thread starts before it ends.
     private var stuckTap: HumanTap?
     private var openSessions = 0
+    /// Counts the lingers, so an old timer does not end a new linger.
+    private var lingerCount: UInt64 = 0
 
     /// Held only for a few field reads or writes.
     fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
 
-    init(policy: QuietPolicy = QuietPolicy(), makeTap: @escaping TapFactory,
+    /// - linger: how long the tap stays on after the last session.
+    init(policy: QuietPolicy = QuietPolicy(), linger: TimeInterval = 60, makeTap: @escaping TapFactory,
          clock: @escaping () -> TimeInterval = HumanActivityMonitor.uptime,
          sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, block in
+             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: block)
+         },
+         systemIdle: @escaping () -> TimeInterval? = { nil },
          secureInputActive: @escaping (_ limit: TimeInterval) -> Bool?,
          userSessionActive: @escaping () -> Bool,
          inputHeld: @escaping () -> Bool) {
         self.policy = policy
+        self.linger = linger
+        self.schedule = schedule
+        self.systemIdle = systemIdle
         self.makeTap = makeTap
         self.clock = clock
         self.sleep = sleep
@@ -286,6 +308,10 @@ final class HumanActivityMonitor: @unchecked Sendable {
     /// so a main thread that is busy for a short time does not stop the call.
     static let secureReadStartLimit: TimeInterval = 1
 
+    /// The system can count an event of the agent as input. An event that comes
+    /// this soon after a permit to post is from the agent.
+    static let ownInputTolerance: TimeInterval = 0.1
+
     /// Monotonic seconds.
     static func uptime() -> TimeInterval {
         TimeInterval(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
@@ -298,7 +324,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
         state.withLockUnchecked { $0.onActivity = hook }
     }
 
-    /// Open a session and start the tap if no other session holds it. On
+    /// Open a session, and start the tap if it is not on. On
     /// failure, send no input. Call `end()` on the session in a `defer`.
     /// It reads secure input first, so no tap starts while secure input is on.
     func begin() -> Result<HumanActivitySession, InputStop> {
@@ -313,7 +339,17 @@ final class HumanActivityMonitor: @unchecked Sendable {
 
         let current = state.withLockUnchecked { $0 }
         if current.shutDown { return .failure(.detectorUnavailable) }
-        if tap != nil, current.alive {
+        // A tap that macOS disabled in the linger missed events: start a new one.
+        if let tap, current.alive, openSessions > 0 || tap.ensureEnabled() {
+            // The tap gets no keys in secure input, so ask the system too.
+            if let idle = systemIdle() {
+                state.withLockUnchecked {
+                    let inputAt = clock() - max(0, idle)
+                    if inputAt > $0.ownInputAt + Self.ownInputTolerance {
+                        $0.observedSince = max($0.observedSince, inputAt)
+                    }
+                }
+            }
             openSessions += 1
             return .success(HumanActivitySession(monitor: self, state: current))
         }
@@ -337,13 +373,16 @@ final class HumanActivityMonitor: @unchecked Sendable {
             if error == .tapStartTimeout { stuckTap = fresh }
             return .failure(error == .permissionMissing ? .permissionMissing : .detectorUnavailable)
         }
-        // Quiet time counts only from the moment that the tap can see events.
+        // The tap sees the events from now on. The system knows the time of the
+        // last event before that. Read it before the clock, so an error is a
+        // longer wait.
+        let idle = max(0, systemIdle() ?? 0)
         let started: State? = state.withLockUnchecked { s in
             if s.shutDown {
                 s.alive = false
                 return nil
             }
-            s.observedSince = clock()
+            s.observedSince = clock() - idle
             return s
         }
         guard let started else {
@@ -369,6 +408,28 @@ final class HumanActivityMonitor: @unchecked Sendable {
         defer { lifecycle.unlock() }
         openSessions -= 1
         guard openSessions == 0 else { return }
+        let lingers: Bool = state.withLockUnchecked {
+            $0.armed = false
+            return linger > 0 && $0.alive && !$0.shutDown
+        }
+        guard lingers else { return stopTap() }
+        lingerCount &+= 1
+        let count = lingerCount
+        schedule(linger) { [weak self] in self?.endLinger(count) }
+    }
+
+    /// Stop the tap if no session is open. Call it after `shutDown()`. It can
+    /// wait for a tap that starts.
+    func stopIdleTap() {
+        lifecycle.withLock { if openSessions == 0 { stopTap() } }
+    }
+
+    private func endLinger(_ count: UInt64) {
+        lifecycle.withLock { if openSessions == 0, lingerCount == count { stopTap() } }
+    }
+
+    /// Stop the tap and clear the data. Call it with the lifecycle lock.
+    private func stopTap() {
         tap?.stop()
         tap = nil
         state.withLockUnchecked {
@@ -383,7 +444,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
     private func record(_ kind: HumanInputClass, generation: UInt64) {
         let event = HumanEvent(time: clock(), kind: kind)
         let hook: (() -> Void)? = state.withLockUnchecked {
-            // A late callback after the last `end()` must store nothing.
+            // A late callback after the stop of the tap must store nothing.
             guard $0.generation == generation, $0.alive else { return nil }
             $0.humanCount &+= 1
             if kind != .tapDisabled { $0.realHumanCount &+= 1 }
@@ -559,7 +620,10 @@ final class HumanActivitySession: @unchecked Sendable {
             if !monitor.userSessionActive() { return stop(.detectorUnavailable) }
             monitor.recordBlindness(generation: generation)
         }
-        return humanStop()
+        if let stop = humanStop() { return stop }
+        let now = monitor.clock()
+        monitor.state.withLockUnchecked { $0.ownInputAt = now }
+        return nil
     }
 
     private func sightCheckDue() -> Bool {
@@ -583,7 +647,7 @@ final class HumanActivitySession: @unchecked Sendable {
         }
     }
 
-    /// Safe to call more than one time. The last open session stops the tap.
+    /// Safe to call more than one time. The last open session starts the linger.
     func end() {
         let first: Bool = monitor.state.withLockUnchecked { _ in
             defer { ended = true }
@@ -635,6 +699,7 @@ private final class MainReadBox<T>: @unchecked Sendable {
 extension HumanActivityMonitor {
     static let shared = HumanActivityMonitor(
         makeTap: { EventTapRunner(onHuman: $0, onExit: $1) },
+        systemIdle: { liveSystemIdle() },
         // CarbonEventsCore.h:3056-3057 marks IsSecureEventInputEnabled() not thread safe.
         secureInputActive: { limit in onMain(limit: limit) { IsSecureEventInputEnabled() } },
         userSessionActive: { liveUserSessionActive() },
@@ -648,6 +713,14 @@ private func liveUserSessionActive() -> Bool {
     let onConsole = info["kCGSSessionOnConsoleKey"] as? Bool ?? false
     let locked = info["CGSSessionScreenIsLocked"] as? Bool ?? false
     return onConsole && !locked
+}
+
+/// The seconds since the last keyboard, mouse or tablet event of the hardware
+/// sources. The raw value is `kCGAnyInputEventType` (CGEventTypes.h), which
+/// Swift does not import.
+private func liveSystemIdle() -> TimeInterval? {
+    guard let anyInput = CGEventType(rawValue: ~0) else { return nil }
+    return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
 }
 
 /// Gives only a yes or a no, and stores nothing.

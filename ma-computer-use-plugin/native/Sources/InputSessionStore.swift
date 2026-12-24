@@ -345,7 +345,10 @@ final class InputSessionStore: @unchecked Sendable {
         // makes a stall of `shutdownWait` maximum.
         _ = bodies.wait(timeout: .now() + Self.shutdownWait)
         // `end()` can wait for a tap that starts. Do not delay the exit for it.
-        schedule(0) { for entry in all.values { entry.session.end() } }
+        schedule(0) { [monitor] in
+            for entry in all.values { entry.session.end() }
+            monitor.stopIdleTap()
+        }
     }
 
     // MARK: - Internals

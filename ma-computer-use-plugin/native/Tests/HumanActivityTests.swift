@@ -103,7 +103,12 @@ private final class Rig {
     lazy var store = InputSessionStore(
         monitor: monitor, held: button, clock: { [unowned self] in now },
         schedule: { [unowned self] delay, block in timers.append((now + delay, block)) })
+    /// The rules do not depend on these values. `lingers()` tests the real ones.
+    var policy = QuietPolicy(quietPeriod: 2, maxWait: 5)
+    var linger: TimeInterval = 0
+    var idle: TimeInterval?
     lazy var monitor = HumanActivityMonitor(
+        policy: policy, linger: linger,
         makeTap: { [unowned self] human, exit in
             let t = FakeTap(human, exit)
             t.startError = startError
@@ -113,6 +118,8 @@ private final class Rig {
         },
         clock: { [unowned self] in now },
         sleep: { [unowned self] in now += $0; onSleep() },
+        schedule: { [unowned self] delay, block in timers.append((now + delay, block)) },
+        systemIdle: { [unowned self] in idle },
         secureInputActive: { [unowned self] limit in
             mainHop ? onMain(limit: limit) { self.secure } : secure
         },
@@ -185,6 +192,7 @@ enum HumanActivityTests {
         classifier()
         policy()
         sessions()
+        lingers()
         parallel()
         speed()
         defects()
@@ -346,10 +354,95 @@ enum HumanActivityTests {
         if case .failure(.detectorUnavailable) = r.monitor.begin() {} else { check("no session after shutdown", false) }
     }
 
+    /// The tap stays on after the last session, with the real quiet period.
+    static func lingers() {
+        let quiet = QuietPolicy.defaultQuietPeriod
+        func rig(idle: TimeInterval) -> Rig {
+            let r = Rig()
+            r.policy = QuietPolicy()
+            r.linger = 60
+            r.idle = idle
+            _ = r.store  // sets the activity hook
+            return r
+        }
+        /// The result and the time of the quiet wait of `s`.
+        func wait(_ r: Rig, _ s: HumanActivitySession) -> (QuietResult, TimeInterval) {
+            let start = r.now
+            return (s.quiet(), r.now - start)
+        }
+        func near(_ got: (QuietResult, TimeInterval), _ time: TimeInterval) -> Bool {
+            got.0 == ready && got.1 >= time - 0.0001 && got.1 < time + 0.01
+        }
+
+        var r = rig(idle: 10)
+        var s = r.open()
+        let first = r.tap
+        check("linger: a first call with an idle user has no wait", wait(r, s) == (ready, 0) && s.check() == nil)
+        s.end()
+        check("linger: the tap stays on after the session", FakeTap.running == 1)
+        r.advance(1)
+        r.idle = 0.98  // the event that the agent posted after its last checkpoint
+        s = r.open()
+        check("linger: a second call with an idle user has no wait", wait(r, s) == (ready, 0) && s.check() == nil)
+        check("linger: the second call uses the same tap", r.tap === first && FakeTap.running == 1)
+        r.tap?.onHuman(.key)
+        check("linger: human input during the input stops it", s.check() == .yieldedToHuman)
+        s.end()
+
+        r.advance(1)
+        r.idle = 0.1
+        s = r.open()
+        check("linger: input that the tap did not see is human", near(wait(r, s), quiet - 0.1) && s.check() == nil)
+        s.end()
+        r.idle = nil
+
+        r.advance(1)
+        let due = r.timers.filter { $0.at <= r.now }.count
+        r.tap?.onHuman(.click)
+        check("linger: an event between sessions runs no hook", r.timers.filter { $0.at <= r.now }.count == due)
+        r.advance(0.1)
+        s = r.open()
+        check("linger: a call 0.1 s after an event waits for the rest", near(wait(r, s), quiet - 0.1) && s.check() == nil)
+        s.end()
+        r.advance(59.9)
+        check("linger: an old timer does not stop the tap", FakeTap.running == 1 && r.monitor.keepsEvent)
+        r.advance(0.2)
+        check("linger: the tap stops after 60 s and keeps no data", FakeTap.running == 0 && !r.monitor.keepsEvent)
+
+        r.idle = 0.1
+        s = r.open()
+        check("linger: a new tap uses the system idle time", r.tap !== first && near(wait(r, s), quiet - 0.1))
+        r.advance(100)
+        check("linger: no timer stops the tap of an open session", FakeTap.running == 1 && s.check() == nil)
+        s.end()
+
+        // A tap that died or was disabled in the linger.
+        for name in ["dead", "disabled"] {
+            let old = r.tap
+            if name == "dead" { old?.onExit() } else { old?.enabled = false }
+            s = r.open()
+            check("linger: a new tap after a \(name) one", r.tap !== old && FakeTap.running == 1 && near(wait(r, s), quiet - 0.1))
+            s.end()
+        }
+        r.store.shutDown()
+        r.advance(0)
+        check("linger: a shutdown stops the tap", FakeTap.running == 0)
+
+        r = rig(idle: 0)
+        s = r.open()
+        r.onSleep = { r.tap?.onHuman(.move) }
+        let active = wait(r, s)
+        check("linger: an active user gives a yield before 5 s",
+              active.0 == .stop(.yieldedToHuman) && active.1 > 5 - quiet && active.1 < 5.2 - quiet)
+        s.end()
+        r.advance(60)
+        check("linger: no tap stays", FakeTap.running == 0)
+    }
+
     static func parallel() {
         FakeTap.maxRunning = 0
         FakeTap.starts = 0
-        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1), linger: 0,
                                      makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
                                      userSessionActive: { true }, inputHeld: { false })
         let lock = NSLock()
@@ -702,7 +795,7 @@ enum HumanActivityTests {
         let raceLock = NSLock()
         var tap: FakeTap?
         var downs = 0, ups = 0, wrongQueue = 0, held = 0
-        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1), linger: 0,
                                      makeTap: {
                                          let t = FakeTap($0, $1)
                                          raceLock.withLock { tap = t }
@@ -1104,7 +1197,7 @@ enum HumanActivityTests {
         var limits: [TimeInterval] = []
         var answer: Bool?
         let monitor = HumanActivityMonitor(
-            policy: QuietPolicy(quietPeriod: 0, maxWait: 0), makeTap: { FakeTap($0, $1) },
+            policy: QuietPolicy(quietPeriod: 0, maxWait: 0), linger: 0, makeTap: { FakeTap($0, $1) },
             secureInputActive: { limits.append($0); return answer }, userSessionActive: { true }, inputHeld: { false })
         let starts = FakeTap.starts
         if case .failure(.detectorUnavailable) = monitor.begin() {} else { check("N2 begin with no answer", false) }
@@ -1331,7 +1424,7 @@ enum HumanActivityTests {
     }
 
     static func speed() {
-        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1), linger: 0,
                                      makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
                                      userSessionActive: { true }, inputHeld: { false })
         guard case .success(let s) = m.begin(), s.quiet() == ready else {

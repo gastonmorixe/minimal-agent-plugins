@@ -353,8 +353,8 @@ Known limits:
 
 ### When the user is active
 
-Before the first input of a call, the helper waits for 2 s with no input of the user.
-It gives up after 5 s maximum. Then it checks again immediately before each event. A
+Before the first input of a call, the helper waits for 0.4 s with no input of the user.
+The time before the call counts, so there is no wait when you are idle. It gives up after 5 s maximum. Then it checks again immediately before each event. A
 `batch` waits one time only, for all its steps.
 
 | Code                         | Status | Cause                                                    |
@@ -367,10 +367,10 @@ It gives up after 5 s maximum. Then it checks again immediately before each even
 
 Each of these codes stops a `batch`, also with `stopOnError: false`.
 
-The event tap is on only during a tool call, from the wait before the first input to
-the last input: 35 s maximum. It is also on in reads between two inputs. If the client
-dies between two requests or in a read, the tap stops in 3 s. During the call, the code
-keeps the time and the class of the last event, a count of events and a sum of move
+The event tap starts with the first input call and stays on for 60 s after the last one,
+so the next call knows if you are idle. The input session of a call ends after 35 s
+maximum. If the client dies between two requests or in a read, its session ends in 3 s.
+While the tap is on, the code keeps the time and the class of the last event, a count of events and a sum of move
 distances. It keeps no key, character or pointer position. The time of a 409 in the action log shows approximately when you
 were active.
 
