@@ -297,10 +297,64 @@ function toAnthropicMessage(msg: CanonicalMessage, modelId: string): AnthropicMe
   }
 
   // assistant / user messages with array content
-  const blocks = msg.content
-    .map((b) => toAnthropicContentBlock(b, modelId))
-    .filter(Boolean) as AnthropicContentBlock[]
-  return { role: msg.role === "tool" ? "user" : msg.role, content: blocks }
+  const blocks: AnthropicContentBlock[] = []
+  const hoisted: AnthropicContentBlock[] = []
+  for (const block of msg.content) {
+    if (block.type === "tool_result" && block.isError) {
+      blocks.push(toAnthropicErrorToolResult(block, modelId, hoisted))
+      continue
+    }
+    const wire = toAnthropicContentBlock(block, modelId)
+    if (wire) blocks.push(wire)
+  }
+  return {
+    role: msg.role === "tool" ? "user" : msg.role,
+    content: hoisted.length > 0 ? [...blocks, ...hoisted] : blocks,
+  }
+}
+
+type ErrorToolResultBlock = Extract<CanonicalBlock, { type: "tool_result" }>
+
+/**
+ * An error tool result takes text only. Its inner image or document wire
+ * blocks move to `hoisted` for the message, with a text marker in their place.
+ */
+function toAnthropicErrorToolResult(
+  block: ErrorToolResultBlock,
+  modelId: string,
+  hoisted: AnthropicContentBlock[],
+): AnthropicContentBlock {
+  const kept: AnthropicContentBlock[] = []
+  for (const inner of block.content) {
+    const wire = toAnthropicContentBlock(inner, modelId)
+    if (!wire) continue
+    if (wire.type === "image" || wire.type === "document") {
+      hoisted.push(wire)
+      kept.push({
+        type: "text",
+        text: `${wire.type} ${hoisted.length} is attached after the tool results`,
+      })
+      continue
+    }
+    if (wire.type === "text") {
+      kept.push(wire)
+      continue
+    }
+    const placeholder: AnthropicContentBlock = {
+      type: "text",
+      text: `${wire.type} omitted: an error tool result takes text only`,
+    }
+    if (wire.cache_control) placeholder.cache_control = wire.cache_control
+    kept.push(placeholder)
+  }
+  const out: AnthropicContentBlock = {
+    type: "tool_result",
+    tool_use_id: block.toolUseId,
+    is_error: block.isError,
+    content: kept.length === 1 && kept[0]?.type === "text" ? kept[0].text : kept,
+  }
+  if (block.cache) out.cache_control = toAnthropicCacheControl(block.cache)
+  return out
 }
 
 function stringifySystemContent(content: CanonicalBlock[]): string {

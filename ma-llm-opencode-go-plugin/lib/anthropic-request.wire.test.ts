@@ -63,3 +63,115 @@ describe("opencode-go mid-conversation system block: no metadata on the wire", (
     expect(systemText(PLAIN)).toBe(`note\n${JSON.stringify(PLAIN)}`)
   })
 })
+
+describe("opencode-go error tool_result: media hoisted after the tool results", () => {
+  it("moves an image in an error tool_result to the end of the message", () => {
+    const body = buildAnthropicRequestBody(
+      {
+        modelId: "m",
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                toolUseId: "t1",
+                isError: true,
+                content: [
+                  { type: "text", text: "boom" },
+                  {
+                    type: "image",
+                    source: { kind: "base64", mediaType: "image/png", data: "AAAA" },
+                    cache: { kind: "ephemeral", ttl: "5m" },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      MODEL,
+    )
+    const blocks = body.messages[0]!.content as Array<Record<string, unknown>>
+    expect(blocks.length).toBe(2)
+    const result = blocks[0]!
+    expect(result.is_error).toBe(true)
+    const inner = result.content as Array<Record<string, unknown>>
+    expect(inner.every((b) => b.type === "text")).toBe(true)
+    expect(inner[0]?.text).toBe("boom")
+    expect(inner[1]?.text).toBe("image 1 is attached after the tool results")
+    const hoisted = blocks[1]!
+    expect(hoisted.type).toBe("image")
+    expect(hoisted.cache_control).toEqual({ type: "ephemeral", ttl: "5m" })
+  })
+
+  it("places the hoisted image after every tool_result of the message", () => {
+    const body = buildAnthropicRequestBody(
+      {
+        modelId: "m",
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                toolUseId: "t1",
+                isError: true,
+                content: [
+                  { type: "text", text: "boom" },
+                  {
+                    type: "image",
+                    source: { kind: "base64", mediaType: "image/png", data: "AAAA" },
+                  },
+                ],
+              },
+              {
+                type: "tool_result",
+                toolUseId: "t2",
+                content: [{ type: "text", text: "ok" }],
+              },
+            ],
+          },
+        ],
+      },
+      MODEL,
+    )
+    const blocks = body.messages[0]!.content as Array<Record<string, unknown>>
+    expect(blocks.map((b) => b.type)).toEqual(["tool_result", "tool_result", "image"])
+    expect(blocks[0]?.tool_use_id).toBe("t1")
+    expect(blocks[1]?.tool_use_id).toBe("t2")
+    expect(blocks[1]?.content).toBe("ok")
+  })
+
+  it("leaves a non-error tool_result with an image unchanged", () => {
+    const body = buildAnthropicRequestBody(
+      {
+        modelId: "m",
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                toolUseId: "t1",
+                content: [
+                  { type: "text", text: "pic" },
+                  {
+                    type: "image",
+                    source: { kind: "base64", mediaType: "image/png", data: "AAAA" },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      MODEL,
+    )
+    const blocks = body.messages[0]!.content as Array<Record<string, unknown>>
+    expect(blocks.length).toBe(1)
+    const inner = blocks[0]!.content as Array<Record<string, unknown>>
+    expect(inner.map((b) => b.type)).toEqual(["text", "image"])
+    expect(JSON.stringify(blocks)).not.toContain("attached after the tool results")
+  })
+})
