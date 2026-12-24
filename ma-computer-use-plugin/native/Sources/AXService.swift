@@ -177,8 +177,9 @@ enum AXService {
         }
         if let windowEl {
             guard let el = Registry.shared.get(windowEl) else { return (.staleElement, nil) }
-            // This ref stays in the registry. Set the default timeout again
-            // after the lookup, so a later `perform` on it does not change.
+            // This ref stays in the registry. Because we never mutate the global
+            // timeout on `AXUIElementCreateSystemWide()`, passing 0 restores
+            // macOS's built-in 6-second default for any later `perform`.
             defer { AXUIElementSetMessagingTimeout(el, 0) }
             guard timed(el).isAlive(), let p = el.pid else { return (.staleElement, nil) }
             return (ancestorWindow(of: el, deadline: deadline), p)
@@ -300,7 +301,7 @@ enum AXService {
     static func pointIsInTarget(_ p: CGPoint, window: AXUIElement?, pid: pid_t?) -> Bool {
         let deadline = DispatchTime.now() + pointBudget
         var hit: AXUIElement?
-        let sys = timed(AXUIElementCreateSystemWide())
+        let sys = AXUIElementCreateSystemWide()
         guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &hit) == .success else { return false }
         var next = hit
         var hops = 0
@@ -344,14 +345,34 @@ enum AXService {
     static func keyFocus(targetPid: pid_t?) -> KeyFocus {
         let attr = kAXFocusedUIElementAttribute as String
         guard let targetPid,
-              let focused: AXUIElement = timed(AXUIElementCreateSystemWide()).value(attr) else { return .unreadable }
-        let focusedPid = focused.pid
+              let focused: AXUIElement = AXUIElementCreateSystemWide().value(attr) else { return .unreadable }
+        let focusedPid = timed(focused).pid
         var same: Bool?
         if focusedPid != targetPid {
             let own: AXUIElement? = timed(AXUIElementCreateApplication(targetPid)).value(attr)
             same = own.map { CFEqual($0, focused) }
         }
         return keyFocus(focusedPid: focusedPid, targetPid: targetPid, sameElement: same)
+    }
+
+    /// Read the element with the keyboard focus, for `SecureField.keyboardGate`.
+    static func focusedAnswer() -> SecureField.FocusAnswer {
+        let (err, ref) = AXUIElementCreateSystemWide().rawRead(kAXFocusedUIElementAttribute as String)
+        return focusAnswer(err, ref) { timed($0).secureKind() }
+    }
+
+    /// The answer of one focus read. Only `noValue`, or a success with no value,
+    /// says that there is no focused element. Each other error is a failed read.
+    static func focusAnswer(_ err: AXError, _ ref: CFTypeRef?,
+                            kind: (AXUIElement) -> SecureField.Kind) -> SecureField.FocusAnswer {
+        switch err {
+        case .noValue: return .none
+        case .success:
+            guard let ref, CFGetTypeID(ref) != CFNullGetTypeID() else { return .none }
+            guard CFGetTypeID(ref) == AXUIElementGetTypeID() else { return .failed(.failure) }
+            return .element(kind(ref as! AXUIElement))
+        default: return .failed(err)
+        }
     }
 
     /// Bring an app (and optionally one of its windows) to the foreground so
@@ -372,7 +393,8 @@ enum AXService {
         // Resolve the target app and, when a window is named, that window.
         var appPid: pid_t?
         var targetWindow: AXUIElement?
-        // The ref can be in the registry: set the default timeout again.
+        // The ref can be in the registry. Passing 0 restores macOS's built-in
+        // 6-second default because the global system-wide timeout is never mutated.
         defer { if let targetWindow { AXUIElementSetMessagingTimeout(targetWindow, 0) } }
         if windowId != nil || windowEl != nil {
             let (target, pid) = windowTarget(windowId: windowId, windowEl: windowEl, deadline: deadline)
@@ -471,7 +493,8 @@ enum AXService {
         var wins: [[String: Any]] = []
         var axKeys: [(frame: CGRect?, title: String?)] = []
         for w in appEl.windows {
-            let handle = Registry.shared.put(w)
+            defer { untimed(w) }
+            let handle = Registry.shared.put(timed(w))
             let title = w.title
             let frame = w.frame
             var entry: [String: Any] = [
@@ -509,15 +532,19 @@ enum AXService {
     }
 
     static func snapshot(pid: pid_t?, bundleId: String?, options: SnapshotOptions,
-                         windowRoot: AXUIElement? = nil) -> [String: Any] {
+                         windowRoot: AXUIElement? = nil,
+                         clientGone: @escaping () -> Bool = { false },
+                         endsAt: TimeInterval = .infinity) -> [String: Any] {
         guard let (appEl, app) = appElement(pid: pid, bundleId: bundleId) else {
             return ["error": "app not found"]
         }
         // When the caller targets one window, walk from that window, not the
         // whole app, so the read never mixes in the app's other windows.
         let walkRoot = windowRoot ?? appEl
-        _ = walkRoot.role  // wake the tree
+        _ = timed(walkRoot).role  // wake the tree
         let snapshotId = Registry.shared.newSnapshotId()
+        let maxDepth = min(max(1, options.maxDepth), 50)
+        let maxNodes = min(max(1, options.maxNodes), 5000)
         var nodeCount = 0
         var truncated = false
         let screenBounds = unionDisplayBounds()
@@ -525,50 +552,75 @@ enum AXService {
         // Flattened collector
         var flat: [[String: Any]] = []
 
-        func visible(_ el: AXUIElement) -> Bool {
+        let walkEnd = walkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
+        var stuck = false
+        func stopped() -> Bool {
+            stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd
+        }
+
+        /// One read of the walk, or nil after its end.
+        func read<T>(_ value: @autoclosure () -> T?) -> T? {
+            if stopped() { truncated = true; return nil }
+            return value()
+        }
+
+        func visible(_ frame: CGRect?) -> Bool {
             guard options.visibleOnly else { return true }
-            guard let f = el.frame else { return true }  // unknown frame: keep
+            guard let f = frame else { return true }  // unknown frame: keep
             if f.size.width <= 0 || f.size.height <= 0 { return false }
             return f.intersects(screenBounds)
         }
 
         func emit(_ el: AXUIElement, depth: Int) -> [String: Any]? {
-            if nodeCount >= options.maxNodes { truncated = true; return nil }
-            if options.visibleOnly && depth > 0 && !visible(el) { return nil }
+            if stopped() || nodeCount >= maxNodes { truncated = true; return nil }
+            defer { untimed(el) }
+            let frame = timed(el).frame
+            if options.visibleOnly && depth > 0 && !visible(frame) { return nil }
+            if stopped() { truncated = true; return nil }
             nodeCount += 1
             let handle = Registry.shared.put(el)
             var node: [String: Any] = ["el": handle]
+            let startedAt = HumanActivityMonitor.uptime()
             let kind = el.ownKind()
+            stuck = stuck || appIsStuck(role: kind.role, took: HumanActivityMonitor.uptime() - startedAt)
             let sec = kind.verdict
             if sec == .unreadable { truncated = true; node["unreadable"] = true }
-            func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
-            func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
+            var cachedSecret: SecureField.Read?
+            func secret() -> SecureField.Read {
+                if let s = cachedSecret { return s }
+                let s = el.secretForCompare()
+                cachedSecret = s
+                return s
+            }
+            func label(_ s: @autoclosure () -> String?) -> String? {
+                SecureField.label(read(s()), secret: secret(), sec)
+            }
+            func fixedLabel(_ s: @autoclosure () -> String?) -> String? { SecureField.fixedLabel(read(s()), sec) }
             if let r = kind.role { node["role"] = r }
             if let sr = kind.subrole { node["subrole"] = sr }
             if let t = label(el.title), !t.isEmpty { node["title"] = t }
-            if let v = SecureField.shown(el.rawValueString, sec), !v.isEmpty { node["value"] = clip(v, 500) }
+            if let v = read(SecureField.shown(el.rawValueString, sec)), !v.isEmpty { node["value"] = clip(v, 500) }
             if let d = label(el.axDescription), !d.isEmpty { node["desc"] = clip(d, 200) }
             if let id = fixedLabel(el.identifier), !id.isEmpty { node["id"] = id }
-            node["enabled"] = el.isEnabled
-            if let f = el.frame {
+            if let enabled = read(el.isEnabled) { node["enabled"] = enabled }
+            if let f = frame {
                 node["bbox"] = [round2(f.origin.x), round2(f.origin.y),
                                 round2(f.size.width), round2(f.size.height)]
             }
-            let acts = el.actionNames()
-            if !acts.isEmpty { node["actions"] = acts }
+            if let acts = read(el.actionNames()), !acts.isEmpty { node["actions"] = acts }
 
             if !SecureField.walksChildren(sec) {
                 // H-06: a child text can hold the value.
-            } else if depth < options.maxDepth {
+            } else if depth < maxDepth {
                 var childNodes: [[String: Any]] = []
-                for c in el.children {
-                    if nodeCount >= options.maxNodes { truncated = true; break }
+                for c in read(el.children) ?? [] {
+                    if nodeCount >= maxNodes || stopped() { truncated = true; break }
                     if let child = emit(c, depth: depth + 1) {
                         if !options.flatten { childNodes.append(child) }
                     }
                 }
                 if !options.flatten && !childNodes.isEmpty { node["children"] = childNodes }
-            } else if !el.children.isEmpty {
+            } else if let children = read(el.children), !children.isEmpty {
                 node["truncated"] = true
             }
             if options.flatten { flat.append(node) }
@@ -607,56 +659,108 @@ enum AXService {
 
     static func find(role: String?, title: String?, identifier: String?,
                      valueContains: String?, pid: pid_t?, bundleId: String?,
-                     limit: Int, windowRoot: AXUIElement? = nil) -> [String: Any] {
+                     limit: Int, windowRoot: AXUIElement? = nil,
+                     clientGone: @escaping () -> Bool = { false },
+                     endsAt: TimeInterval = .infinity) -> [String: Any] {
         guard let (appEl, _) = appElement(pid: pid, bundleId: bundleId) else {
             return ["error": "app not found"]
         }
         // Target one window: walk from that window, not the whole app.
         let walkRoot = windowRoot ?? appEl
-        if let error = findRootError(role: walkRoot.role) { return ["error": error] }
+        if let error = findRootError(role: timed(walkRoot).role) { return ["error": error] }
+        let maxLimit = min(max(1, limit), 500)
         var matches: [[String: Any]] = []
         var visited = 0
         var truncated = false
         let maxVisit = 6000
 
+        let walkEnd = walkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
+        var stuck = false
+        func stopped() -> Bool {
+            stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd
+        }
+
+        /// One read of the walk, or nil after its end.
+        func read<T>(_ value: @autoclosure () -> T?) -> T? {
+            if stopped() { truncated = true; return nil }
+            return value()
+        }
+
         func walk(_ el: AXUIElement, depth: Int) {
-            if matches.count >= limit || visited >= maxVisit || depth > 40 {
+            if stopped() || matches.count >= maxLimit || visited >= maxVisit || depth > 40 {
                 truncated = true
                 return
             }
             visited += 1
+            defer { untimed(el) }
+            _ = timed(el)
+            let startedAt = HumanActivityMonitor.uptime()
             let kind = el.ownKind()
+            stuck = stuck || appIsStuck(role: kind.role, took: HumanActivityMonitor.uptime() - startedAt)
             let sec = kind.verdict
             if sec == .unreadable { truncated = true }
-            func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
-            func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
+            var cachedSecret: SecureField.Read?
+            func secret() -> SecureField.Read {
+                if let s = cachedSecret { return s }
+                let s = el.secretForCompare()
+                cachedSecret = s
+                return s
+            }
+            func label(_ s: @autoclosure () -> String?) -> String? {
+                SecureField.label(read(s()), secret: secret(), sec)
+            }
+            func fixedLabel(_ s: @autoclosure () -> String?) -> String? { SecureField.fixedLabel(read(s()), sec) }
+            var titleCached = false
+            var cachedTitle: String?
+            func filteredTitle() -> String? {
+                if !titleCached {
+                    titleCached = true
+                    cachedTitle = label(el.title)
+                }
+                return cachedTitle
+            }
+            var shownCached = false
+            var cachedShown: String?
+            func shownValue() -> String? {
+                if !shownCached {
+                    shownCached = true
+                    cachedShown = read(SecureField.shown(el.rawValueString, sec))
+                }
+                return cachedShown
+            }
             var ok = true
             if let role { ok = ok && (kind.role == role) }
-            if let title { ok = ok && (label(el.title)?.localizedCaseInsensitiveContains(title) ?? false) }
+            if let title { ok = ok && (filteredTitle()?.localizedCaseInsensitiveContains(title) ?? false) }
             if let identifier { ok = ok && (fixedLabel(el.identifier) == identifier) }
             if SecureField.valueTestIsBlind(valueContains, othersMatch: ok, sec) { truncated = true }
             if let valueContains {
-                ok = ok && SecureField.matches(el.rawValueString, contains: valueContains, sec)
+                ok = ok && SecureField.matches(shownValue(), contains: valueContains, sec)
             }
             if ok {
                 let handle = Registry.shared.put(el)
                 var m: [String: Any] = ["el": handle]
                 if sec == .unreadable { m["unreadable"] = true }
                 if let r = kind.role { m["role"] = r }
-                if let t = label(el.title) { m["title"] = t }
-                if let v = SecureField.shown(el.rawValueString, sec) { m["value"] = clip(v, 300) }
-                if let f = el.frame {
+                if let t = filteredTitle() { m["title"] = t }
+                if let v = shownValue() { m["value"] = clip(v, 300) }
+                if let f = read(el.frame) {
                     m["bbox"] = [round2(f.origin.x), round2(f.origin.y),
                                  round2(f.size.width), round2(f.size.height)]
                 }
-                let acts = el.actionNames()
-                if !acts.isEmpty { m["actions"] = acts }
+                if let acts = read(el.actionNames()), !acts.isEmpty { m["actions"] = acts }
                 matches.append(m)
             }
             guard SecureField.walksChildren(sec) else { return }
+            if stopped() { truncated = true; return }
             let (err, ref) = el.rawRead(kAXChildrenAttribute as String)
             if childrenReadFailed(err) { truncated = true }
-            for c in (ref as? [AXUIElement]) ?? [] { walk(c, depth: depth + 1) }
+            for c in (ref as? [AXUIElement]) ?? [] {
+                if stopped() || matches.count >= maxLimit || visited >= maxVisit {
+                    truncated = true
+                    break
+                }
+                walk(c, depth: depth + 1)
+            }
         }
         walk(walkRoot, depth: 0)
         return ["matches": matches, "count": matches.count, "truncated": truncated]
@@ -666,7 +770,6 @@ enum AXService {
 
     static func elementAtPoint(x: CGFloat, y: CGFloat) -> [String: Any] {
         let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, messagingTimeout)
         var out: AXUIElement?
         let err = AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &out)
         guard err == .success, let el = out else {
@@ -677,7 +780,6 @@ enum AXService {
 
     static func focused() -> [String: Any] {
         let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, messagingTimeout)
         guard let el: AXUIElement = sys.value(kAXFocusedUIElementAttribute as String) else {
             return ["error": "no focused element"]
         }
@@ -693,6 +795,8 @@ enum AXService {
 
     static func getValue(handle: String) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
+        defer { untimed(el) }
+        _ = timed(el)
         let sec = el.secureKind().verdict
         if let v = SecureField.shown(el.rawValueString, sec) { return ["value": v] }
         // `shown` is never nil for a secure field, so this is a plain value.
@@ -707,9 +811,10 @@ enum AXService {
 
     static func setValue(handle: String, value: Any, checkpoint: () -> InputStop?) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
-        if let blocked = SecureField.setValueError(el.secureKind().verdict) { return blocked }
+        let blocked = reading(el) { el in SecureField.setValueError(el.secureKind().verdict) }
+        if let blocked { return blocked }
         let attr = kAXValueAttribute as String
-        guard el.isSettable(attr) else {
+        guard reading(el, { $0.isSettable(attr) }) else {
             return ["error": "value not settable on this element"]
         }
         let cfValue: CFTypeRef
@@ -724,7 +829,7 @@ enum AXService {
 
     static func perform(handle: String, action: String, checkpoint: () -> InputStop?) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
-        let available = el.actionNames()
+        let available = reading(el) { $0.actionNames() }
         guard available.contains(action) else {
             return ["error": "action not supported", "available": available]
         }
@@ -747,10 +852,33 @@ enum AXService {
         return el
     }
 
+    /// Remove the timeout of `timed` from a ref that stays in the registry, so a
+    /// later `perform` gets the default of macOS.
+    static func untimed(_ el: AXUIElement) { AXUIElementSetMessagingTimeout(el, 0) }
+
+    /// Run the reads of a registry element with the short timeout.
+    static func reading<T>(_ el: AXUIElement, _ body: (AXUIElement) -> T) -> T {
+        defer { untimed(el) }
+        return body(timed(el))
+    }
+
+    /// When a walk must stop, so the client still gets the partial tree. The
+    /// margin has room for the two reads of `ownKind` that time out. It is
+    /// smaller for a short request: a poll of `wait` can have a limit of 100 ms.
+    static func walkEnd(endsAt: TimeInterval, now: TimeInterval) -> TimeInterval {
+        endsAt - min(2 * TimeInterval(messagingTimeout) + 0.5, max(0, endsAt - now) * 0.2)
+    }
+
+    /// True when the reads of one role and subrole show that the app does not
+    /// answer. A walk then stops, so it does not hold the work queue.
+    static func appIsStuck(role: String?, took: TimeInterval) -> Bool {
+        role == nil && took >= TimeInterval(messagingTimeout)
+    }
+
     /// Resolve a handle to a live element, or nil if stale/dead.
     static func liveElement(_ handle: String) -> AXUIElement? {
         guard let el = Registry.shared.get(handle) else { return nil }
-        return el.isAlive() ? el : nil
+        return reading(el) { $0.isAlive() } ? el : nil
     }
 
     static func staleError(_ handle: String) -> [String: Any] {
@@ -759,12 +887,20 @@ enum AXService {
     }
 
     static func describeElement(_ el: AXUIElement, includeAttributes: Bool) -> [String: Any] {
-        let handle = Registry.shared.put(el)
+        defer { untimed(el) }
+        let handle = Registry.shared.put(timed(el))
         var d: [String: Any] = ["el": handle]
         let kind = el.secureKind()
         let sec = kind.verdict
         if sec == .unreadable { d["unreadable"] = true }
-        func label(_ s: String?) -> String? { SecureField.label(s, secret: el.secretForCompare(), sec) }
+        var cachedSecret: SecureField.Read?
+        func secret() -> SecureField.Read {
+            if let s = cachedSecret { return s }
+            let s = el.secretForCompare()
+            cachedSecret = s
+            return s
+        }
+        func label(_ s: String?) -> String? { SecureField.label(s, secret: secret(), sec) }
         func fixedLabel(_ s: String?) -> String? { SecureField.fixedLabel(s, sec) }
         if let r = kind.role { d["role"] = r }
         if let sr = kind.subrole { d["subrole"] = sr }

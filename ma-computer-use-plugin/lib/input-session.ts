@@ -22,6 +22,7 @@ const STOP_CODES: ReadonlySet<unknown> = new Set([
   "session_expired",
   "permission_denied_403",
   "human_detector_unavailable",
+  "client_gone",
 ])
 
 /** True when the helper stopped the input. Do not send the request again. */

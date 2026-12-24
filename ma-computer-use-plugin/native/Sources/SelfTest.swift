@@ -153,6 +153,12 @@ enum SelfTest {
         privateModeChecks()
         privateFilesOnDisk()
         inputRouteChecks()
+        eventSuppressionChecks()
+        jsonTypeChecks()
+        typeStringChunkChecks()
+        modifierSequenceChecks()
+        readTimeChecks()
+        httpParseChecks()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
@@ -161,8 +167,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion >= 6,
-              "ping gives helperVersion")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 7,
+              "ping gives helperVersion 7")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -539,6 +545,11 @@ enum SelfTest {
         check(S.matches("Hello", contains: "hell", .plain), "plain valueContains matches")
         check(!S.matches(nil, contains: "a", .plain), "plain nil value does not match")
         check(S.walksChildren(.plain) && S.setValueError(.plain) == nil, "plain walks and sets")
+        check(S.keyboardInputError(.plain) == nil, "plain allows keyboard input")
+        for v in hidden {
+            check(S.keyboardInputError(v)?["code"] as? String == "secure_field",
+                  "keyboard input blocked: \(v)")
+        }
 
         let secret = S.Read.text("hunter2")
         check(S.label("Password", secret: secret, .secure) == "Password", "secure label kept")
@@ -577,8 +588,8 @@ enum SelfTest {
     private static func logBodyChecks() {
         func log(_ body: [String: Any], _ name: String) -> String? { SecureField.logBody(body)[name] as? String }
         let hidden = "<redacted>"
-        check(log(["text": "hunter2"], "text") == "<redacted 7 chars>", "log redacts text")
-        check(log(["text": 1234], "text") == "<redacted 0 chars>", "log redacts text of a wrong type")
+        check(log(["text": "hunter2"], "text") == hidden, "log redacts text without length")
+        check(log(["text": 1234], "text") == hidden, "log redacts text of a wrong type")
         check(log(["el": "e1", "value": "hunter2"], "value") == hidden, "log redacts value")
         check(log(["value": 1234], "value") == hidden, "log redacts a number value")
         check(log(["valueContains": "hunter2"], "valueContains") == hidden, "log redacts valueContains")
@@ -719,5 +730,179 @@ enum SelfTest {
         check(!ScreenshotService.isOccluded(id: 9, pid: 50, bbox: t, onScreen: [
             target, O(id: 1, pid: 60, bounds: t, layer: 0, alpha: 1),
         ]), "occluded ignores windows behind")
+    }
+
+    /// S5, F7: the shared CGEventSource uses the HID system state, disables local
+    /// hardware suppression in both suppression states and tags events with
+    /// `agentEventTag`.
+    private static func eventSuppressionChecks() {
+        guard let shared = EventSuppression.sharedSource else {
+            check(false, "EventSuppression.sharedSource is non-nil")
+            return
+        }
+        check(shared.userData == agentEventTag, "EventSuppression.sharedSource carries agentEventTag")
+        check(EventSuppression.isConfigured(shared), "EventSuppression.sharedSource is configured")
+        check(shared.sourceStateID == .hidSystemState, "F7 EventSuppression.sharedSource uses hidSystemState")
+
+        // F7: each event type has the tag. The check makes events and posts none.
+        let mouse: [CGEventType] = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown,
+                                    .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged]
+        var events = mouse.map {
+            CGEvent(mouseEventSource: shared, mouseType: $0, mouseCursorPosition: .zero, mouseButton: .left)
+        }
+        events.append(CGEvent(scrollWheelEvent2Source: shared, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        for down in [true, false] {
+            events.append(CGEvent(keyboardEventSource: shared, virtualKey: 0, keyDown: down))
+            let flags = CGEvent(keyboardEventSource: shared, virtualKey: 0x37, keyDown: down)
+            flags?.type = .flagsChanged
+            events.append(flags)
+        }
+        for event in events {
+            check(event?.getIntegerValueField(.eventSourceUserData) == agentEventTag,
+                  "F7 event type \(event?.type.rawValue ?? 0) has the tag")
+        }
+
+        guard let plain = EventSuppression.makeUnconfiguredSource() else {
+            check(false, "EventSuppression.makeUnconfiguredSource is non-nil")
+            return
+        }
+        check(!EventSuppression.isConfigured(plain), "fresh CGEventSource is not configured")
+
+        // Setting interval and only the suppression-interval mask must still fail
+        // because `.eventSuppressionStateRemoteMouseDrag` is not yet configured.
+        plain.localEventsSuppressionInterval = 0
+        plain.setLocalEventsFilterDuringSuppressionState(
+            EventSuppression.permitAll, state: .eventSuppressionStateSuppressionInterval
+        )
+        check(!EventSuppression.isConfigured(plain), "missing remoteMouseDrag mask fails isConfigured")
+
+        EventSuppression.configure(plain)
+        check(EventSuppression.isConfigured(plain), "configuring both suppression states passes isConfigured")
+    }
+
+    /// S7: JSON booleans and non-integer floats must not coerce into integers or doubles.
+    private static func jsonTypeChecks() {
+        let parsed = Json.parseObject(Data("{\"bTrue\":true,\"bFalse\":false,\"f\":12.9,\"exact\":12.0,\"n\":42}".utf8)) ?? [:]
+        let b = Body(parsed)
+        check(b.int("bTrue") == nil && b.int("bFalse") == nil, "Body.int rejects JSON booleans")
+        check(b.double("bTrue") == nil && b.double("bFalse") == nil, "Body.double rejects JSON booleans")
+        check(!b.intFits("bTrue", 0...100) && !b.intFits("bFalse", 0...100), "Body.intFits rejects JSON booleans")
+        check(b.int("f") == nil && !b.intFits("f", 0...100), "Body.int and intFits reject non-integer float 12.9")
+        check(b.double("f") == 12.9, "Body.double accepts finite float 12.9")
+        check(b.int("exact") == 12 && b.intFits("exact", 0...100), "Body.int accepts exact integral float 12.0")
+        check(b.int("n") == 42 && b.intFits("n", 0...100), "Body.int accepts integer 42")
+        check(b.bool("bTrue") == true && b.bool("bFalse") == false, "Body.bool still reads booleans")
+        check(Router.targetTypeError(Body(["pid": NSNumber(value: true)])) != nil, "targetTypeError rejects bool pid")
+        check(Router.rangeError(Body(["pid": NSNumber(value: true)])) != nil, "rangeError rejects bool pid")
+        check(Router.rangeError(Body(["pid": 12.9])) != nil, "rangeError rejects fractional pid")
+    }
+
+    /// S3: UTF-16 chunking caps each Unicode event at 20 UniChar without
+    /// splitting surrogate pairs, and control chars route to virtual keycodes.
+    private static func typeStringChunkChecks() {
+        let ascii25 = String(repeating: "a", count: 25)
+        let asciiChunks = InputService.unicodeChunks(for: ascii25)
+        check(asciiChunks.count == 2 && asciiChunks[0].count == 20 && asciiChunks[1].count == 5,
+              "unicodeChunks splits 25 ASCII units into 20 + 5")
+
+        // 19 ASCII units followed by a 2-unit surrogate pair emoji (total 21 units):
+        // must split as 19 + 2 so the surrogate pair stays intact.
+        let boundary = String(repeating: "x", count: 19) + "\u{1F600}"
+        let bChunks = InputService.unicodeChunks(for: boundary)
+        check(bChunks.count == 2 && bChunks[0].count == 19 && bChunks[1].count == 2,
+              "unicodeChunks keeps surrogate pair intact across boundary")
+        check(bChunks.flatMap { $0 } == Array(boundary.utf16),
+              "unicodeChunks preserves exact UTF-16 sequence")
+
+        let emptyChunks = InputService.unicodeChunks(for: "")
+        check(emptyChunks.isEmpty, "unicodeChunks returns empty for empty string")
+
+        check(InputService.controlKeyCode(for: "\n") == 0x24, "newline routes to Return keycode")
+        check(InputService.controlKeyCode(for: "\r") == 0x24, "carriage return routes to Return keycode")
+        check(InputService.controlKeyCode(for: "\r\n") == 0x24, "CRLF routes to Return keycode")
+        check(InputService.controlKeyCode(for: "\t") == 0x30, "tab routes to Tab keycode")
+        check(InputService.controlKeyCode(for: "a") == nil, "plain letter has no control keycode")
+    }
+
+    /// S7: multi-modifier chords emit per-modifier flagsChanged press and
+    /// reverse-order release sequences while preserving Caps Lock.
+    private static func modifierSequenceChecks() {
+        let seq = InputService.modifierSequence(for: [.maskCommand, .maskShift], preserved: [.maskAlphaShift])
+        check(seq.down.count == 2 && seq.up.count == 2, "cmd+shift emits 2 downs and 2 ups")
+        check(seq.down[0].keyCode == 0x37 && seq.down[0].flags == [.maskAlphaShift, .maskCommand],
+              "cmd press preserves Caps Lock")
+        check(seq.down[1].keyCode == 0x38 && seq.down[1].flags == [.maskAlphaShift, .maskCommand, .maskShift],
+              "shift press accumulates on cmd and Caps Lock")
+        check(seq.up[0].keyCode == 0x38 && seq.up[0].flags == [.maskAlphaShift, .maskCommand],
+              "shift releases first")
+        check(seq.up[1].keyCode == 0x37 && seq.up[1].flags == [.maskAlphaShift],
+              "cmd releases back to preserved Caps Lock")
+
+        let caps = InputService.modifierSequence(for: [.maskAlphaShift], preserved: [])
+        check(caps.down.count == 1 && caps.down[0].keyCode == 0x39 && caps.down[0].flags == [.maskAlphaShift],
+              "explicit caps emits Caps Lock keycode")
+        check(caps.up.count == 1 && caps.up[0].keyCode == 0x39 && caps.up[0].flags == [],
+              "explicit caps releases to empty flags")
+
+        // F10: Caps Lock of the user is not in the flags of the key.
+        let user: CGEventFlags = [.maskAlphaShift, .maskShift]
+        let plain = InputService.keyPressFlags([], userState: user)
+        check(plain.key == [] && plain.preserved == .maskAlphaShift, "F10 Caps Lock of the user does not change a key")
+        let chord = InputService.keyPressFlags(.maskCommand, userState: user)
+        check(chord.key == .maskCommand && chord.preserved == .maskAlphaShift, "F10 a chord has only its own flags")
+        check(InputService.keyPressFlags(.maskAlphaShift, userState: []).key == .maskAlphaShift,
+              "F10 a request can have Caps Lock")
+        let on = InputService.modifierSequence(for: .maskAlphaShift, preserved: .maskAlphaShift)
+        check(on.up.last?.flags == .maskAlphaShift, "F10 a request with Caps Lock does not clear Caps Lock of the user")
+    }
+
+    /// F9: a walk stops before the client does. The `targets` list is complete.
+    private static func readTimeChecks() {
+        func margin(_ limit: TimeInterval) -> TimeInterval { 100 + limit - AXService.walkEnd(endsAt: 100 + limit, now: 100) }
+        check(abs(margin(30) - 4.5) < 0.001, "F9 margin of a long read")
+        check(margin(30) > 2 * TimeInterval(AXService.messagingTimeout), "F9 margin has room for two reads that time out")
+        check(AXService.appIsStuck(role: nil, took: 2) && !AXService.appIsStuck(role: nil, took: 0.1)
+              && !AXService.appIsStuck(role: "AXGroup", took: 3), "F3 a walk stops when the app does not answer")
+        check(abs(margin(0.1) - 0.02) < 0.001, "F9 margin of a short read keeps most of its time")
+        check(AXService.walkEnd(endsAt: 99, now: 100) == 99, "F9 no margin after the end")
+        check(AXService.walkEnd(endsAt: .infinity, now: 100) == .infinity, "F9 no limit stays no limit")
+        for (route, limit, want) in [("targets", nil, 50), ("targets", 0, 1), ("targets", 501, 501),
+                                     ("targets", 10_000, 10_000), ("targets", 10_001, 10_000),
+                                     ("find", nil, 25), ("find", 0, 1), ("find", 501, 500)] as [(String, Int?, Int)] {
+            check(Router.readLimit(route, limit) == want, "limit \(limit ?? -1) of \(route) is \(want)")
+        }
+    }
+
+    /// S9: HTTP header and JSON body parsing reject Transfer-Encoding and malformed JSON.
+    private static func httpParseChecks() {
+        let te = HTTPServer.parseHeaders("POST /apps HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked")
+        if case .failure(let err) = te {
+            check(err.status == 400 && err.message.contains("Transfer-Encoding"),
+                  "HTTPServer rejects Transfer-Encoding with 400")
+        } else {
+            check(false, "HTTPServer rejects Transfer-Encoding with 400")
+        }
+
+        let badJson = HTTPServer.parseBody(Data("{bad".utf8), contentLength: 4)
+        if case .failure(let err) = badJson {
+            check(err.status == 400 && err.message == "invalid JSON body",
+                  "HTTPServer rejects malformed JSON body with 400")
+        } else {
+            check(false, "HTTPServer rejects malformed JSON body with 400")
+        }
+
+        let arrJson = HTTPServer.parseBody(Data("[1,2]".utf8), contentLength: 5)
+        if case .failure(let err) = arrJson {
+            check(err.status == 400, "HTTPServer rejects non-object JSON body with 400")
+        } else {
+            check(false, "HTTPServer rejects non-object JSON body with 400")
+        }
+
+        let empty = HTTPServer.parseBody(Data(), contentLength: 0)
+        if case .success(let dict) = empty {
+            check(dict.isEmpty, "HTTPServer accepts empty body with Content-Length 0")
+        } else {
+            check(false, "HTTPServer accepts empty body with Content-Length 0")
+        }
     }
 }

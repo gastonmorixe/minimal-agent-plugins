@@ -5,6 +5,9 @@
  * @module lib/manifest.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 

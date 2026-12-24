@@ -6,6 +6,9 @@
  * @module lib/wave1b-review.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

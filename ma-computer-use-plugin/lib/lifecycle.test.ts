@@ -9,6 +9,9 @@
  * @module lib/lifecycle.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -50,6 +53,7 @@ import {
   acquireLockWait,
   DEFAULT_LOCK_STALE_MS,
   DEFAULT_LOCK_WAIT_MS,
+  releaseLock,
   SpawnLockBusyError,
   tryAcquireLock,
 } from "./spawn-lock.ts"
@@ -98,9 +102,9 @@ function makeRecoveryCtx(infraError: string, abort?: AbortSignal): ToolRecoveryC
   }
 }
 
-describe("Item 2.1: passive /ping telemetry and HELPER_VERSION 6", () => {
-  test("HELPER_VERSION is 6 and HELPER_PROTOCOL is 3", () => {
-    expect(HELPER_VERSION).toBe(6)
+describe("Item 2.1: passive /ping telemetry and HELPER_VERSION 7", () => {
+  test("HELPER_VERSION is 7 and HELPER_PROTOCOL is 3", () => {
+    expect(HELPER_VERSION).toBe(7)
     expect(HELPER_PROTOCOL).toBe(3)
   })
 
@@ -204,7 +208,7 @@ describe("Items 2.3 & 2.4: spawn-lock stale window and fail-closed behavior", ()
   test("readDaemonLockPid reads JSON pid from <sock>.lock without touching <sock>.spawn.lock", () => {
     const sock = join(dir, "cud.sock")
     writeFileSync(daemonLockPathFor(sock), `${JSON.stringify({ pid: 55123, startTime: 1 })}\n`)
-    expect(readDaemonLockPid(sock)).toBe(55123)
+    expect(readDaemonLockPid(sock, () => 1)).toBe(55123)
     expect(existsSync(spawnLockPathFor(sock))).toBe(false)
   })
 })
@@ -658,8 +662,207 @@ describe("Item 2.5: dynamic env paths, spawnDaemon error handler, manifest.json,
     expect(cudSrc).toContain("renameSync(tmpBin, BUILD_BIN)")
     expect(cudSrc).toContain("AbortSignal.timeout(PING_TIMEOUT_MS)")
     expect(cudSrc).toContain("spawnLockPath()")
-    expect(cudSrc).toContain("readDaemonLockPid(")
-    expect(cudSrc).toContain("stopPidWithEscalation(")
+    expect(cudSrc).toContain("stopScopedDaemon(sock, { pingPid })")
+    expect(cudSrc).not.toContain("process.kill(")
     expect(cudSrc).not.toContain('spawnSync("pkill"')
+  })
+})
+
+describe("T3, T4, and T6 hardening regressions", () => {
+  test("T3: tryAcquireLock throws on non-EEXIST filesystem error instead of failing open", () => {
+    const blocker = join(dir, "not-a-dir")
+    writeFileSync(blocker, "file")
+    expect(() => tryAcquireLock(join(blocker, "cud.sock.spawn.lock"))).toThrow()
+  })
+
+  test("T3: releaseLock does not delete a replacement lock with a different token", () => {
+    const lockPath = spawnLockPathFor(join(dir, "cud.sock"))
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, time: Date.now(), token: "tok-a" }))
+    releaseLock(lockPath, "tok-a", () => {
+      writeFileSync(
+        lockPath,
+        JSON.stringify({ pid: process.pid, time: Date.now(), token: "tok-b" }),
+      )
+    })
+    expect(existsSync(lockPath)).toBe(true)
+    const after = JSON.parse(readFileSync(lockPath, "utf8")) as { token: string }
+    expect(after.token).toBe("tok-b")
+  })
+
+  test("T4: default canBootSweep ignores process.pid own lease and blocks on sibling lease", async () => {
+    const env = { CUD_DIR: dir }
+    const sock = join(dir, "cud.sock")
+    acquireLease(sock, { pid: process.pid, startTime: null, now: Date.now() })
+    let canSweepOwnOnly = false
+    await runWithDeps(makeCtx({ action: "apps" }), {
+      env,
+      extract: () => ({ ok: true, path: "/bin/helper" }),
+      socketFetch: async () => ({ status: 200, body: { apps: [] } }),
+      ensure: async (ed) => {
+        canSweepOwnOnly = ed.canBootSweep?.() ?? false
+        return { ok: true }
+      },
+      lease: false,
+    })
+    expect(canSweepOwnOnly).toBe(true)
+
+    acquireLease(sock, { pid: 1, startTime: null, now: Date.now() })
+    let canSweepWithSibling = true
+    await runWithDeps(makeCtx({ action: "apps" }), {
+      env,
+      extract: () => ({ ok: true, path: "/bin/helper" }),
+      socketFetch: async () => ({ status: 200, body: { apps: [] } }),
+      ensure: async (ed) => {
+        canSweepWithSibling = ed.canBootSweep?.() ?? true
+        return { ok: true }
+      },
+      lease: false,
+    })
+    expect(canSweepWithSibling).toBe(false)
+  })
+
+  test("T4: dispose clears consecutiveTimeoutsBySock", async () => {
+    const env = { CUD_DIR: dir }
+    const sock = join(dir, "cud.sock")
+    await runWithDeps(makeCtx({ action: "screenshot" }), {
+      env,
+      extract: () => ({ ok: true, path: "/bin/helper" }),
+      ensure: async () => ({ ok: true }),
+      socketFetch: async () => ({
+        status: 200,
+        body: { ok: false, code: "capture_timeout", error: "timed out" },
+      }),
+      lease: false,
+    })
+    expect(getConsecutiveTimeouts(sock)).toBe(1)
+    dispose()
+    expect(getConsecutiveTimeouts(sock)).toBe(0)
+  })
+
+  test("T4: runWithDeps and recoverWithDeps forward env to extract", async () => {
+    const env = { CUD_DIR: dir, CUD_HELPER: "/custom/helper" }
+    const seenEnvs: Array<Record<string, string | undefined> | undefined> = []
+    await runWithDeps(makeCtx({ action: "apps" }), {
+      env,
+      extract: (_dir, d) => {
+        seenEnvs.push(d?.env)
+        return { ok: true, path: "/custom/helper" }
+      },
+      ensure: async () => ({ ok: true }),
+      socketFetch: async () => ({ status: 200, body: { apps: [] } }),
+      lease: false,
+    })
+    await recoverWithDeps(makeRecoveryCtx("daemon_unreachable"), {
+      env,
+      extract: (_dir, d) => {
+        seenEnvs.push(d?.env)
+        return { ok: true, path: "/custom/helper" }
+      },
+      probe: async () => ({
+        kind: "answer",
+        info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 5000 },
+      }),
+      lease: false,
+    })
+    expect(seenEnvs).toEqual([env, env])
+  })
+
+  test("T4: with no pid seen before, recoverWithDeps does not take a healthy ping as a peer restart", async () => {
+    const env = { CUD_DIR: dir }
+    const kills: number[] = []
+    let alive = true
+    let spawned = 0
+    const res = await recoverWithDeps(makeRecoveryCtx("capture_timeout"), {
+      env,
+      extract: () => ({ ok: true, path: "/bin/helper" }),
+      readDaemonPid: () => undefined,
+      probe: async () => ({
+        kind: "answer",
+        info: {
+          protocol: HELPER_PROTOCOL,
+          helperVersion: HELPER_VERSION,
+          pid: spawned > 0 ? 8888 : 7777,
+          consecutiveTimeouts: 0,
+        },
+      }),
+      kill: (pid) => {
+        kills.push(pid)
+        alive = false
+      },
+      isPidAlive: () => alive,
+      spawnDaemon: () => {
+        spawned += 1
+      },
+      wait: async () => {},
+      selfPid: 1000,
+      lease: false,
+    })
+    expect(res.recovered).toBe(true)
+    expect(kills).toEqual([7777])
+    expect(spawned).toBe(1)
+  })
+
+  test("T4: an abort ends the wait of recoverWithDeps", async () => {
+    const env = { CUD_DIR: dir }
+    const ctrl = new AbortController()
+    const abortRun = recoverWithDeps(makeRecoveryCtx("daemon_unreachable", ctrl.signal), {
+      env,
+      extract: () => ({ ok: true, path: "/bin/helper" }),
+      probe: async () => ABSENT,
+      spawnDaemon: () => {},
+      wait: () => new Promise<void>(() => {}),
+      selfPid: 1000,
+      lease: false,
+    })
+    setTimeout(() => ctrl.abort(new Error("cancel wait")), 20)
+    const abortRes = await abortRun
+    expect(abortRes).toEqual({ recovered: false, detail: "recovery aborted" })
+  })
+
+  test("T6: cud start releases spawn lock on missing helper and rejects old-protocol daemon", async () => {
+    const cudPath = join(import.meta.dir, "..", "bin", "cud.ts")
+    const sock = join(dir, "cud.sock")
+    const lockFile = spawnLockPathFor(sock)
+
+    const missing = Bun.spawn(["bun", "run", cudPath, "start"], {
+      env: {
+        ...process.env,
+        CUD_DIR: dir,
+        CUD_SOCK: sock,
+        CUD_LOG: join(dir, "daemon.log"),
+        CUD_HELPER: join(dir, "missing-helper"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(await missing.exited).toBe(1)
+    expect(existsSync(lockFile)).toBe(false)
+
+    const server = Bun.serve({
+      unix: sock,
+      fetch() {
+        return Response.json({ ok: true, protocol: 2, helperVersion: 5, pid: 12345 })
+      },
+    })
+    try {
+      const outdated = Bun.spawn(["bun", "run", cudPath, "start"], {
+        env: {
+          ...process.env,
+          CUD_DIR: dir,
+          CUD_SOCK: sock,
+          CUD_LOG: join(dir, "daemon.log"),
+          CUD_HELPER: join(dir, "missing-helper"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const exitCode = await outdated.exited
+      const stderr = await new Response(outdated.stderr).text()
+      expect(exitCode).toBe(1)
+      expect(stderr).toContain("outdated")
+      expect(existsSync(lockFile)).toBe(false)
+    } finally {
+      await server.stop(true)
+    }
   })
 })

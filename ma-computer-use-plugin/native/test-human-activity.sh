@@ -16,7 +16,7 @@ bin="$out/human-activity-tests"
 swiftc -O -parse-as-library -D HUMAN_ACTIVITY_NO_TAP -target "$(uname -m)-apple-macos14" \
   -module-cache-path "$out/module-cache" -module-name HumanActivityTests \
   "$here/Sources/HumanActivity.swift" "$here/Sources/InputSessionStore.swift" \
-  "$here/Tests/HumanActivityTests.swift" -o "$bin"
+  "$here/Sources/Json.swift" "$here/Tests/HumanActivityTests.swift" -o "$bin"
 
 symbols="$(nm -u "$bin")"
 if grep -E 'CGEventTap|CGEventPost|CGEventCreate|CGEventSource|ListenEventAccess|CGSession|SecureEventInput|CGWindow|AXUI' <<<"$symbols"; then

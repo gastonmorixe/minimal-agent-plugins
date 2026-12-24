@@ -5,6 +5,9 @@
  * @module lib/batch-hardening.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import { type BatchBody, executeBatch, resolveRefPath, resolveStepRefs } from "./batch.ts"

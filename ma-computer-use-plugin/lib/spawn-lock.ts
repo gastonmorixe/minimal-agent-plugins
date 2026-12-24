@@ -61,6 +61,24 @@ export class SpawnLockBusyError extends Error {
   }
 }
 
+/**
+ * Error thrown by {@link tryAcquireLock} when the lock file cannot be made, for
+ * example with no write access. The caller must not start a helper.
+ */
+export class SpawnLockFileError extends Error {
+  constructor(
+    readonly lockPath: string,
+    cause: unknown,
+  ) {
+    const code = (cause as NodeJS.ErrnoException).code ?? String(cause)
+    super(
+      `cannot make the spawn lock file ${lockPath} (${code}), so no helper was started. Make sure that you can write to the folder ${dirname(lockPath)}, then try again.`,
+      { cause },
+    )
+    this.name = "SpawnLockFileError"
+  }
+}
+
 interface LockBody {
   pid: number
   time: number
@@ -126,10 +144,34 @@ export function isLockStale(
   }
 }
 
-function release(path: string, token: string): void {
+/**
+ * Release the lock at `path` only if it still carries `token`. Uses an atomic
+ * rename to `${path}.rel.${token}`, verifies the token on the moved file, and
+ * restores the file with `linkSync` if another holder replaced it in between.
+ *
+ * @param path - The lock file.
+ * @param token - The token written by the holder.
+ * @param beforeRename - Test seam invoked after the initial read and before rename.
+ */
+export function releaseLock(path: string, token: string, beforeRename?: () => void): void {
   if (readBody(path)?.token !== token) return
+  beforeRename?.()
+  const moved = `${path}.rel.${token}`
   try {
-    unlinkSync(path)
+    renameSync(path, moved)
+  } catch {
+    // already gone or moved by another caller
+    return
+  }
+  if (readBody(moved)?.token !== token) {
+    try {
+      linkSync(moved, path)
+    } catch {
+      // a third caller holds the path now
+    }
+  }
+  try {
+    unlinkSync(moved)
   } catch {
     // already gone
   }
@@ -211,7 +253,8 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Try once to take the lock. Returns a release fn, or undefined when a live
  * holder has it. A stale lock is broken (see `breakStaleLock`) and the
- * create is tried again.
+ * create is tried again. Throws {@link SpawnLockFileError} when the file cannot
+ * be made.
  *
  * @param path - The lock file.
  * @param staleMs - Age after which a lock of a live pid is stale.
@@ -235,7 +278,7 @@ export function tryAcquireLock(
         madeParent = true
         if (makeParent(path)) continue
       }
-      if (code !== "EEXIST") return () => {}
+      if (code !== "EEXIST") throw new SpawnLockFileError(path, e)
       const staleRaw = readRaw(path)
       if (!isLockStale(path, staleMs)) return undefined
       // isLockStale read the file again: keep its view only if it did not change.
@@ -249,7 +292,7 @@ export function tryAcquireLock(
     } finally {
       closeSync(fd)
     }
-    return () => release(path, token)
+    return () => releaseLock(path, token)
   }
   return undefined
 }

@@ -37,6 +37,12 @@ enum InputRequest {
         }
     }
 
+    /// Escape with no modifiers.
+    var isPlainEscape: Bool {
+        if case .key(let code, let flags, _) = self { return code == 0x35 && flags.isEmpty }
+        return false
+    }
+
     /// The point that must be in the target, or nil when no check is necessary.
     var pressPoint: CGPoint? {
         switch self {
@@ -69,9 +75,15 @@ struct InputEffects {
     var clamp: (CGPoint) -> CGPoint?
     var activate: (Body, inout AXService.InputTarget, @escaping Checkpoint) -> AXService.ActivateOutcome
     var keyFocus: (AXService.InputTarget?) -> Reply?
+    /// Read the focused element. `SecureField.keyboardGate` decides.
+    var secureFocus: () -> SecureField.FocusAnswer
     var point: (CGPoint, AXService.InputTarget?) -> Reply?
-    /// Post the events of a mouse, type or key request.
+    /// Post the events of a mouse or key request.
     var post: (InputRequest, InputCall) -> InputService.Outcome
+    /// Post one character of a `type` request.
+    var typeCharacter: (Character, InputCall) -> InputService.CharacterResult
+    /// Wait, in seconds.
+    var pause: (TimeInterval) -> Void
     var setValue: (_ el: String, _ value: Any, Checkpoint) -> [String: Any]
     var perform: (_ el: String, _ action: String, Checkpoint) -> [String: Any]
 
@@ -86,8 +98,11 @@ struct InputEffects {
                                resolved: &resolved, checkpoint: checkpoint)
         },
         keyFocus: { Router.keyFocusError($0) },
+        secureFocus: { AXService.focusedAnswer() },
         point: { Router.pointError($0, $1) },
         post: { request, call in InputEffects.post(request, call) },
+        typeCharacter: { InputService.typeCharacter($0, call: $1) },
+        pause: { usleep(useconds_t($0 * 1_000_000)) },
         setValue: { AXService.setValue(handle: $0, value: $1, checkpoint: $2) },
         perform: { AXService.perform(handle: $0, action: $1, checkpoint: $2) })
 
@@ -102,10 +117,10 @@ struct InputEffects {
             return InputService.drag(from: from, to: to, button: button, steps: steps, call: call)
         case let .scroll(dy, dx, p):
             return InputService.scroll(dyLines: dy, dxLines: dx, at: p, call: call)
-        case .type(let text): return InputService.typeString(text, call: call)
         case let .key(code, flags, holdMs):
             return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call)
-        case .activate, .setValue, .perform: return InputService.Outcome()  // they post no event
+        // `runInput` types a text with `typeCharacter`. The others post no event.
+        case .type, .activate, .setValue, .perform: return InputService.Outcome()
         }
     }
 }
@@ -155,7 +170,16 @@ extension Router {
         switch op {
         case "move": return atPoint { .move($0) }
         case "click", "leftclick":
-            return atPoint { .click(at: $0, button: button, clicks: body.int("clicks") ?? 1) }
+            let clicks: Int
+            if body.any("clicks") != nil {
+                guard let c = body.int("clicks"), (1...3).contains(c) else {
+                    return .bad("clicks must be an integer from 1 to 3")
+                }
+                clicks = c
+            } else {
+                clicks = 1
+            }
+            return atPoint { .click(at: $0, button: button, clicks: clicks) }
         case "doubleclick": return atPoint { .click(at: $0, button: .left, clicks: 2) }
         case "rightclick": return atPoint { .click(at: $0, button: .right, clicks: 1) }
         case "middleclick": return atPoint { .click(at: $0, button: .center, clicks: 1) }
@@ -176,7 +200,16 @@ extension Router {
             guard let from = point("x", "y"), let to = point("toX", "toY") else {
                 return .bad("mouse drag points must be on-screen")
             }
-            return .ok(.drag(from: from, to: to, button: button, steps: body.int("steps") ?? 20))
+            let steps: Int
+            if body.any("steps") != nil {
+                guard let s = body.int("steps"), (1...100).contains(s) else {
+                    return .bad("steps must be an integer from 1 to 100")
+                }
+                steps = s
+            } else {
+                steps = 20
+            }
+            return .ok(.drag(from: from, to: to, button: button, steps: steps))
         case "scroll":
             // rangeError already gave 400 for a value that does not fit.
             let dy = body.int("dy").flatMap { Int32(exactly: $0) } ?? 0
@@ -191,18 +224,34 @@ extension Router {
     }
 
     private static func parseKey(_ body: Body) -> ParsedInput {
-        let holdMs = body.int("holdMs") ?? 0
-        if let combo = body.string("combo") {
-            guard let (code, flags) = Keycodes.parseCombo(combo) else {
-                return .bad("unrecognized key combo: \(combo)")
+        let holdMs: Int
+        if body.any("holdMs") != nil {
+            guard let h = body.int("holdMs"), (0...5000).contains(h) else {
+                return .bad("holdMs must be an integer from 0 to 5000")
             }
-            return .ok(.key(code: code, flags: flags, holdMs: holdMs))
+            holdMs = h
+        } else {
+            holdMs = 0
+        }
+        if let combo = body.string("combo") {
+            switch Keycodes.parseCombo(combo) {
+            case .bad(let message): return .bad(message)
+            case let .ok(code, flags): return .ok(.key(code: code, flags: flags, holdMs: holdMs))
+            }
         }
         guard let key = body.string("key") else { return .bad("key requires combo or key") }
         guard let code = Keycodes.keycode(for: key) else { return .bad("unrecognized key: \(key)") }
         var flags: CGEventFlags = []
-        for m in body.stringArray("modifiers") ?? [] {
-            if let f = Keycodes.modifier(for: m) { flags.insert(f) }
+        if body.any("modifiers") != nil {
+            guard let mods = body.stringArray("modifiers") else {
+                return .bad("modifiers must be an array of strings")
+            }
+            for m in mods {
+                guard let f = Keycodes.modifier(for: m) else {
+                    return .bad("unrecognized modifier: \(m)")
+                }
+                flags.insert(f)
+            }
         }
         return .ok(.key(code: code, flags: flags, holdMs: holdMs))
     }
@@ -235,8 +284,11 @@ extension Router {
                                  endsAt: endsAt, clientGone: clientGone) { call -> Reply in
             let (reply, completed) = runInput(request, body, call, effects)
             // The stop is first: after it, `reply` can be a soft error with 200.
-            if let stop = call.stopped { return stopReply(stop, completed: completed) }
-            return reply
+            guard let stop = call.stopped else { return reply }
+            let stopped = stopReply(stop, completed: completed)
+            guard let json = stopped.json as? [String: Any],
+                  (reply.json as? [String: Any])?["focusUnknown"] != nil else { return stopped }
+            return (stopped.status, withFocusWarning(json))
         }
         switch result {
         case .success(let reply): return reply
@@ -281,24 +333,68 @@ extension Router {
             }
             target = resolved
         }
-        if request.goesToKeyFocus, let refused = effects.keyFocus(target) { return (refused, 0) }
+        // Set when any check of this request found no field to test.
+        var focusUnknown = false
+        func focusRefusal() -> Reply? {
+            if let refused = effects.keyFocus(target) { return refused }
+            switch SecureField.keyboardGate(effects.secureFocus(), plainEscape: request.isPlainEscape) {
+            case .permit: return nil
+            case .permitUnchecked:
+                focusUnknown = true
+                return nil
+            case .refuse(let body): return (409, body)
+            }
+        }
+        func warned(_ json: [String: Any]) -> [String: Any] { focusUnknown ? withFocusWarning(json) : json }
+
+        if request.goesToKeyFocus, let refused = focusRefusal() { return (refused, 0) }
         if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
 
         var typed: Int?
+        let outcome: InputService.Outcome
         if case .type(let text) = request {
             let count = text.count
-            let fits = call.charactersThatFit()
+            let seconds = Double(call.charactersThatFit()) * InputCall.secondsPerCharacter
+            let fits = InputService.charactersThatFit(text, seconds: seconds)
             if count > fits { return (textTooLong(fits: fits), 0) }
             typed = count
+            var refused: Reply?
+            outcome = InputService.typeString(text, call: call, post: effects.typeCharacter,
+                                              pause: effects.pause) {
+                refused = focusRefusal()
+                return refused == nil
+            }
+            if let refused {
+                let body = typeStopped(refused.json, completed: outcome.completed)
+                return ((refused.status, warned(body)), outcome.completed)
+            }
+        } else {
+            outcome = effects.post(request, call)
         }
-        let outcome = effects.post(request, call)
         if let failure = outcome.failure {
-            return ((failure.status, ["ok": false, "error": failure.message, "completed": outcome.completed]),
-                    outcome.completed)
+            let body: [String: Any] = ["ok": false, "error": failure.message, "completed": outcome.completed]
+            return ((failure.status, warned(body)), outcome.completed)
         }
         var json: [String: Any] = ["ok": true]
         if let typed { json["typed"] = typed }
-        return ((200, json), outcome.completed)
+        return ((200, warned(json)), outcome.completed)
+    }
+
+    /// Add the warning that no check for a password field was possible.
+    private static func withFocusWarning(_ json: [String: Any]) -> [String: Any] {
+        json.merging(["focusUnknown": true, "focusWarning": SecureField.focusUnknownText]) { a, _ in a }
+    }
+
+    /// The body when a focus check stopped a text in the middle. It has the
+    /// number of characters, never the text.
+    private static func typeStopped(_ refused: Any, completed: Int) -> [String: Any] {
+        var json = refused as? [String: Any] ?? [:]
+        let reason = (json["error"] as? String ?? "the focus check failed")
+            .replacingOccurrences(of: "; no input was sent", with: "")
+        json["ok"] = false
+        json["completed"] = completed
+        json["error"] = "typing stopped after \(completed) characters and the rest was not typed: \(reason)"
+        return json
     }
 
     /// N10: refuse a text that time would cut in the middle.

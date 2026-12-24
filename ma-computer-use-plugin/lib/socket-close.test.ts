@@ -7,6 +7,9 @@
  * @module lib/socket-close.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { mkdtempSync, rmSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"

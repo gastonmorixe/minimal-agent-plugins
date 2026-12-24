@@ -127,6 +127,42 @@ const FIELD_BOUNDS: ReadonlyArray<readonly [field: string, min: number, max: num
   ["maxNodes", 1, 5000],
 ]
 
+/** Modifier names accepted on `key` and `keypress`, case-insensitive. */
+const KNOWN_MODIFIERS: ReadonlySet<string> = new Set([
+  "cmd",
+  "command",
+  "meta",
+  "super",
+  "shift",
+  "alt",
+  "option",
+  "opt",
+  "ctrl",
+  "control",
+  "fn",
+  "function",
+  "caps",
+  "capslock",
+])
+
+/** The modifiers in an error text. */
+const MODIFIER_HINT = "Use cmd, shift, alt, ctrl, fn or caps."
+
+/**
+ * Check the parts of a `combo`. The helper takes the last part that is not a
+ * modifier as the key, so `cmd+shfit+c` was `cmd+c`. A combo with no key goes
+ * to the helper, which gives the error.
+ *
+ * @returns An error text, or null when at most one part is not a modifier.
+ */
+function comboError(combo: string): string | null {
+  // As in Swift, `split` gives no empty parts.
+  const parts = combo.split("+").filter((p) => p !== "")
+  const others = parts.map((p) => p.trim()).filter((p) => !KNOWN_MODIFIERS.has(p.toLowerCase()))
+  if (others.length <= 1) return null
+  return `unrecognized modifier '${others[0]}' in the combo '${combo}'. ${MODIFIER_HINT} Put one key last.`
+}
+
 /** The maximum characters (code points) of one `type` call. */
 export const MAX_TEXT_CHARS = 10_000
 
@@ -308,6 +344,12 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
           error: "snapshot: format is not supported. Remove it. It is only for screenshot.",
         }
       break
+    case "find":
+    case "targets":
+      // The helper cuts a large limit to its own maximum.
+      if (body.limit !== undefined && !INT_IN(body.limit, 1, Number.MAX_SAFE_INTEGER))
+        return { ok: false, error: `${action}: limit must be an integer, 1 or more.` }
+      break
     case "elementAtPoint":
       if (!NUM(body.x) || !NUM(body.y))
         return { ok: false, error: "elementAtPoint requires numeric x and y" }
@@ -337,6 +379,21 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
     case "keypress":
       if (!STR(body.combo) && !STR(body.key))
         return { ok: false, error: "key requires 'combo' (e.g. cmd+c) or 'key' (e.g. return)" }
+      if (STR(body.combo)) {
+        const error = comboError(body.combo)
+        if (error) return { ok: false, error: `${action}: ${error}` }
+      }
+      if (body.modifiers !== undefined) {
+        if (!Array.isArray(body.modifiers))
+          return { ok: false, error: `${action}: modifiers must be an array of modifier names.` }
+        for (const mod of body.modifiers) {
+          if (typeof mod !== "string" || !KNOWN_MODIFIERS.has(mod.toLowerCase()))
+            return {
+              ok: false,
+              error: `${action}: unrecognized modifier '${String(mod)}'. ${MODIFIER_HINT}`,
+            }
+        }
+      }
       break
     case "mouse": {
       body.op ??= "move"
@@ -371,10 +428,6 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       }
       break
     }
-    case "targets":
-      if (body.limit !== undefined && !INT_IN(body.limit, 1, Number.MAX_SAFE_INTEGER))
-        return { ok: false, error: "targets: limit must be an integer, 1 or more." }
-      break
     case "wait": {
       const cond = body.for
       if (typeof cond !== "string" || !(WAIT_CONDITIONS as readonly string[]).includes(cond))

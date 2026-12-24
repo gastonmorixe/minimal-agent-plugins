@@ -18,7 +18,7 @@ import Foundation
 ///   ComputerUseHelper --selftest   -> run the offline checks, exit 0 or 1
 
 func logLine(_ s: String) {
-    FileHandle.standardError.write(Data("[ComputerUseHelper] \(s)\n".utf8))
+    try? FileHandle.standardError.write(contentsOf: Data("[ComputerUseHelper] \(s)\n".utf8))
 }
 
 let args = CommandLine.arguments
@@ -59,48 +59,36 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
 let sock = Paths.socketPath()
-let shutdownLock = NSLock()
-var isShuttingDown = false
 var serverRef: HTTPServer?
 var retainedSources: [AnyObject] = []
 
-func shutdownDaemon(reason: String) {
-    shutdownLock.lock()
-    if isShuttingDown {
-        shutdownLock.unlock()
-        return
-    }
-    isShuttingDown = true
-    let srv = serverRef
-    shutdownLock.unlock()
-
+// All exits use one `AppShutdown`. Its queue is not the main queue, because a
+// request can wait for the main thread in `onMainSync`.
+let shutdownQueue = DispatchQueue(label: "dev.example.computeruse.shutdown")
+let appShutdown = AppShutdown(queue: shutdownQueue) { reason in
     logLine("shutting down: \(reason)")
     // First: release the button, and let `keyPress` release its keys (200 ms
-    // maximum), before the exit timer starts.
+    // maximum).
     InputSessionStore.shared.shutDown()
     SCKWorkerClient.terminateActiveWorker()
-    srv?.stop()
-    DispatchQueue.main.async {
-        NSApplication.shared.terminate(nil)
-    }
-    // Fallback if NSApplication run loop has not started yet.
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
-        exit(0)
-    }
+    serverRef?.stop()
 }
 
-// A logout or a quit event terminates the app with no call of `shutdownDaemon`.
-// A second `shutDown()` is safe.
+// A logout or a quit event asks the delegate first.
+let quitDelegate = QuitDelegate(appShutdown)
+app.delegate = quitDelegate
+
+// For an exit that did not ask the delegate. A second `shutDown()` is safe.
 retainedSources.append(NotificationCenter.default.addObserver(
     forName: NSApplication.willTerminateNotification, object: nil, queue: nil
 ) { _ in
-    InputSessionStore.shared.shutDown()
+    if !appShutdown.finished { InputSessionStore.shared.shutDown() }
 })
 
 let server = HTTPServer(
     socketPath: sock,
     pingHandler: { Router.pingResponse() },
-    onSocketLost: { reason in shutdownDaemon(reason: reason) },
+    onSocketLost: { reason in appShutdown.start(reason: reason) },
     handler: { route, body, clientGone, endsAt in
         Router.handle(route: route, rawBody: body, clientGone: clientGone, endsAt: endsAt)
     }
@@ -126,9 +114,9 @@ acceptThread.start()
 // Clean shutdown via dispatch signal sources.
 func installSignal(_ sig: Int32, name: String) -> DispatchSourceSignal {
     signal(sig, SIG_IGN)
-    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: shutdownQueue)
     src.setEventHandler {
-        shutdownDaemon(reason: name)
+        appShutdown.start(reason: name)
     }
     src.resume()
     return src
@@ -140,7 +128,7 @@ retainedSources.append(installSignal(SIGINT, name: "SIGINT"))
 let idleQueue = DispatchQueue(label: "dev.example.computeruse.idle")
 retainedSources.append(
     LeaseMonitor.startIdleMonitor(socketPath: sock, queue: idleQueue) { reason in
-        shutdownDaemon(reason: reason)
+        appShutdown.start(reason: reason)
     }
 )
 

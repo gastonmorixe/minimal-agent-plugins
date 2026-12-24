@@ -31,7 +31,6 @@ import {
   createSessionLeaseHandle,
   type SessionLeaseHandle,
   type SweepLeasesOptions,
-  shouldBootSweep,
   sweepLeases,
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
@@ -56,8 +55,14 @@ import {
   readDaemonLockPid,
   type SocketFetch,
   stopPidWithEscalation,
+  waitWithAbort,
 } from "../lib/client.ts"
-import { type ExtractResult, extractHelper, isCompiledHost } from "../lib/embedded-helper.ts"
+import {
+  type ExtractDeps,
+  type ExtractResult,
+  extractHelper,
+  isCompiledHost,
+} from "../lib/embedded-helper.ts"
 import { END_SESSION_TIMEOUT_MS } from "../lib/input-session.ts"
 import { isSourceCheckout, missingHelperText, REBUILD_HINT } from "../lib/missing-helper.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
@@ -84,6 +89,9 @@ import type {
 
 /** Active session leases held by this process, keyed by socket path. */
 const sessionLeases = new Map<string, SessionLeaseHandle>()
+
+/** The number of calls of this process that use the helper now, keyed by socket path. */
+const activeCallsBySock = new Map<string, number>()
 
 /** Local consecutive-timeout counter per socket path. */
 const consecutiveTimeoutsBySock = new Map<string, number>()
@@ -136,6 +144,21 @@ function recordTimeout(sock: string): number {
   return next
 }
 
+/** Count one call as active on `sock`. The result ends it. */
+function beginActiveCall(sock: string): () => void {
+  activeCallsBySock.set(sock, (activeCallsBySock.get(sock) ?? 0) + 1)
+  return () => {
+    const left = (activeCallsBySock.get(sock) ?? 1) - 1
+    if (left > 0) activeCallsBySock.set(sock, left)
+    else activeCallsBySock.delete(sock)
+  }
+}
+
+/** The other live processes with a lease on `sock`. */
+function otherLivePids(sock: string): number[] {
+  return sweepLeases(sock).livePids.filter((p) => p !== process.pid)
+}
+
 /** Whether the process-exit lease cleanup safety net is currently attached. */
 let exitHookAttached = false
 
@@ -172,6 +195,7 @@ export function dispose(): void {
     handle.dispose()
   }
   sessionLeases.clear()
+  consecutiveTimeoutsBySock.clear()
   lastObservedPidBySock.clear()
 }
 
@@ -202,16 +226,19 @@ export function spawnDaemon(
   } catch {
     logFd = undefined
   }
-  const child = spawn(bin, [], {
-    detached: true,
-    stdio: logFd === undefined ? "ignore" : ["ignore", logFd, logFd],
-    env,
-  })
-  child.on("error", (err) => {
-    log?.warn("spawn", "helper spawn failed", { bin, error: err.message })
-  })
-  child.unref()
-  if (logFd !== undefined) closeSync(logFd)
+  try {
+    const child = spawn(bin, [], {
+      detached: true,
+      stdio: logFd === undefined ? "ignore" : ["ignore", logFd, logFd],
+      env,
+    })
+    child.on("error", (err) => {
+      log?.warn("spawn", "helper spawn failed", { bin, error: err.message })
+    })
+    child.unref()
+  } finally {
+    if (logFd !== undefined) closeSync(logFd)
+  }
 }
 
 /** Injectable lease hooks for tests. */
@@ -225,7 +252,7 @@ export interface HandlerDeps {
   /** Starts the helper binary `bin`. Default: a detached spawn. */
   spawnDaemon?: (bin: string) => void
   /** Extracts the embedded helper. Default: `extractHelper`. */
-  extract?: (packageDir: string) => ExtractResult
+  extract?: (packageDir: string, deps?: ExtractDeps) => ExtractResult
   /**
    * True when the host is a compiled CLI. Then the tool never gives the dev
    * build text (review H2). Default: `isCompiledHost`.
@@ -233,7 +260,7 @@ export interface HandlerDeps {
   compiledHost?: () => boolean
   /** Override environment for dynamic path resolution in tests. Default: `process.env`. */
   env?: Record<string, string | undefined>
-  /** Override boot-sweep guard for tests. Default: `shouldBootSweep(sock, true)`. */
+  /** Override boot-sweep guard for tests. Default: no lease of another process, and no active call in this one. */
   canBootSweep?: () => boolean
   /** Override `<sock>.lock` PID reader for tests. Default: `readDaemonLockPid(sock)`. */
   readDaemonPid?: () => number | undefined
@@ -256,7 +283,7 @@ export interface RecoverDeps {
   socketFetch?: SocketFetch
   probe?: () => Promise<ProbeResult>
   spawnDaemon?: (bin: string) => void
-  extract?: (packageDir: string) => ExtractResult
+  extract?: (packageDir: string, deps?: ExtractDeps) => ExtractResult
   env?: Record<string, string | undefined>
   lockPath?: string
   lockTimeoutMs?: number
@@ -399,10 +426,24 @@ function applyLeaseTouch(
 
 /** Test-injectable inner. Each result goes through the untrusted-text rules (H-10). */
 export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<TUIResult> {
-  return sealResult(await runCall(ctx, deps), ctx.sideband, deps.frameId)
+  const active: ActiveCall = {}
+  try {
+    return sealResult(await runCall(ctx, deps, active), ctx.sideband, deps.frameId)
+  } finally {
+    active.end?.()
+  }
 }
 
-async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult> {
+/** Holds the end of the active call that {@link runCall} begins. */
+interface ActiveCall {
+  end?: () => void
+}
+
+async function runCall(
+  ctx: TUIContext,
+  deps: HandlerDeps,
+  active: ActiveCall,
+): Promise<DraftResult> {
   if (ctx.trigger.type !== "tool") {
     return { kind: "tool_result", content: "Computer: wrong trigger type", is_error: true }
   }
@@ -442,7 +483,7 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
   // before the lookup. A dev checkout and a build with no helper write nothing.
   // The extract runs in this process and writes nothing to the helper log
   // (review L5), so the error has no log hint.
-  const got = extract(ctx.packageDir)
+  const got = extract(ctx.packageDir, { env })
   if (!got.ok) {
     return {
       kind: "tool_result",
@@ -492,7 +533,11 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
     binaryKey: binaryKeyOf(bin),
     oldBinaryHint: source ? REBUILD_HINT : RELEASE_HINT,
     signal: ensureSignal,
-    canBootSweep: deps.canBootSweep ?? (() => shouldBootSweep(sock, true)),
+    // A lease names a process, not a call. The lease of this process stays
+    // while it is idle, so only a call that uses the helper now stops a sweep.
+    canBootSweep:
+      deps.canBootSweep ?? (() => !activeCallsBySock.has(sock) && otherLivePids(sock).length === 0),
+    otherLivePids: () => otherLivePids(sock),
     readDaemonPid: deps.readDaemonPid ?? (() => readDaemonLockPid(sock)),
   })
 
@@ -518,6 +563,9 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
       displayHeader: red(up.header),
     }
   }
+
+  // Not before: calls that wait for a stuck helper must not block the sweep of each other.
+  active.end = beginActiveCall(sock)
 
   if (!observedFromProbe) {
     const lockPid = (deps.readDaemonPid ?? (() => readDaemonLockPid(sock)))()
@@ -712,22 +760,6 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
   }
 }
 
-/** Abort-aware sleep used while polling a restarted daemon in {@link recoverWithDeps}. */
-function sleepRecover(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(new Error("aborted"))
-  return new Promise((resolve, reject) => {
-    const onAbort = (): void => {
-      clearTimeout(timer)
-      reject(new Error("aborted"))
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    signal?.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
 /**
  * Test-injectable recovery implementation for {@link recover}.
  *
@@ -756,7 +788,7 @@ export async function recoverWithDeps(
   const sock = socketPath(env)
   const lockFile = deps.lockPath ?? spawnLockPath(env)
   const extract = deps.extract ?? extractHelper
-  const got = extract(ctx.packageDir)
+  const got = extract(ctx.packageDir, { env })
   if (!got.ok) {
     return { recovered: false, detail: got.error }
   }
@@ -808,9 +840,7 @@ export async function recoverWithDeps(
       (ctx.infraError === "daemon_unreachable" ||
         (failedPid !== undefined &&
           typeof current.info.pid === "number" &&
-          current.info.pid !== failedPid) ||
-        (current.info.consecutiveTimeouts === 0 &&
-          (failedPid === undefined || current.info.pid !== failedPid)))
+          current.info.pid !== failedPid))
     ) {
       if (typeof current.info.pid === "number") {
         lastObservedPidBySock.set(sock, current.info.pid)
@@ -857,11 +887,7 @@ export async function recoverWithDeps(
     for (let i = 0; i < attempts; i++) {
       if (ctx.abort?.aborted) return { recovered: false, detail: "recovery aborted" }
       try {
-        if (deps.wait) {
-          await deps.wait(300)
-        } else {
-          await sleepRecover(300, ctx.abort)
-        }
+        await waitWithAbort(300, deps.wait, ctx.abort)
       } catch {
         return { recovered: false, detail: "recovery aborted" }
       }

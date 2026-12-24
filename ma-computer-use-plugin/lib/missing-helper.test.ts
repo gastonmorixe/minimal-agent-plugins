@@ -1,3 +1,6 @@
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import { GRANT_HINT, isSourceCheckout, missingHelperText } from "./missing-helper.ts"

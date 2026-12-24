@@ -545,6 +545,8 @@ export interface BatchStepSummary {
   summary: string
   error?: string
   el?: string
+  /** The helper could not check for a password field. The other fields of the body come with it. */
+  focusUnknown?: boolean
   /** The reason why the image of a screenshot is not attached (H-08). */
   imageWarning?: string
 }
@@ -584,6 +586,16 @@ function extractPrimaryEl(body: unknown): string | undefined {
     if (typeof first?.el === "string") return first.el
   }
   return undefined
+}
+
+/**
+ * The fields of a `type` or `key` body with `focusUnknown`: the helper could not
+ * check for a password field. A step summary drops the body, so the agent would
+ * not see it. Empty for each other body.
+ */
+function focusUnknownFields(body: unknown): Record<string, unknown> {
+  const rec = asRecord(body)
+  return rec?.focusUnknown === true ? rec : {}
 }
 
 function errorMessage(e: unknown): string {
@@ -741,6 +753,7 @@ async function runSteps(
 
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
     const summary: BatchStepSummary = {
+      ...focusUnknownFields(stepBody),
       index: i,
       action: v.route,
       ok: !stepErr,

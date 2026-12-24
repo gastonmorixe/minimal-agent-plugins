@@ -6,6 +6,9 @@
  * @module lib/handshake.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import { runWithDeps } from "../handlers/computer.ts"
@@ -32,6 +35,7 @@ function toProbe(info: PingInfo | null): ProbeResult {
 function world(initial: PingInfo | null) {
   const state = {
     answer: initial,
+    alive: initial !== null,
     kills: [] as Array<{ pid: number; signal: string }>,
     spawns: 0,
   }
@@ -43,14 +47,18 @@ function world(initial: PingInfo | null) {
     spawn: () => {
       state.spawns++
       state.answer = { protocol: HELPER_PROTOCOL, pid: 222 }
+      state.alive = true
     },
     kill: (pid, signal) => {
       state.kills.push({ pid, signal })
       state.answer = null
+      state.alive = false
     },
+    isPidAlive: () => state.alive,
     selfPid: 1000,
     attempts: 3,
     stopTimeoutMs: 500,
+    killTimeoutMs: 100,
   }
   return { state, deps }
 }
@@ -123,7 +131,8 @@ describe("ensureDaemon: protocol handshake", () => {
     if (r.ok) return
     expect(r.header).toBe("old helper")
     expect(r.error).toContain("an old computer-use helper (no protocol")
-    expect(r.error).toContain("Could not stop it (pid 111): kill EPERM")
+    expect(r.error).toContain("Could not stop it (pid 111):")
+    expect(r.error).toContain("kill EPERM")
     expect(r.error).not.toContain("bun ")
     expect(r.error).not.toContain("cud ")
     expect(state.spawns).toBe(0)
@@ -133,13 +142,14 @@ describe("ensureDaemon: protocol handshake", () => {
     const { state, deps } = world({ pid: 111 })
     deps.kill = () => {
       state.answer = null
+      state.alive = false
       throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" })
     }
     expect(await ensureDaemon(deps)).toEqual({ ok: true })
     expect(state.spawns).toBe(1)
   })
 
-  test("an old daemon that does not stop in time gives an error and no spawn", async () => {
+  test("an old daemon that does not stop in time escalates to SIGKILL and fails without spawn", async () => {
     const { state, deps } = world({ pid: 111 })
     deps.kill = (pid, signal) => {
       state.kills.push({ pid, signal })
@@ -147,20 +157,23 @@ describe("ensureDaemon: protocol handshake", () => {
     const r = await ensureDaemon(deps)
     expect(r.ok).toBe(false)
     if (r.ok) return
-    expect(r.error).toContain("did not stop in 0.5 s after SIGTERM (pid 111)")
+    expect(state.kills).toEqual([
+      { pid: 111, signal: "SIGTERM" },
+      { pid: 111, signal: "SIGKILL" },
+    ])
+    expect(r.error).toContain("did not stop after SIGTERM and SIGKILL (pid 111)")
     expect(state.spawns).toBe(0)
   })
 
-  test("a socket file that goes away counts as stopped", async () => {
+  test("a process that exits after SIGTERM counts as stopped even if socket lingers", async () => {
     const { state, deps } = world({ pid: 111 })
-    let gone = false
-    deps.socketExists = () => !gone
-    deps.kill = () => {
-      gone = true
+    deps.kill = (pid, signal) => {
+      state.kills.push({ pid, signal })
+      state.alive = false
     }
     deps.spawn = () => {
       state.spawns++
-      gone = false
+      state.alive = true
       state.answer = { protocol: HELPER_PROTOCOL, pid: 222 }
     }
     expect(await ensureDaemon(deps)).toEqual({ ok: true })

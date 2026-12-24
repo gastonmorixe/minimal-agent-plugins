@@ -52,18 +52,26 @@ enum Keycodes {
         }
     }
 
-    /// Parse "cmd+shift+4" → (keycode, flags). Returns nil if the final token
-    /// isn't a known key.
-    static func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
+    enum Combo {
+        case ok(CGKeyCode, CGEventFlags)
+        case bad(String)  // the text of the 400
+    }
+
+    /// Parse "cmd+shift+4". A combo has modifiers and exactly one key. With two
+    /// parts that are not modifiers, one of them is a modifier with a typing
+    /// error: "cmd+shfit+q" must not press Cmd+Q. A literal plus is "kpplus" or
+    /// "shift+=".
+    static func parseCombo(_ combo: String) -> Combo {
         let tokens = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard !tokens.isEmpty else { return nil }
-        var flags: CGEventFlags = []
-        var keyToken: String?
-        for t in tokens {
-            if let m = modifier(for: t) { flags.insert(m) }
-            else { keyToken = t }
+        let keys = tokens.filter { modifier(for: $0) == nil }
+        if keys.count > 1 {
+            let unknown = keys.first { keycode(for: $0) == nil } ?? keys[0]
+            return .bad("unrecognized modifier '\(unknown)' in the key combo; no key was pressed. "
+                + "Use cmd, shift, alt, ctrl, fn or caps, and one key")
         }
-        guard let k = keyToken, let code = keycode(for: k) else { return nil }
-        return (code, flags)
+        guard let key = keys.first, let code = keycode(for: key) else {
+            return .bad("unrecognized key combo: \(combo)")
+        }
+        return .ok(code, tokens.compactMap { modifier(for: $0) }.reduce(into: []) { $0.insert($1) })
     }
 }

@@ -12,8 +12,10 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 
+import { readProcessStartTimeMs } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
+
 import { daemonLockPathFor, logPath } from "./paths.ts"
-import { acquireLockWait, pidAlive, SpawnLockBusyError } from "./spawn-lock.ts"
+import { acquireLockWait, pidAlive, SpawnLockBusyError, SpawnLockFileError } from "./spawn-lock.ts"
 import type { PingTelemetry } from "./types.ts"
 
 /** Wait `ms` milliseconds, rejecting early if `signal` aborts. */
@@ -42,7 +44,7 @@ function callerAbortError(signal: AbortSignal): Error {
 }
 
 /** Run `wait(ms)` while racing against `signal` so injected waits also cancel on abort. */
-async function waitWithAbort(
+export async function waitWithAbort(
   ms: number,
   wait: ((ms: number) => Promise<void>) | undefined,
   signal?: AbortSignal,
@@ -126,12 +128,21 @@ export function isCaptureTimeoutBody(body: unknown): boolean {
   return (body as { code?: unknown }).code === "capture_timeout"
 }
 
+/** Tolerance (ms) for `ps -o lstart=` 1-second wall-clock rounding when checking PID reuse. */
+export const DAEMON_START_TIME_TOLERANCE_MS = 2_000
+
+/** Metadata recorded inside `<sock>.lock` by the Swift daemon. */
+export interface DaemonLockMeta {
+  pid: number
+  startTime?: number
+}
+
 /**
- * Read the daemon PID recorded inside `<sock>.lock` (written by the Swift
- * daemon while holding its lifetime `flock`). Strictly read-only: the TS
- * client NEVER acquires or modifies `<sock>.lock`.
+ * Read the daemon metadata (`pid` and optional `startTime` in epoch ms) inside
+ * `<sock>.lock`. Strictly read-only: the TS client NEVER acquires or modifies
+ * `<sock>.lock`.
  */
-export function readDaemonLockPid(sock: string): number | undefined {
+export function readDaemonLockMeta(sock: string): DaemonLockMeta | undefined {
   let raw: string
   try {
     raw = readFileSync(daemonLockPathFor(sock), "utf8").trim()
@@ -141,16 +152,57 @@ export function readDaemonLockPid(sock: string): number | undefined {
   if (raw === "") return undefined
   try {
     const parsed = JSON.parse(raw) as unknown
-    if (typeof parsed === "number" && Number.isInteger(parsed) && parsed > 1) return parsed
+    if (typeof parsed === "number" && Number.isInteger(parsed) && parsed > 1) {
+      return { pid: parsed }
+    }
     if (typeof parsed === "object" && parsed !== null) {
-      const pid = (parsed as { pid?: unknown }).pid
-      if (typeof pid === "number" && Number.isInteger(pid) && pid > 1) return pid
+      const { pid, startTime } = parsed as { pid?: unknown; startTime?: unknown }
+      if (typeof pid === "number" && Number.isInteger(pid) && pid > 1) {
+        return typeof startTime === "number" && Number.isFinite(startTime) && startTime > 0
+          ? { pid, startTime }
+          : { pid }
+      }
     }
   } catch {
     const n = Number(raw)
-    if (Number.isInteger(n) && n > 1) return n
+    if (Number.isInteger(n) && n > 1) return { pid: n }
   }
   return undefined
+}
+
+/**
+ * Verify that `meta.pid` has not been reused by a newer process. Returns
+ * `false` when the live process started after `meta.startTime`, by more than
+ * {@link DAEMON_START_TIME_TOLERANCE_MS}.
+ *
+ * The check has one side. The helper writes `startTime` after bind and listen,
+ * so it always started before that time, and a slow start can take many
+ * seconds. A process that reused the pid started after the lock write.
+ */
+export function isExpectedDaemonPid(
+  meta: DaemonLockMeta,
+  readStartTime: (pid: number) => number | null = readProcessStartTimeMs,
+): boolean {
+  if (meta.startTime === undefined) return true
+  const liveStart = readStartTime(meta.pid)
+  if (liveStart === null) return true
+  return liveStart <= meta.startTime + DAEMON_START_TIME_TOLERANCE_MS
+}
+
+/**
+ * Read the daemon PID recorded inside `<sock>.lock` (written by the Swift
+ * daemon while holding its lifetime `flock`), verifying `startTime` against
+ * PID reuse. Strictly read-only: the TS client NEVER acquires or modifies
+ * `<sock>.lock`.
+ */
+export function readDaemonLockPid(
+  sock: string,
+  readStartTime: (pid: number) => number | null = readProcessStartTimeMs,
+): number | undefined {
+  const meta = readDaemonLockMeta(sock)
+  if (meta === undefined) return undefined
+  if (!isExpectedDaemonPid(meta, readStartTime)) return undefined
+  return meta.pid
 }
 
 /** Options for {@link stopPidWithEscalation}. */
@@ -169,6 +221,8 @@ export interface StopPidOptions {
   wait?: (ms: number) => Promise<void>
   /** Optional abort signal. */
   signal?: AbortSignal
+  /** Asked one time, immediately before SIGKILL. `false` stops the escalation. Default: always yes. */
+  mayKill?: () => boolean
 }
 
 /** Result of {@link stopPidWithEscalation}. */
@@ -200,6 +254,7 @@ export async function stopPidWithEscalation(
     return { stopped: false, reason: `SIGTERM failed for pid ${pid}: ${msg}` }
   }
 
+  if (!alive(pid)) return { stopped: true }
   const termStep = 100
   for (let t = 0; t < stopTimeoutMs; t += termStep) {
     if (!alive(pid)) return { stopped: true }
@@ -209,6 +264,13 @@ export async function stopPidWithEscalation(
       return { stopped: false, reason: "aborted while waiting for SIGTERM exit" }
     }
     if (!alive(pid)) return { stopped: true }
+  }
+
+  if (opts.mayKill?.() === false) {
+    return {
+      stopped: false,
+      reason: `pid ${pid} did not exit after SIGTERM, and SIGKILL is refused`,
+    }
   }
 
   try {
@@ -277,6 +339,11 @@ export function makeBunSocketFetch(
         parsed = await res.json()
       } catch (e) {
         if (callerSignal?.aborted || isAbortTimeoutError(e) || signal.aborted) throw e
+        if (res.status >= 200 && res.status < 300) {
+          throw new Error(`malformed JSON response from helper (status ${res.status})`, {
+            cause: e,
+          })
+        }
         parsed = null
       }
     } catch (e) {
@@ -311,7 +378,7 @@ export const HELPER_PROTOCOL = 3
  * It alone cannot refuse an old helper: {@link judgePing} ignores it when it
  * cannot read the binary. {@link HELPER_PROTOCOL} does that.
  */
-export const HELPER_VERSION = 6
+export const HELPER_VERSION = 7
 
 /** The time limit for an old helper to stop after SIGTERM. */
 export const STOP_TIMEOUT_MS = 2_000
@@ -569,8 +636,6 @@ export interface EnsureDeps {
   lockTimeoutMs?: number
   /** Stale window (ms) for `lockPath`. Default: `DEFAULT_LOCK_STALE_MS`. */
   lockStaleMs?: number
-  /** The time limit of one ping, for the stop wait. Default {@link PING_TIMEOUT_MS}. */
-  pingTimeoutMs?: number
   /**
    * The identity of the helper binary that `spawn` starts (reviews M3 and
    * N1). A current helper with a lower `helperVersion`, or the same version
@@ -599,6 +664,11 @@ export interface EnsureDeps {
    * returns `true` (0 live sibling leases).
    */
   canBootSweep?: () => boolean
+  /**
+   * The pids of the other live processes with a lease on `sock`. While there
+   * is one, an old helper gets SIGTERM but no SIGKILL. Default: none.
+   */
+  otherLivePids?: () => readonly number[]
   /** Read the owning daemon PID from `<sock>.lock` (read-only) for boot sweep. */
   readDaemonPid?: () => number | undefined
   /** Injectable PID liveness probe for boot sweep stop escalation. Default: {@link pidAlive}. */
@@ -659,7 +729,10 @@ function oldHelperText(
 
 /**
  * Stop an old helper that holds the socket. Kill only the pid that its ping
- * gave. Then wait until the socket stops answering.
+ * gave, waiting for actual PID exit and escalating to SIGKILL before returning.
+ *
+ * While another live session has a lease, there is no SIGKILL: after it, the
+ * helper cannot release a mouse button or a modifier that it holds down.
  *
  * @param info - The ping of the old helper. Only its pid gets the signal.
  * @param deps - The effects.
@@ -681,49 +754,41 @@ async function stopOldDaemon(
       error: `${what} and its ping gave no usable pid. Quit the ComputerUseHelper process (Activity Monitor), then try again.`,
     }
   }
-  const kill = deps.kill ?? ((p, s) => void process.kill(p, s))
-  try {
-    kill(pid, "SIGTERM")
-  } catch (e) {
-    // ESRCH: the process stopped between the ping and the kill. Continue.
-    if (errnoCode(e) !== "ESRCH") {
-      const msg = e instanceof Error ? e.message : String(e)
-      return {
-        ok: false,
-        header,
-        error: `${what}. Could not stop it (pid ${pid}): ${msg}. Quit the ComputerUseHelper process (Activity Monitor), then try again.`,
-      }
+  let users: readonly number[] = []
+  const res = await stopPidWithEscalation(pid, {
+    selfPid,
+    mayKill: () => {
+      users = deps.otherLivePids?.() ?? []
+      return users.length === 0
+    },
+    ...(deps.stopTimeoutMs !== undefined ? { stopTimeoutMs: deps.stopTimeoutMs } : {}),
+    ...(deps.killTimeoutMs !== undefined ? { killTimeoutMs: deps.killTimeoutMs } : {}),
+    ...(deps.kill !== undefined ? { kill: deps.kill } : {}),
+    ...(deps.isPidAlive !== undefined ? { isPidAlive: deps.isPidAlive } : {}),
+    ...(deps.wait !== undefined ? { wait: deps.wait } : {}),
+    ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
+  })
+  if (res.stopped) return null
+  if (deps.signal?.aborted) return canceledError()
+  if (users.length > 0) {
+    const names = users.map((p) => `pid ${p}`).join(", ")
+    return {
+      ok: false,
+      header,
+      error: `${what}. It did not stop after SIGTERM (pid ${pid}), and another live session uses it (${names}). Close the other session or run \`cud restart\`, then try again.`,
     }
   }
-  const socketExists = deps.socketExists ?? existsSync
-  const probe = deps.probe ?? (async () => ABSENT)
-  const limit = deps.stopTimeoutMs ?? STOP_TIMEOUT_MS
-  const pingLimit = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
-  const step = 100
-  for (let t = 0; t < limit; t += step) {
-    if (deps.signal?.aborted) return canceledError()
-    try {
-      await waitWithAbort(step, deps.wait, deps.signal)
-    } catch {
-      return canceledError()
+  if (res.reason.includes("still alive")) {
+    return {
+      ok: false,
+      header,
+      error: `${what}. It did not stop after SIGTERM and SIGKILL (pid ${pid}). Quit the ComputerUseHelper process (Activity Monitor), then try again.`,
     }
-    if (!socketExists(deps.sock)) return null
-    let r: ProbeResult
-    try {
-      r = await probe()
-    } catch {
-      if (deps.signal?.aborted) return canceledError()
-      return null
-    }
-    if (r.kind === "absent") return null
-    // A ping with no answer in time: the helper still holds the socket (it
-    // is busy or it stops slowly). Count the ping time against the limit.
-    if (r.kind === "timeout") t += pingLimit
   }
   return {
     ok: false,
     header,
-    error: `${what}. It did not stop in ${formatSeconds(limit)} after SIGTERM (pid ${pid}). Quit the ComputerUseHelper process (Activity Monitor), then try again.`,
+    error: `${what}. Could not stop it (pid ${pid}): ${res.reason}. Quit the ComputerUseHelper process (Activity Monitor), then try again.`,
   }
 }
 
@@ -930,6 +995,9 @@ export async function ensureDaemon(deps: EnsureDeps): Promise<EnsureResult> {
   } catch (e) {
     if (deps.signal?.aborted) return canceledError()
     if (e instanceof SpawnLockBusyError) return busyError(deps)
+    if (e instanceof SpawnLockFileError) {
+      return { ok: false, header: "spawn lock", error: e.message }
+    }
     throw e
   }
   try {

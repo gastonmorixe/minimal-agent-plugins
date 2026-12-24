@@ -78,9 +78,10 @@ enum SecureField {
         r == role || subrole == role
     }
 
-    /// The verdict for one element alone. Chromium can give the secure type in
-    /// the subrole only, so a failed subrole read is not `plain`, but for a
-    /// container it is.
+    /// The verdict for one element alone. `AXSecureTextField` is Apple's
+    /// standard `kAXSecureTextFieldSubrole` (`AXRoleConstants.h:408`) paired
+    /// with `AXTextField`, so a failed subrole read is not `plain`, except for
+    /// a container.
     static func verdict(role: Read, subrole: Read) -> Verdict {
         if isSecure(role: text(role), subrole: text(subrole)) { return .secure }
         guard let r = text(role) else { return .unreadable }
@@ -193,6 +194,72 @@ enum SecureField {
         }
     }
 
+    // MARK: - Keyboard focus
+
+    /// The answer of Accessibility about the element with the keyboard focus.
+    enum FocusAnswer {
+        case element(Kind)
+        case none             // a clear answer: there is no focused element
+        case failed(AXError)  // a timeout or another error: not known
+    }
+
+    /// The decision for keyboard input (`type`, `key`, `keypress`).
+    enum FocusGate {
+        case permit
+        case permitUnchecked  // the result must have `focusUnknown`
+        case refuse([String: Any])
+    }
+
+    /// The warning in the result of an input with `focusUnknown`.
+    static let focusUnknownText = "the helper could not check for a password field"
+
+    /// A focused element with one of these roles is not a field: the real field
+    /// can be in it. A browser gives its web area when it knows no focused
+    /// element in the page.
+    static let focusContainerRoles: Set<String> = topRoles.union([
+        "AXSheet", "AXGroup", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXUnknown",
+    ])
+
+    /// The one rule for keyboard input. Pure.
+    /// No focused element is permitted by choice: global shortcuts and apps with
+    /// a small Accessibility tree need it. `IsSecureEventInputEnabled` is then
+    /// the only guard, in each checkpoint. An error is never "no element".
+    /// - plainEscape: Escape with no modifiers. It types nothing and can close a
+    ///   dialog, so a focused element that is not readable does not stop it.
+    static func keyboardGate(_ answer: FocusAnswer, plainEscape: Bool) -> FocusGate {
+        switch answer {
+        case .none: return .permitUnchecked
+        case .failed(let error): return .refuse(focusReadError(error))
+        case .element(let kind):
+            if kind.verdict == .unreadable, plainEscape { return .permitUnchecked }
+            if let refused = keyboardInputError(kind.verdict) { return .refuse(refused) }
+            return focusContainerRoles.contains(kind.role ?? "") ? .permitUnchecked : .permit
+        }
+    }
+
+    /// The error when the focused element could not be read.
+    private static func focusReadError(_ error: AXError) -> [String: Any] {
+        let advice = error == .cannotComplete
+            ? "The app is busy or does not answer. Try again"
+            : "Ask the user to type it"
+        return ["error": "the focused element could not be read (\(axErrorName(error))), so the helper cannot check for a password field. Keyboard input is blocked. \(advice)",
+                "code": "focus_unreadable"]
+    }
+
+    /// The error for the verdict of a focused element, or nil when input can
+    /// proceed. Refuses `.secure`, `.insideSecure`, and `.unreadable`.
+    static func keyboardInputError(_ v: Verdict) -> [String: Any]? {
+        switch v {
+        case .plain: return nil
+        case .secure, .insideSecure:
+            return ["error": "secure (password) field has keyboard focus. Keyboard input is blocked. Ask the user to type it",
+                    "code": "secure_field"]
+        case .unreadable:
+            return ["error": "cannot check if the focused element is a secure (password) field. Keyboard input is blocked. Try again, or ask the user to type it",
+                    "code": "secure_field"]
+        }
+    }
+
     // MARK: - Action log
 
     static let logRedacted = "<redacted>"
@@ -203,7 +270,7 @@ enum SecureField {
         var out = body
         // An id gives access to an open input session.
         for name in ["inputSession", "session"] { out[name] = nil }
-        if let text = body["text"] { out["text"] = "<redacted \((text as? String)?.count ?? 0) chars>" }
+        if body["text"] != nil { out["text"] = logRedacted }
         for name in ["value", "valueContains"] where body[name] != nil { out[name] = logRedacted }
         if let key = body["key"] {
             let mods = body["modifiers"] as? [String] ?? []

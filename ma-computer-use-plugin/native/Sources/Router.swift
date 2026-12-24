@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 6
+    static let helperVersion = 7
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -110,12 +110,14 @@ enum Router {
         } else if let id = body.string("inputSession") {
             // A read between two inputs of a batch. The session stays open
             // while it runs.
-            switch InputSessionStore.shared.read(id: id, clientGone: clientGone, body: { handleRead(route, body) }) {
+            switch InputSessionStore.shared.read(id: id, clientGone: clientGone, body: {
+                handleRead(route, body, clientGone: clientGone, endsAt: endsAt)
+            }) {
             case .success(let reply): return reply
             case .failure(let stop): result = stopReply(stop)
             }
         } else {
-            return handleRead(route, body)
+            return handleRead(route, body, clientGone: clientGone, endsAt: endsAt)
         }
         Safety.shared.log(route: route, body: rawBody, status: result.status)
         return result
@@ -132,7 +134,9 @@ enum Router {
     }
 
     /// Each route that posts no input. It writes its own log line.
-    private static func handleRead(_ route: String, _ body: Body) -> (status: Int, json: Any) {
+    private static func handleRead(_ route: String, _ body: Body,
+                                   clientGone: @escaping () -> Bool,
+                                   endsAt: TimeInterval) -> (status: Int, json: Any) {
         if route == "perms" {
             let r = Permissions.handle(prompt: body.bool("prompt") ?? false, pane: body.string("pane"))
             return (200, r)
@@ -159,20 +163,23 @@ enum Router {
             let (tp, tw, tcode) = resolveReadTarget(body)
             if let tcode { result = (409, ["error": readTargetError(tcode), "code": tcode]); break }
             var opts = AXService.SnapshotOptions()
-            if let d = body.int("maxDepth") { opts.maxDepth = d }
-            if let n = body.int("maxNodes") { opts.maxNodes = n }
+            if let d = body.int("maxDepth") { opts.maxDepth = min(max(1, d), 50) }
+            if let n = body.int("maxNodes") { opts.maxNodes = min(max(1, n), 5000) }
             if let v = body.bool("visibleOnly") { opts.visibleOnly = v }
             if let f = body.bool("flatten") { opts.flatten = f }
             result = wrap(AXService.snapshot(pid: tp, bundleId: body.string("bundleId"),
-                                             options: opts, windowRoot: tw))
+                                             options: opts, windowRoot: tw,
+                                             clientGone: clientGone, endsAt: endsAt))
         case "find":
             let (fp, fw, fcode) = resolveReadTarget(body)
             if let fcode { result = (409, ["error": readTargetError(fcode), "code": fcode]); break }
+            let findLimit = readLimit(route, body.int("limit"))
             result = wrap(AXService.find(
                 role: body.string("role"), title: body.string("title"),
                 identifier: body.string("identifier"), valueContains: body.string("valueContains"),
                 pid: fp, bundleId: body.string("bundleId"),
-                limit: body.int("limit") ?? 25, windowRoot: fw))
+                limit: findLimit, windowRoot: fw,
+                clientGone: clientGone, endsAt: endsAt))
         case "elementAtPoint":
             guard let x = body.cgFloat("x"), let y = body.cgFloat("y") else {
                 result = (400, ["error": "elementAtPoint requires x and y"]); break
@@ -189,9 +196,10 @@ enum Router {
         case "screenshot":
             result = handleScreenshot(body)
         case "targets":
+            let targetLimit = readLimit(route, body.int("limit"))
             result = wrap(TargetsService.targets(
                 pid: pidArg(body), bundleId: body.string("bundleId"), title: body.string("title"),
-                visibleOnly: body.bool("visibleOnly") ?? true, limit: body.int("limit") ?? 50))
+                visibleOnly: body.bool("visibleOnly") ?? true, limit: targetLimit))
         default:
             result = (404, ["error": "unknown route \(route)"])
         }
@@ -201,6 +209,12 @@ enum Router {
     }
 
     // MARK: - Sub-handlers
+
+    /// The maximum number of matches or windows of a read. `targets` has a high
+    /// one: the window lookup of `wait` (lib/batch.ts) needs the full list.
+    static func readLimit(_ route: String, _ limit: Int?) -> Int {
+        route == "targets" ? min(max(1, limit ?? 50), 10_000) : min(max(1, limit ?? 25), 500)
+    }
 
     /// The 409 when the keys would not go to the target app, else nil. Call it
     /// immediately before the input.

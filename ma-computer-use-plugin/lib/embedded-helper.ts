@@ -108,7 +108,13 @@ export function extractHelper(packageDir: string, deps: ExtractDeps = {}): Extra
   const cache = deps.cache ?? extracted
   const exists = deps.exists ?? existsSync
   const seen = cache.get(packageDir)
-  if (seen !== undefined && exists(seen)) return { ok: true, path: seen }
+  const localOwn = join(packageDir, HELPER_KEY)
+  if (seen !== undefined && exists(seen)) {
+    if (seen === localOwn || !exists(localOwn)) {
+      return { ok: true, path: seen }
+    }
+    cache.delete(packageDir)
+  }
   const execPath = deps.execPath ?? defaultExecPath
   const fallback = deps.embeddedFallback ?? embeddedHelperFor
   try {

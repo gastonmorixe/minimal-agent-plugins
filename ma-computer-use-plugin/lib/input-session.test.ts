@@ -6,6 +6,9 @@
  * @module lib/input-session.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import { type HandlerDeps, runWithDeps } from "../handlers/computer.ts"
@@ -16,6 +19,7 @@ import {
   type SocketFetch,
   type SocketFetchOptions,
 } from "./client.ts"
+import { isInputStop } from "./input-session.ts"
 import { validateToolInput } from "./routes.ts"
 import type { TUIContext, TUIResult } from "./types.ts"
 
@@ -67,6 +71,10 @@ const STOPS: DaemonResponse[] = [
   {
     status: 503,
     body: { ok: false, code: "human_detector_unavailable", error: "cannot watch for user input" },
+  },
+  {
+    status: 409,
+    body: { ok: false, code: "client_gone", error: "the client disconnected" },
   },
 ]
 const codeOf = (r: DaemonResponse | undefined): string =>
@@ -480,6 +488,13 @@ describe("item 9: a wait in a batch", () => {
     })
     expect(finds).toBe(2)
     expect(r.is_error).toBe(false)
+  })
+})
+
+describe("T7: isInputStop recognizes client_gone", () => {
+  test("client_gone is a stop code", () => {
+    expect(isInputStop({ code: "client_gone" })).toBe(true)
+    expect(isInputStop({ code: "other" })).toBe(false)
   })
 })
 

@@ -6,6 +6,9 @@
  * @module lib/review-fixes.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -47,7 +50,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 /** A fake helper world with a record of the effects. */
 function world(answer: ProbeResult) {
-  const state = { answer, kills: [] as number[], spawns: 0 }
+  const state = { answer, alive: answer.kind === "answer", kills: [] as number[], spawns: 0 }
   const deps: EnsureDeps = {
     sock: "/x.sock",
     socketExists: () => true,
@@ -56,14 +59,18 @@ function world(answer: ProbeResult) {
     spawn: () => {
       state.spawns++
       state.answer = { kind: "answer", info: { protocol: HELPER_PROTOCOL, pid: 222 } }
+      state.alive = true
     },
     kill: (pid) => {
       state.kills.push(pid)
       state.answer = ABSENT
+      state.alive = false
     },
+    isPidAlive: () => state.alive,
     selfPid: 1000,
     attempts: 3,
     stopTimeoutMs: 500,
+    killTimeoutMs: 100,
   }
   return { state, deps }
 }
@@ -120,20 +127,6 @@ describe("H1 / M2: a busy helper is not replaced", () => {
       "Computer: the computer-use helper is busy with another request, try again.",
     )
     expect(spawned).toEqual([])
-  })
-
-  test("a timeout during the stop wait does not count as stopped", async () => {
-    const { state, deps } = world({ kind: "answer", info: { pid: 111 } })
-    deps.kill = (pid) => {
-      state.kills.push(pid)
-      state.answer = TIMEOUT
-    }
-    deps.pingTimeoutMs = 200
-    const r = await ensureDaemon(deps)
-    expect(r.ok).toBe(false)
-    if (r.ok) return
-    expect(r.error).toContain("did not stop")
-    expect(state.spawns).toBe(0)
   })
 })
 

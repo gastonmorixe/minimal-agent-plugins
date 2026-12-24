@@ -8,6 +8,9 @@
  * @module lib/binary-identity.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import {
   mkdtempSync,
   readFileSync,
@@ -57,6 +60,7 @@ const NEWER: BinaryIdentity = { ...BIN, mtime: BIN.mtime + 1 }
 function world(answer: PingInfo | null, spawned: PingInfo) {
   const state = {
     answer,
+    alive: answer !== null,
     kills: [] as Array<{ pid: number; signal: string }>,
     spawns: 0,
   }
@@ -68,14 +72,18 @@ function world(answer: PingInfo | null, spawned: PingInfo) {
     spawn: () => {
       state.spawns++
       state.answer = spawned
+      state.alive = true
     },
     kill: (pid, signal) => {
       state.kills.push({ pid, signal })
       state.answer = null
+      state.alive = false
     },
+    isPidAlive: () => state.alive,
     selfPid: 1000,
     attempts: 3,
     stopTimeoutMs: 500,
+    killTimeoutMs: 100,
     binary: BIN,
     oldBinaries: new Set(),
   }
@@ -166,7 +174,7 @@ describe("M3: ensureDaemon compares the binary identity", () => {
     expect(r.error).toContain("a computer-use helper from another build")
     expect(r.error).toContain(`${BIN.path} (1000 bytes, mtime ${BIN.mtime})`)
     expect(r.error).toContain(`this plugin starts ${NEWER.path} (1000 bytes, mtime ${NEWER.mtime})`)
-    expect(r.error).toContain("did not stop in 0.5 s after SIGTERM (pid 111)")
+    expect(r.error).toContain("did not stop after SIGTERM and SIGKILL (pid 111)")
     expect(r.error).not.toContain("needs protocol")
     expect(state.spawns).toBe(0)
   })
@@ -314,10 +322,10 @@ describe("M3 and N1: judgePing, one test for each rule", () => {
   })
 
   test("the default version is HELPER_VERSION", () => {
-    expect(HELPER_VERSION).toBe(6)
+    expect(HELPER_VERSION).toBe(7)
     expect(judgePing({ protocol: 2, helperVersion: 3, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 5, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 6, binary: BIN }, 2, BIN)).toBe("ok")
+    expect(judgePing({ protocol: 2, helperVersion: 6, binary: BIN }, 2, BIN)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: 7, binary: BIN }, 2, BIN)).toBe("ok")
   })
 
   test("a helper with no human detector is refused, also when the binary cannot be read", () => {
@@ -431,7 +439,7 @@ describe("M3: the Swift side", () => {
     const router = src("Router.swift")
     expect(router).toContain(`static let helperVersion = ${HELPER_VERSION}`)
     expect(router).toContain('"helperVersion": helperVersion')
-    expect(src("SelfTest.swift")).toContain('"ping gives helperVersion"')
+    expect(src("SelfTest.swift")).toContain(`"ping gives helperVersion ${HELPER_VERSION}"`)
   })
 
   test("the daemon reads the identity at start, and the selftest checks it", () => {

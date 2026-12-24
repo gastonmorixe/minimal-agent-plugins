@@ -228,6 +228,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
         var shutDown = false
         var observedSince: TimeInterval = 0
         var humanCount: UInt64 = 0
+        var realHumanCount: UInt64 = 0
         var last: HumanEvent?
         /// A session can post input, and no human event came after its wait.
         var armed = false
@@ -324,9 +325,17 @@ final class HumanActivityMonitor: @unchecked Sendable {
             return .failure(error == .permissionMissing ? .permissionMissing : .detectorUnavailable)
         }
         // Quiet time counts only from the moment that the tap can see events.
-        let started = state.withLockUnchecked { s in
+        let started: State? = state.withLockUnchecked { s in
+            if s.shutDown {
+                s.alive = false
+                return nil
+            }
             s.observedSince = clock()
             return s
+        }
+        guard let started else {
+            fresh.stop()
+            return .failure(.detectorUnavailable)
         }
         tap = fresh
         openSessions += 1
@@ -353,6 +362,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
             $0.alive = false
             $0.last = nil
             $0.humanCount = 0
+            $0.realHumanCount = 0
             $0.armed = false
         }
     }
@@ -363,6 +373,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
             // A late callback after the last `end()` must store nothing.
             guard $0.generation == generation, $0.alive else { return nil }
             $0.humanCount &+= 1
+            if kind != .tapDisabled { $0.realHumanCount &+= 1 }
             $0.last = event
             return $0.disarm()
         }
@@ -408,10 +419,11 @@ final class HumanActivityMonitor: @unchecked Sendable {
                                       waitStart: waitStart, now: now)
                 if d == .proceed {
                     session.baseline = s.humanCount
+                    session.realHumanBaseline = s.realHumanCount
                     s.armed = true
                     session.quietResult = s.humanCount != session.countAtBegin
                 }
-                if d == .yield { session.stopped = s.activityStop }
+                if d == .yield { session.stopped = s.activityStop(sinceRealHuman: session.realHumanAtBegin) }
                 return (d, session.stopped)
             }
             switch decision {
@@ -424,9 +436,12 @@ final class HumanActivityMonitor: @unchecked Sendable {
 }
 
 extension HumanActivityMonitor.State {
-    /// The stop for the last event: a blind tap is not proof of a human.
-    fileprivate var activityStop: InputStop {
-        last?.kind == .tapDisabled ? .detectorUnavailable : .yieldedToHuman
+    /// The stop for activity since `sinceRealHuman`. A real human event always
+    /// wins over a later `.tapDisabled` event so a tap timeout never downgrades
+    /// a user yield (409) to detector unavailable (503).
+    fileprivate func activityStop(sinceRealHuman: UInt64) -> InputStop {
+        if realHumanCount != sinceRealHuman { return .yieldedToHuman }
+        return last?.kind == .tapDisabled ? .detectorUnavailable : .yieldedToHuman
     }
 }
 
@@ -439,8 +454,10 @@ final class HumanActivitySession: @unchecked Sendable {
     private let monitor: HumanActivityMonitor
     fileprivate let generation: UInt64
     fileprivate let countAtBegin: UInt64
+    fileprivate let realHumanAtBegin: UInt64
     // The lock `monitor.state` guards these fields.
     fileprivate var baseline: UInt64?
+    fileprivate var realHumanBaseline: UInt64?
     fileprivate var quietResult: Bool?
     fileprivate var stopped: InputStop?
     private var ended = false
@@ -454,6 +471,7 @@ final class HumanActivitySession: @unchecked Sendable {
         self.monitor = monitor
         self.generation = state.generation
         self.countAtBegin = state.humanCount
+        self.realHumanAtBegin = state.realHumanCount
     }
 
     deinit { end() }
@@ -466,7 +484,13 @@ final class HumanActivitySession: @unchecked Sendable {
     fileprivate func brokenStop(_ s: HumanActivityMonitor.State) -> InputStop? {
         if let stopped { return stopped }
         if ended { return .sessionExpired }
-        if s.shutDown || !s.alive || s.generation != generation { stopped = .detectorUnavailable }
+        if s.shutDown || !s.alive || s.generation != generation {
+            // The user can act and the tap can then exit before a checkpoint.
+            // The counts of a different generation tell nothing about this one.
+            let human = s.generation == generation
+                && s.realHumanCount != realHumanBaseline ?? realHumanAtBegin
+            stopped = human ? .yieldedToHuman : .detectorUnavailable
+        }
         return stopped
     }
 
@@ -478,10 +502,19 @@ final class HumanActivitySession: @unchecked Sendable {
         }
     }
 
-    /// The stops that do not come from the tap.
-    fileprivate func environmentStop(clientGone: () -> Bool) -> InputStop? {
+    /// The first stops of each check. The secure input check can wait for the
+    /// main thread, and a shutdown can keep that thread busy. So read the
+    /// shutdown flag first: a caller that holds a key can then release it.
+    private func firstStop(clientGone: () -> Bool) -> InputStop? {
         if clientGone() { return stop(.clientGone) }
+        if let stop = monitor.state.withLockUnchecked({ brokenStop($0) }) { return stop }
         if monitor.secureInputActive() { return stop(.secureInput) }
+        return nil
+    }
+
+    /// The stops that do not come from a human event.
+    fileprivate func environmentStop(clientGone: () -> Bool) -> InputStop? {
+        if let stop = firstStop(clientGone: clientGone) { return stop }
         if !monitor.userSessionActive() { return stop(.detectorUnavailable) }
         return nil
     }
@@ -502,8 +535,7 @@ final class HumanActivitySession: @unchecked Sendable {
     /// Call immediately before each event that the agent posts. Nil means
     /// continue. The human check is last, so it is the nearest to the post.
     func checkpoint(clientGone: () -> Bool) -> InputStop? {
-        if clientGone() { return stop(.clientGone) }
-        if monitor.secureInputActive() { return stop(.secureInput) }
+        if let stop = firstStop(clientGone: clientGone) { return stop }
         if sightCheckDue() {
             // First, so a session that stopped does not wait for a tap that starts.
             if let stop = humanStop() { return stop }
@@ -526,8 +558,10 @@ final class HumanActivitySession: @unchecked Sendable {
     func humanStop() -> InputStop? {
         monitor.state.withLockUnchecked { s in
             if let stop = brokenStop(s) { return stop }
-            guard let baseline else { return .detectorUnavailable }
-            if baseline != s.humanCount { stopped = s.activityStop }
+            guard let baseline, let realHumanBaseline else { return .detectorUnavailable }
+            if baseline != s.humanCount {
+                stopped = s.activityStop(sinceRealHuman: realHumanBaseline)
+            }
             return stopped
         }
     }
@@ -549,7 +583,8 @@ final class HumanActivitySession: @unchecked Sendable {
 extension HumanActivityMonitor {
     static let shared = HumanActivityMonitor(
         makeTap: { EventTapRunner(onHuman: $0, onExit: $1) },
-        secureInputActive: { IsSecureEventInputEnabled() },
+        // CarbonEventsCore.h:3056-3057 marks IsSecureEventInputEnabled() not thread safe.
+        secureInputActive: { onMainSync { IsSecureEventInputEnabled() } },
         userSessionActive: { liveUserSessionActive() },
         inputHeld: { liveInputHeld() })
 }
@@ -592,10 +627,12 @@ private func liveTaps() -> [TapFacts] {
 /// for one start and one stop.
 private final class EventTapRunner: HumanTap, @unchecked Sendable {
     private static let startTimeout: TimeInterval = 2
+    private static let maxConsecutiveDisables = 5
 
     private let onHuman: (HumanInputClass) -> Void
     private let onExit: () -> Void
     private var classifier = HumanClassifier()  // tap thread only
+    private var consecutiveDisables = 0         // tap thread only
 
     private let lock = NSLock()
     private var port: CFMachPort?
@@ -626,25 +663,39 @@ private final class EventTapRunner: HumanTap, @unchecked Sendable {
     var finished: Bool { lock.withLock { ended } }
 
     func ensureEnabled() -> Bool {
-        lock.withLock {
-            guard let port, !stopped else { return false }
-            if CGEvent.tapIsEnabled(tap: port) { return true }
-            CGEvent.tapEnable(tap: port, enable: true)
-            return false
+        let activePort: CFMachPort? = lock.withLock {
+            guard !stopped else { return nil }
+            return port
         }
+        guard let activePort else { return false }
+        if CGEvent.tapIsEnabled(tap: activePort) { return true }
+        guard lock.withLock({ !stopped }) else { return false }
+        CGEvent.tapEnable(tap: activePort, enable: true)
+        return false
     }
 
     func stop() {
-        lock.withLock {
+        let (activePort, activeLoop): (CFMachPort?, CFRunLoop?) = lock.withLock {
             stopped = true
-            // Disable now. The thread releases the port a moment later.
-            if let port { CGEvent.tapEnable(tap: port, enable: false) }
-            guard let runLoop else { return }
-            // A queued block is not lost when the loop does not run yet.
-            CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
-                CFRunLoopStop(runLoop)
-            }
-            CFRunLoopWakeUp(runLoop)
+            return (port, runLoop)
+        }
+        // Perform WindowServer Mach IPC and run loop wake outside `lock`.
+        if let activePort { CGEvent.tapEnable(tap: activePort, enable: false) }
+        guard let activeLoop else { return }
+        // A queued block is not lost when the loop does not run yet.
+        CFRunLoopPerformBlock(activeLoop, CFRunLoopMode.defaultMode.rawValue) {
+            CFRunLoopStop(activeLoop)
+        }
+        CFRunLoopWakeUp(activeLoop)
+    }
+
+    private func stopForFailure() {
+        let (activePort, activeLoop): (CFMachPort?, CFRunLoop?) = lock.withLock {
+            (port, runLoop)
+        }
+        if let activePort { CGEvent.tapEnable(tap: activePort, enable: false) }
+        if let activeLoop {
+            CFRunLoopStop(activeLoop)
         }
     }
 
@@ -670,9 +721,10 @@ private final class EventTapRunner: HumanTap, @unchecked Sendable {
         defer { CFRunLoopRemoveSource(loop, source, .defaultMode) }
         CGEvent.tapEnable(tap: newPort, enable: true)
         let seesAll = TapFacts.sees(liveTaps(), process: getpid(), mask: HumanClassifier.mask)
+        let tapEnabled = CGEvent.tapIsEnabled(tap: newPort)
 
         let started: Bool = lock.withLock {
-            guard !stopped, seesAll, CGEvent.tapIsEnabled(tap: newPort) else { return false }
+            guard !stopped, seesAll, tapEnabled else { return false }
             port = newPort
             runLoop = loop
             return true
@@ -702,7 +754,17 @@ private final class EventTapRunner: HumanTap, @unchecked Sendable {
             now: HumanActivityMonitor.uptime())
         // Record first, so a checkpoint never sees a gap with no notice.
         if let kind { onHuman(kind) }
-        if disabled { _ = ensureEnabled() }
+        if disabled {
+            consecutiveDisables += 1
+            if consecutiveDisables > Self.maxConsecutiveDisables {
+                // Fail closed cleanly by exiting the tap run loop so `onExit()` runs.
+                stopForFailure()
+                return
+            }
+            _ = ensureEnabled()
+        } else {
+            consecutiveDisables = 0
+        }
     }
 }
 

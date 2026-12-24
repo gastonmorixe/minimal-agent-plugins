@@ -13,9 +13,23 @@ import { join } from "node:path"
 
 const HOME = homedir()
 
+/**
+ * Process-level test root set by `tests-preload.ts`. Prevents a test that
+ * passes `env: {}` from falling back to the real Application Support or Logs
+ * folders of the user.
+ */
+function testRootFallback(): string | undefined {
+  const root = process.env.MA_CU_TEST_ROOT
+  return root && root.length > 0 ? root : undefined
+}
+
 /** Directory holding the unix socket + pid file. */
 export function supportDir(env: Record<string, string | undefined> = process.env): string {
-  return env.CUD_DIR ?? join(HOME, "Library", "Application Support", "ma-computer-use")
+  return (
+    env.CUD_DIR ??
+    testRootFallback() ??
+    join(HOME, "Library", "Application Support", "ma-computer-use")
+  )
 }
 
 /** Unix domain socket the Swift daemon listens on and the handler dials. */
@@ -55,12 +69,18 @@ export function daemonLockPathFor(sock: string): string {
 
 /** Daemon log file (stdout+stderr of the helper binary). */
 export function logPath(env: Record<string, string | undefined> = process.env): string {
-  return env.CUD_LOG ?? join(HOME, "Library", "Logs", "ma-computer-use", "daemon.log")
+  if (env.CUD_LOG !== undefined) return env.CUD_LOG
+  const testRoot = testRootFallback()
+  if (testRoot !== undefined) return join(testRoot, "daemon.log")
+  return join(HOME, "Library", "Logs", "ma-computer-use", "daemon.log")
 }
 
 /** Append-only JSONL audit log of every mutating action (written by the daemon). */
 export function actionLogPath(env: Record<string, string | undefined> = process.env): string {
-  return env.CUD_ACTION_LOG ?? join(HOME, "Library", "Logs", "ma-computer-use", "actions.log")
+  if (env.CUD_ACTION_LOG !== undefined) return env.CUD_ACTION_LOG
+  const testRoot = testRootFallback()
+  if (testRoot !== undefined) return join(testRoot, "actions.log")
+  return join(HOME, "Library", "Logs", "ma-computer-use", "actions.log")
 }
 
 /** Kill-switch flag file: when present the daemon refuses mutating actions. */

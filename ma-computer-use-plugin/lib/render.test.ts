@@ -1,3 +1,6 @@
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"

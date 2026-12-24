@@ -6,6 +6,9 @@
  * @module lib/replay-safety.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -24,7 +27,13 @@ import {
   runWithDeps,
 } from "../handlers/computer.ts"
 
-import { HELPER_PROTOCOL, HELPER_VERSION, HelperTimeoutError, type SocketFetch } from "./client.ts"
+import {
+  HELPER_PROTOCOL,
+  HELPER_VERSION,
+  HelperTimeoutError,
+  makeBunSocketFetch,
+  type SocketFetch,
+} from "./client.ts"
 import { withFakeInputSession } from "./fake-input-session.ts"
 import type { ToolRecoveryContext, TUIContext, TUIResult } from "./types.ts"
 
@@ -94,6 +103,47 @@ function expectUnsafeToRepeat(r: ToolResult): void {
   expect(r.content).toContain("Read the state")
 }
 
+describe("focusUnknown of type and key goes to the agent", () => {
+  const text = "the helper could not check for a password field"
+  const answer: SocketFetch = async (route) => ({
+    status: 200,
+    body:
+      route === "snapshot"
+        ? { tree: "x".repeat(40_000) }
+        : { ok: true, typed: 5, focusUnknown: true, anyTextField: text },
+  })
+  const steps: Input[] = [
+    { action: "type", text: "hello" },
+    { action: "key", combo: "cmd+v" },
+  ]
+
+  test("in a single call", async () => {
+    for (const input of steps) {
+      expect(JSON.parse((await run(input, deps(answer))).content)).toMatchObject({
+        focusUnknown: true,
+        anyTextField: text,
+      })
+    }
+  })
+
+  test("in each step of a batch, also when the result is cut", async () => {
+    const sequence = [...steps, { action: "snapshot" }]
+    const r = await run({ action: "batch", sequence }, deps(answer))
+    expect(r.content).toContain("more chars truncated")
+    expect(r.content.match(/"focusUnknown": true/g)).toHaveLength(2)
+    expect(r.content.split(text)).toHaveLength(3)
+  })
+
+  test("a step with no such field stays the same", async () => {
+    const plain = deps(async () => ({ status: 200, body: { ok: true, typed: 5, extra: 1 } }))
+    const r = await run({ action: "batch", sequence: steps }, plain)
+    expect((JSON.parse(r.content) as { results: unknown }).results).toEqual([
+      { index: 0, action: "type", ok: true, summary: "typed 5 chars" },
+      { index: 1, action: "key", ok: true, summary: "ok" },
+    ])
+  })
+})
+
 describe("H-03: a mutating request never gives a recoverable infraError", () => {
   for (const input of MUTATING) {
     test(`${String(input.action)}: helper timeout, alone and in a batch`, async () => {
@@ -101,6 +151,18 @@ describe("H-03: a mutating request never gives a recoverable infraError", () => 
       expectUnsafeToRepeat(await run({ action: "batch", sequence: [input] }, deps(timeoutFetch)))
     })
   }
+
+  test("a mutating request with a malformed 200 answer possibly ran", async () => {
+    const malformed = makeBunSocketFetch(
+      "/x.sock",
+      async () => new Response("{not-json", { status: 200 }),
+    )
+    for (const input of [CLICK, { action: "batch", sequence: [CLICK] }]) {
+      const r = await run(input, deps(malformed))
+      expectUnsafeToRepeat(r)
+      expect(r.content).toContain("malformed JSON response from helper")
+    }
+  })
 
   test("a capture_timeout after a click in a batch keeps the step summaries", async () => {
     const r = await run(

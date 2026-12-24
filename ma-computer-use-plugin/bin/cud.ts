@@ -38,7 +38,14 @@ import {
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { PING_TIMEOUT_MS, readDaemonLockPid, stopPidWithEscalation } from "../lib/client.ts"
+import {
+  binaryIdentityOf,
+  HELPER_PROTOCOL,
+  HELPER_VERSION,
+  judgePing,
+  PING_TIMEOUT_MS,
+  parsePing,
+} from "../lib/client.ts"
 import {
   disabledFlagPath,
   helperApp,
@@ -48,7 +55,8 @@ import {
   spawnLockPath,
   supportDir,
 } from "../lib/paths.ts"
-import { acquireLockWait, pidAlive, SpawnLockBusyError } from "../lib/spawn-lock.ts"
+import { acquireLockWait, SpawnLockBusyError, SpawnLockFileError } from "../lib/spawn-lock.ts"
+import { lockHolder, refusedText, stopScopedDaemon } from "../lib/stop-daemon.ts"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_DIR = dirname(HERE)
@@ -167,17 +175,10 @@ async function ping(sock: string): Promise<Record<string, unknown> | null> {
   }
 }
 
-/** Discover the PID of the daemon bound to `sock` via `/ping` or `<sock>.lock` (read-only). */
-async function findTargetPid(sock: string): Promise<number | undefined> {
-  const info = await ping(sock)
-  if (info && typeof info.pid === "number" && Number.isInteger(info.pid) && info.pid > 1) {
-    return info.pid
-  }
-  const lockPid = readDaemonLockPid(sock)
-  if (lockPid !== undefined && pidAlive(lockPid)) {
-    return lockPid
-  }
-  return undefined
+/** The PID that the daemon at `sock` gives in its `/ping`, or undefined. */
+async function pingPid(sock: string): Promise<number | undefined> {
+  const pid = (await ping(sock))?.pid
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 1 ? pid : undefined
 }
 
 function ensureDirs(logFile: string): void {
@@ -185,10 +186,10 @@ function ensureDirs(logFile: string): void {
   mkdirSync(dirname(logFile), { recursive: true })
 }
 
-function startDaemon(bin: string, logFile: string): void {
+function startDaemon(bin: string, logFile: string): boolean {
   if (!existsSync(bin)) {
     console.error(`helper binary not found at ${bin}\nRun: bun run bin/cud.ts build`)
-    process.exit(1)
+    return false
   }
   ensureDirs(logFile)
   let logFd: number | undefined
@@ -197,55 +198,62 @@ function startDaemon(bin: string, logFile: string): void {
   } catch {
     logFd = undefined
   }
-  const child = spawn(bin, [], {
-    detached: true,
-    stdio: logFd === undefined ? "ignore" : ["ignore", logFd, logFd],
-    env: process.env,
-  })
-  child.on("error", (err) => {
-    console.error(`failed to spawn helper: ${err.message}`)
-  })
-  child.unref()
-  if (logFd !== undefined) closeSync(logFd)
+  try {
+    const child = spawn(bin, [], {
+      detached: true,
+      stdio: logFd === undefined ? "ignore" : ["ignore", logFd, logFd],
+      env: process.env,
+    })
+    child.on("error", (err) => {
+      console.error(`failed to spawn helper: ${err.message}`)
+    })
+    child.unref()
+    return true
+  } finally {
+    if (logFd !== undefined) closeSync(logFd)
+  }
+}
+
+/** Judge a `/ping` body against protocol, helperVersion, and binary identity. */
+function pingVerdict(
+  body: Record<string, unknown> | null,
+  binPath: string,
+): ReturnType<typeof judgePing> | null {
+  if (body === null) return null
+  const info = parsePing({ status: 200, body })
+  if (info === null) return null
+  return judgePing(info, HELPER_PROTOCOL, binaryIdentityOf(binPath), HELPER_VERSION)
 }
 
 /** Wait for the daemon on `sock` to answer `/ping`. */
-async function waitForPing(sock: string, attempts = 12, delayMs = 300): Promise<boolean> {
+async function waitForPing(
+  sock: string,
+  attempts = 12,
+  delayMs = 300,
+): Promise<Record<string, unknown> | null> {
   for (let i = 0; i < attempts; i++) {
     await new Promise((r) => setTimeout(r, delayMs))
-    if ((await ping(sock)) !== null) return true
+    const info = await ping(sock)
+    if (info !== null) return info
   }
-  return false
+  return null
 }
 
-/** Stop the daemon scoped to `sock` (`SIGTERM`, wait, then `SIGKILL`). Does not unlink `sock` before exit. */
-async function stopScopedDaemon(sock: string): Promise<{ ok: boolean; detail: string }> {
-  const pid = await findTargetPid(sock)
-  if (pid === undefined) {
-    return { ok: true, detail: "not running" }
-  }
-  const res = await stopPidWithEscalation(pid)
-  if (!res.stopped) {
-    return { ok: false, detail: res.reason }
-  }
-  return { ok: true, detail: `stopped (pid ${pid})` }
-}
-
-/** Run `fn` while holding `<sock>.spawn.lock` (never `<sock>.lock`). */
-async function withSpawnLock<T>(fn: () => Promise<T>): Promise<T> {
+/** Run `fn` while holding `<sock>.spawn.lock` (never `<sock>.lock`), returning its exit code. */
+async function withSpawnLock(fn: () => Promise<number | void>): Promise<number> {
   const lockFile = spawnLockPath()
   let release: () => void
   try {
     release = await acquireLockWait(lockFile)
   } catch (e) {
-    if (e instanceof SpawnLockBusyError) {
+    if (e instanceof SpawnLockBusyError || e instanceof SpawnLockFileError) {
       console.error(e.message)
-      process.exit(1)
+      return 1
     }
     throw e
   }
   try {
-    return await fn()
+    return (await fn()) ?? 0
   } finally {
     release()
   }
@@ -309,41 +317,71 @@ switch (cmd) {
     break
   }
   case "start": {
-    await withSpawnLock(async () => {
-      if ((await ping(sock)) !== null) {
-        console.log("already running")
-        return
+    const code = await withSpawnLock(async () => {
+      const existing = await ping(sock)
+      if (existing !== null) {
+        const verdict = pingVerdict(existing, bin)
+        if (verdict === "ok") {
+          console.log("already running")
+          return 0
+        }
+        console.error(`running helper is outdated (${verdict ?? "invalid ping"}). Run: cud restart`)
+        return 1
       }
-      startDaemon(bin, logFile)
-      const up = await waitForPing(sock)
-      console.log(up ? "started" : "failed to start; check logs (cud logs)")
-      if (!up) process.exit(1)
+      if (!startDaemon(bin, logFile)) return 1
+      const started = await waitForPing(sock)
+      const verdict = pingVerdict(started, bin)
+      if (verdict === "ok") {
+        console.log("started")
+        return 0
+      }
+      console.error(
+        started === null
+          ? "failed to start. Check logs (cud logs)"
+          : `started helper is outdated (${verdict ?? "invalid ping"}). Check logs (cud logs)`,
+      )
+      return 1
     })
+    if (code !== 0) process.exit(code)
     break
   }
   case "stop": {
-    await withSpawnLock(async () => {
-      const res = await stopScopedDaemon(sock)
-      if (!res.ok) {
+    const code = await withSpawnLock(async () => {
+      const res = await stopScopedDaemon(sock, { pingPid })
+      if (res.kind === "failed" || res.kind === "refused") {
         console.error(`failed to stop: ${res.detail}`)
-        process.exit(1)
+        return 1
       }
       console.log(res.detail)
+      return 0
     })
+    if (code !== 0) process.exit(code)
     break
   }
   case "restart": {
-    await withSpawnLock(async () => {
-      const stopRes = await stopScopedDaemon(sock)
-      if (!stopRes.ok) {
+    const code = await withSpawnLock(async () => {
+      const stopRes = await stopScopedDaemon(sock, { pingPid })
+      if (stopRes.kind === "failed") {
         console.error(`failed to stop existing daemon: ${stopRes.detail}`)
-        process.exit(1)
+        return 1
       }
-      startDaemon(bin, logFile)
-      const up = await waitForPing(sock)
-      console.log(up ? "restarted" : "failed to restart; check logs (cud logs)")
-      if (!up) process.exit(1)
+      // An old lock file with a reused pid must not block a new helper.
+      if (stopRes.kind === "refused") console.error(stopRes.detail)
+      if (!startDaemon(bin, logFile)) return 1
+      const started = await waitForPing(sock)
+      const verdict = pingVerdict(started, bin)
+      if (verdict === "ok") {
+        console.log("restarted")
+        return 0
+      }
+      console.error(
+        started === null
+          ? "failed to restart. Check logs (cud logs)"
+          : `restarted helper is outdated (${verdict ?? "invalid ping"}). Check logs (cud logs)`,
+      )
+      return 1
     })
+    if (code !== 0) process.exit(code)
     break
   }
   case "status": {
@@ -353,9 +391,13 @@ switch (cmd) {
       console.log(JSON.stringify(info, null, 2))
       break
     }
-    const lockPid = readDaemonLockPid(sock)
-    if (lockPid !== undefined && pidAlive(lockPid)) {
-      console.log(`unresponsive (pid ${lockPid} holds ${sock}.lock, /ping timed out)`)
+    const holder = lockHolder(sock)
+    if (holder.kind === "daemon") {
+      console.log(`unresponsive (pid ${holder.pid} holds ${sock}.lock, /ping timed out)`)
+      process.exit(1)
+    }
+    if (holder.kind === "refused") {
+      console.log(refusedText(sock, holder.pid))
       process.exit(1)
     }
     console.log("not running")

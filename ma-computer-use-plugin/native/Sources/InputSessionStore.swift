@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -274,6 +275,10 @@ final class InputSessionStore: @unchecked Sendable {
     /// Stop all input and release the button. Call it before the helper exits. It
     /// waits, `shutdownWait` maximum, until no input body runs, so a body can
     /// release its key and its modifiers.
+    ///
+    /// Do not call it on the main thread while the main queue can still run: a
+    /// body that waits for the main queue cannot release its key in that time.
+    /// `AppShutdown` calls it on a different queue.
     func shutDown() {
         let all: [String: Entry] = lock.withLock {
             closed = true
@@ -283,6 +288,8 @@ final class InputSessionStore: @unchecked Sendable {
         monitor.shutDown()
         held.close()
         // A body that starts after this gets a stop at its first checkpoint.
+        // Wait on the main thread too. A body that waits for the main queue then
+        // makes a stall of `shutdownWait` maximum.
         _ = bodies.wait(timeout: .now() + Self.shutdownWait)
         // `end()` can wait for a tap that starts. Do not delay the exit for it.
         schedule(0) { for entry in all.values { entry.session.end() } }
@@ -418,6 +425,92 @@ final class InputSessionStore: @unchecked Sendable {
     }
 }
 
+// MARK: - App shutdown
+
+/// Stops the app one time for a signal, an idle exit, a lost socket and a quit,
+/// also when they come together. The work runs on `queue`, so the main thread
+/// stays free for a request that waits for it. Thread safe.
+final class AppShutdown: @unchecked Sendable {
+    private enum Phase { case idle, working, finished }
+
+    private let queue: DispatchQueue
+    private let limit: TimeInterval
+    private let work: (String) -> Void
+    private let lock = NSLock()
+    private var phase = Phase.idle
+    /// AppKit waits for the reply to a quit. Only the main thread uses it.
+    private var quitWaits = false
+
+    /// - limit: the exit continues after this time, also when `work` still runs.
+    init(queue: DispatchQueue, limit: TimeInterval = 1, work: @escaping (_ reason: String) -> Void) {
+        self.queue = queue
+        self.limit = limit
+        self.work = work
+    }
+
+    /// True after the work, or after `limit`.
+    var finished: Bool { lock.withLock { phase == .finished } }
+
+    /// Start the shutdown. It does not block. Only the first call has an effect.
+    func start(reason: String) {
+        let first: Bool = lock.withLock {
+            guard phase == .idle else { return false }
+            phase = .working
+            return true
+        }
+        guard first else { return }
+        queue.async {
+            self.work(reason)
+            self.finish()
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit) { self.finish() }
+    }
+
+    /// The answer to `applicationShouldTerminate`. After `.terminateLater`,
+    /// `finish()` always replies, because a quit with no reply blocks a logout.
+    @MainActor func quit() -> NSApplication.TerminateReply {
+        if finished { return .terminateNow }
+        quitWaits = true
+        start(reason: "quit")
+        return .terminateLater
+    }
+
+    private func finish() {
+        let first: Bool = lock.withLock {
+            defer { phase = .finished }
+            return phase != .finished
+        }
+        guard first else { return }
+        // Not `DispatchQueue.main.async`: AppKit runs a nested run loop in the
+        // modal panel mode while a quit waits, and the main queue does not run
+        // again inside one of its own blocks.
+        let modes = [RunLoop.Mode.common.rawValue, RunLoop.Mode.modalPanel.rawValue] as CFArray
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), modes) {
+            MainActor.assumeIsolated {
+                if self.quitWaits {
+                    NSApplication.shared.reply(toApplicationShouldTerminate: true)
+                } else {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+        // For a run loop that did not start, or a main thread that is busy.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { exit(0) }
+    }
+}
+
+/// `NSApplication.delegate` is weak, so the caller must keep this object.
+final class QuitDelegate: NSObject, NSApplicationDelegate {
+    private let shutdown: AppShutdown
+
+    init(_ shutdown: AppShutdown) { self.shutdown = shutdown }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        shutdown.quit()
+    }
+}
+
 // MARK: - Live objects
 
 #if !HUMAN_ACTIVITY_NO_TAP
@@ -436,8 +529,7 @@ extension HeldButton {
     private static func upEvent(_ button: CGMouseButton, at point: CGPoint) -> CGEvent? {
         let type: CGEventType = button == .right ? .rightMouseUp
             : (button == .center ? .otherMouseUp : .leftMouseUp)
-        let source = CGEventSource(stateID: .hidSystemState)
-        source?.userData = agentEventTag
+        let source = EventSuppression.sharedSource
         let up = CGEvent(mouseEventSource: source, mouseType: type,
                          mouseCursorPosition: point, mouseButton: button)
         // Also when `source` is nil: a held button is worse than a self-yield.

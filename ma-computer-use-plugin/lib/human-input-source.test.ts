@@ -5,6 +5,9 @@
  * @module lib/human-input-source.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -30,7 +33,7 @@ describe("each event that the agent posts", () => {
       const name = /(\w+)\.post\(tap: tap\)/.exec(line)?.[1]
       if (name === undefined) return
       posts += 1
-      if (name === "up" || name === "modifiersUp") return
+      if (name === "up" || name === "modifiersUp" || name === "modUp") return
       // At most the start of a HeldButton closure can be between the two.
       const before = input.slice(Math.max(0, i - 5), i)
       const check = before.findLastIndex((l) => l.startsWith("guard call.checkpoint() == nil"))
@@ -46,18 +49,26 @@ describe("each event that the agent posts", () => {
 
   test("a release has no checkpoint between it and its down", () => {
     const code = input.join("\n")
-    expect(code.match(/down\.post\(tap: tap\)\nup\.post\(tap: tap\)/g)).toHaveLength(2)
+    const pairs = code.match(/down\.post\(tap: tap\)\nup\.post\(tap: tap\)/g) ?? []
+    expect(pairs).toHaveLength(2)
   })
 
   test("only InputService and the release of HeldButton post events, with the tag", () => {
-    for (const file of readdirSync(SOURCES).filter((f) => f.endsWith(".swift"))) {
+    const files = readdirSync(SOURCES).filter((f) => f.endsWith(".swift"))
+    for (const file of files) {
       if (file === "InputService.swift" || file === "InputSessionStore.swift") continue
       expect(swift(file), file).not.toMatch(/\.post\(tap:|CGEventPost|postToPid/)
     }
     expect(swift("InputSessionStore.swift").match(/\.post\(tap:/g)).toHaveLength(1)
-    const service = swift("InputService.swift")
-    expect(service.match(/CGEventSource\(stateID/g)).toHaveLength(1)
-    expect(service).toContain("source?.userData = agentEventTag")
+    for (const file of files) {
+      if (file === "EventSuppression.swift" || file.endsWith("SelfTest.swift")) continue
+      expect(swift(file), file).not.toMatch(/CGEventSource\(stateID/)
+    }
+    const suppression = swift("EventSuppression.swift")
+    expect(suppression.match(/CGEventSource\(stateID:/g)).toHaveLength(1)
+    expect(suppression).toContain("userData = agentEventTag")
+    expect(swift("InputService.swift")).toContain("EventSuppression.sharedSource")
+    expect(swift("InputSessionStore.swift")).toContain("EventSuppression.sharedSource")
   })
 })
 
@@ -68,7 +79,7 @@ describe("a held button", () => {
       code.indexOf("static func click("),
       code.indexOf("static func mouseDown("),
     )
-    const guard = click.indexOf("if HeldButton.shared.isHeld(by: call.owner)")
+    const guard = click.indexOf("if HeldButton.shared.isHeld()")
     expect(guard).toBeGreaterThan(0)
     expect(guard).toBeLessThan(click.indexOf(".post(tap: tap)"))
   })
@@ -111,22 +122,23 @@ describe("the helper exit", () => {
   test("releases the input when AppKit terminates the helper", () => {
     const main = lines("main.swift").join("\n")
     expect(main).toMatch(
-      /forName: NSApplication\.willTerminateNotification, object: nil, queue: nil\n\) \{ _ in\nInputSessionStore\.shared\.shutDown\(\)/,
+      /forName: NSApplication\.willTerminateNotification, object: nil, queue: nil\n\) \{ _ in\nif !appShutdown\.finished \{ InputSessionStore\.shared\.shutDown\(\) \}/,
     )
     expect(main.indexOf("willTerminateNotification")).toBeLessThan(main.indexOf("app.run()"))
   })
 
   test("releases the input before each other step", () => {
-    const main = swift("main.swift")
-    const release = main.indexOf("InputSessionStore.shared.shutDown()")
-    expect(release).toBeGreaterThan(main.lastIndexOf("shutdownLock.unlock()"))
-    for (const later of [
-      "terminateActiveWorker()",
-      "srv?.stop()",
-      "terminate(nil)\n",
-      "exit(0)\n    }",
-    ]) {
-      expect(main.lastIndexOf(later), later).toBeGreaterThan(release)
+    const main = lines("main.swift").join("\n")
+    const work = /let appShutdown = AppShutdown\(.*\n([\s\S]*?)\n\}/.exec(main)?.[1] ?? ""
+    const release = work.indexOf("InputSessionStore.shared.shutDown()")
+    expect(release).toBeGreaterThan(0)
+    for (const later of ["terminateActiveWorker()", "serverRef?.stop()"]) {
+      expect(work.indexOf(later), later).toBeGreaterThan(release)
     }
+    // Only AppShutdown ends the app, after this work.
+    expect(main).not.toContain("terminate(nil)")
+    expect(lines("InputSessionStore.swift").join("\n")).toContain(
+      "self.work(reason)\nself.finish()",
+    )
   })
 })

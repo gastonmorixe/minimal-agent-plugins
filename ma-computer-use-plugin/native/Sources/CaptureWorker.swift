@@ -206,13 +206,15 @@ enum SCKWorkerClient {
             let errSem = DispatchSemaphore(value: 0)
 
             DispatchQueue.global(qos: .userInitiated).async {
-                outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                let data = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
                 try? stdoutPipe.fileHandleForReading.close()
+                outBox.set(data)
                 outSem.signal()
             }
             DispatchQueue.global(qos: .utility).async {
-                errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                let data = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
                 try? stderrPipe.fileHandleForReading.close()
+                errBox.set(data)
                 errSem.signal()
             }
 
@@ -220,7 +222,7 @@ enum SCKWorkerClient {
             do {
                 try stdinPipe.fileHandleForWriting.write(contentsOf: reqBytes)
             } catch {
-                // Worker may have exited early; continue to reap and inspect output.
+                // Worker may have exited early. Continue to reap and inspect output.
             }
             try? stdinPipe.fileHandleForWriting.close()
 
@@ -232,8 +234,12 @@ enum SCKWorkerClient {
                     _ = kill(childPid, SIGKILL)
                 }
                 proc.waitUntilExit()
-                _ = outSem.wait(timeout: .now() + .milliseconds(500))
-                _ = errSem.wait(timeout: .now() + .milliseconds(500))
+                if outSem.wait(timeout: .now() + .milliseconds(500)) == .timedOut {
+                    try? stdoutPipe.fileHandleForReading.close()
+                }
+                if errSem.wait(timeout: .now() + .milliseconds(500)) == .timedOut {
+                    try? stderrPipe.fileHandleForReading.close()
+                }
                 DaemonState.shared.recordCaptureTimeout()
                 let secs = Geometry.jsonNumber(Double(timeoutMs) / 1000.0)
                 return (200, [
@@ -245,15 +251,22 @@ enum SCKWorkerClient {
             }
 
             proc.waitUntilExit()
-            _ = outSem.wait(timeout: .now() + .seconds(2))
-            _ = errSem.wait(timeout: .now() + .seconds(2))
+            let outDone = outSem.wait(timeout: .now() + .seconds(2)) == .success
+            let errDone = errSem.wait(timeout: .now() + .seconds(2)) == .success
+            if !outDone { try? stdoutPipe.fileHandleForReading.close() }
+            if !errDone { try? stderrPipe.fileHandleForReading.close() }
 
-            guard let wrapper = Json.parseObject(outBox.data),
+            let outData = outDone ? outBox.get() : Data()
+            let errData = errDone ? errBox.get() : Data()
+            guard outDone,
+                  let wrapper = Json.parseObject(outData),
                   let status = (wrapper["status"] as? NSNumber)?.intValue,
                   let json = wrapper["json"] as? [String: Any] else {
-                let errText = String(data: errBox.data, encoding: .utf8)?
+                let errText = String(data: errData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let suffix = errText.isEmpty ? "" : ": \(String(errText.prefix(300)))"
+                let suffix = !outDone
+                    ? ": stdout drain timed out"
+                    : (errText.isEmpty ? "" : ": \(String(errText.prefix(300)))")
                 return (200, [
                     "ok": false,
                     "error": "capture worker exited with status \(proc.terminationStatus)\(suffix)",
@@ -276,8 +289,17 @@ enum SCKWorkerClient {
         DaemonState.shared.setActiveWorkerPid(pid)
     }
 
-    private final class DataBox {
-        var data = Data()
+    private final class DataBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = Data()
+
+        func set(_ data: Data) {
+            lock.withLock { value = data }
+        }
+
+        func get() -> Data {
+            lock.withLock { value }
+        }
     }
 }
 
@@ -285,7 +307,7 @@ enum SCKWorkerClient {
 enum CaptureWorker {
     static func runWorkerMode() -> Int32 {
         signal(SIGPIPE, SIG_IGN)
-        let input = FileHandle.standardInput.readDataToEndOfFile()
+        let input = (try? FileHandle.standardInput.readToEnd()) ?? Data()
         guard let req = Json.parseObject(input),
               let op = req["op"] as? String else {
             writeResult(status: 400, json: ["ok": false, "error": "invalid worker request"])

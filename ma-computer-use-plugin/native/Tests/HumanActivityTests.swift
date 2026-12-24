@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -77,6 +78,8 @@ private final class Rig {
     var tap: FakeTap?
     var startError: HumanActivityError?
     var secure = false
+    /// Read `secure` on the main queue, as the helper does.
+    var mainHop = false
     var userActive = true
     var inputHeld = false
     var onSleep: () -> Void = {}
@@ -97,7 +100,10 @@ private final class Rig {
         },
         clock: { [unowned self] in now },
         sleep: { [unowned self] in now += $0; onSleep() },
-        secureInputActive: { [unowned self] in secure },
+        secureInputActive: { [unowned self] in
+            if mainHop, !Thread.isMainThread { return DispatchQueue.main.sync { secure } }
+            return secure
+        },
         userSessionActive: { [unowned self] in userActive },
         inputHeld: { [unowned self] in inputHeld })
 
@@ -161,6 +167,8 @@ enum HumanActivityTests {
     static func main() {
         let args = CommandLine.arguments
         if args.count == 3, args[1] == "--peer" { exit(peerServer(path: args[2])) }
+        if args.count == 3, args[1] == "--quit" { quitProbe(args[2]) }
+        if args.count == 2, args[1] == "--json" { jsonProbe() }
         classifier()
         policy()
         sessions()
@@ -179,6 +187,12 @@ enum HumanActivityTests {
         socket()
         lostReader()
         blindStep()
+        shutdownDuringTapStartStopsFreshTap()
+        humanEventThenTapDisabledYieldsToHuman()
+        humanEventThenTapExitYieldsToHuman()
+        mainThreadShutdown()
+        quits()
+        json()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -669,16 +683,23 @@ enum HumanActivityTests {
         let queue = DispatchQueue(label: "test.timer")
         let tapThread = DispatchSpecificKey<Bool>()
         queue.setSpecific(key: tapThread, value: true)
+        let raceLock = NSLock()
         var tap: FakeTap?
         var downs = 0, ups = 0, wrongQueue = 0, held = 0
         let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
-                                     makeTap: { tap = FakeTap($0, $1); return tap! }, secureInputActive: { false },
+                                     makeTap: {
+                                         let t = FakeTap($0, $1)
+                                         raceLock.withLock { tap = t }
+                                         return t
+                                     }, secureInputActive: { false },
                                      userSessionActive: { true }, inputHeld: { false })
         var inBody = false
         let b = HeldButton { _ in
             { _ in
-                ups += 1
-                if !inBody, DispatchQueue.getSpecific(key: tapThread) != true { wrongQueue += 1 }
+                raceLock.withLock {
+                    ups += 1
+                    if !inBody, DispatchQueue.getSpecific(key: tapThread) != true { wrongQueue += 1 }
+                }
             }
         }
         let store = InputSessionStore(monitor: m, held: b, clock: HumanActivityMonitor.uptime,
@@ -686,21 +707,33 @@ enum HumanActivityTests {
         for _ in 0..<500 {
             guard case .success(let o) = store.begin(clientGone: { false }) else { return check("N2 race begin", false) }
             DispatchQueue.concurrentPerform(iterations: 2) { i in
-                if i == 0 { tap?.onHuman(.click); return }
-                inBody = true
+                if i == 0 {
+                    let currentTap = raceLock.withLock { tap }
+                    currentTap?.onHuman(.click)
+                    return
+                }
+                raceLock.withLock { inBody = true }
                 _ = store.input(id: o.id, needsSameFocus: false, clientGone: { false }) { call in
                     guard call.checkpoint() == nil else { return }
-                    _ = b.press(owner: call.owner, button: .left, at: .zero) { downs += 1; return true }
+                    _ = b.press(owner: call.owner, button: .left, at: .zero) {
+                        raceLock.withLock { downs += 1 }
+                        return true
+                    }
                 }
-                inBody = false
+                raceLock.withLock { inBody = false }
             }
             let limit = HumanActivityMonitor.uptime() + 0.5
-            while queue.sync(execute: { downs != ups }), HumanActivityMonitor.uptime() < limit { usleep(200) }
-            if downs != ups { held += 1; downs = ups }
+            while queue.sync(execute: { raceLock.withLock { downs != ups } }),
+                  HumanActivityMonitor.uptime() < limit { usleep(200) }
+            raceLock.withLock {
+                if downs != ups { held += 1; downs = ups }
+            }
             store.end(id: o.id)
         }
-        check("N2 no button stays down after a race", held == 0)
-        check("N2 never on a different thread", wrongQueue == 0)
+        let finalHeld = raceLock.withLock { held }
+        let finalWrongQueue = raceLock.withLock { wrongQueue }
+        check("N2 no button stays down after a race", finalHeld == 0)
+        check("N2 never on a different thread", finalWrongQueue == 0)
         check("N2 the race opens and closes the tap", FakeTap.running == 0)
     }
 
@@ -710,6 +743,17 @@ enum HumanActivityTests {
             let start = HumanActivityMonitor.uptime()
             body()
             return HumanActivityMonitor.uptime() - start
+        }
+        let bg = DispatchQueue(label: "test.shutdown")
+        // `DispatchQueue.sync` executes on the calling (main) thread as an optimization;
+        // use `async` + semaphore so `shutDown()` genuinely runs off the main thread.
+        func runOffMain(_ body: @escaping () -> Void) {
+            let done = DispatchSemaphore(value: 0)
+            bg.async {
+                body()
+                done.signal()
+            }
+            done.wait()
         }
         for batch in [true, false] {
             let r = Rig()
@@ -728,7 +772,7 @@ enum HumanActivityTests {
                 ended.signal()
             }
             started.wait()
-            r.store.shutDown()
+            runOffMain { r.store.shutDown() }
             check("N3 shutdown waits for the key up, batch \(batch)", lock.withLock { keyUp })
             ended.wait()
             r.advance(0)
@@ -747,15 +791,35 @@ enum HumanActivityTests {
             ended.signal()
         }
         started.wait()
-        let t = timed { r.store.shutDown() }
+        let t = timed { runOffMain { r.store.shutDown() } }
         check("N3 a stuck body delays the exit 200 ms maximum", t >= 0.19 && t < 0.3)
         finish.signal()
         ended.wait()
         r.advance(0)
 
+        // On the main thread too: the button comes up, and the stall has a limit.
+        let mainRig = Rig()
+        let mainId = mainRig.openBatch()
+        _ = mainRig.down(mainId)
+        let mainStarted = DispatchSemaphore(value: 0), mainFinish = DispatchSemaphore(value: 0), mainEnded = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            _ = mainRig.store.input(id: mainId, needsSameFocus: false, clientGone: { false }) { _ in
+                mainStarted.signal()
+                mainFinish.wait()
+            }
+            mainEnded.signal()
+        }
+        mainStarted.wait()
+        let mainElapsed = timed { mainRig.store.shutDown() }
+        check("S1 a stuck body stalls a main-thread shutdown 200 ms maximum",
+              Thread.isMainThread && mainElapsed >= 0.19 && mainElapsed < 0.3 && mainRig.ups.count == 1)
+        mainFinish.signal()
+        mainEnded.wait()
+        mainRig.advance(0)
+
         r = Rig()
         _ = r.openBatch()
-        check("N3 no wait with no body", timed { r.store.shutDown() } < 0.05)
+        check("N3 no wait with no body", timed { runOffMain { r.store.shutDown() } } < 0.05)
         r.advance(0)
         check("N3 the tap stops after shutdown", FakeTap.running == 0)
 
@@ -770,7 +834,7 @@ enum HumanActivityTests {
             begun.signal()
         }
         starting.wait()
-        check("N3 a tap start does not delay the exit", timed { slow.store.shutDown() } < 0.3)
+        check("N3 a tap start does not delay the exit", timed { runOffMain { slow.store.shutDown() } } < 0.3)
         begun.wait()
         slow.advance(0)
     }
@@ -874,6 +938,221 @@ enum HumanActivityTests {
             }
             check("\(name): the session ends", FakeTap.running == 0)
         }
+    }
+
+    /// S8: shutting down while `tap.start()` runs must stop the fresh tap and
+    /// fail closed with `.detectorUnavailable`.
+    static func shutdownDuringTapStartStopsFreshTap() {
+        let r = Rig()
+        r.onStart = { r.monitor.shutDown() }
+        if case .failure(.detectorUnavailable) = r.monitor.begin() {
+            check("S8 shutdown during tap start returns detectorUnavailable", true)
+        } else {
+            check("S8 shutdown during tap start returns detectorUnavailable", false)
+        }
+        check("S8 shutdown during tap start stops fresh tap", FakeTap.running == 0)
+    }
+
+    /// S8: a real human event followed by `.tapDisabled` must keep yielding to
+    /// human (409), not downgrade to detector unavailable (503).
+    static func humanEventThenTapDisabledYieldsToHuman() {
+        let r = Rig()
+        let s = r.open()
+        check("S8 quiet before move+disabled", s.quiet() == ready)
+        r.tap?.onHuman(.move)
+        r.tap?.onHuman(.tapDisabled)
+        check("S8 human event then tapDisabled yields to human", s.humanStop() == .yieldedToHuman)
+        s.end()
+
+        let r2 = Rig()
+        let s2 = r2.open()
+        check("S8 quiet before disabled only", s2.quiet() == ready)
+        r2.tap?.onHuman(.tapDisabled)
+        check("S8 tapDisabled alone is detectorUnavailable", s2.humanStop() == .detectorUnavailable)
+        s2.end()
+    }
+
+    /// C2: the tap exits after a human event and before the next checkpoint.
+    static func humanEventThenTapExitYieldsToHuman() {
+        var r = Rig()
+        var s = r.open()
+        _ = s.quiet()
+        r.tap?.onHuman(.move)
+        for _ in 0..<6 { r.tap?.onHuman(.tapDisabled) }
+        r.tap?.onExit()
+        check("C2 a human event then a tap exit yields to human", s.check() == .yieldedToHuman)
+        s.end()
+
+        r = Rig()
+        s = r.open()
+        r.onSleep = { r.tap?.onHuman(.key); r.tap?.onExit() }
+        check("C2 the same in the quiet wait", s.quiet() == .stop(.yieldedToHuman))
+        s.end()
+
+        r = Rig()
+        s = r.open()
+        _ = s.quiet()
+        r.tap?.onExit()
+        let next = r.open()
+        _ = next.quiet()
+        r.tap?.onHuman(.key)
+        check("C2 an event of a new tap is not for an old session", s.check() == .detectorUnavailable)
+        s.end()
+        next.end()
+    }
+
+    /// Hold a key on a different thread as `keyPress` does: a stop check each
+    /// 20 ms, and the check uses the main queue.
+    private final class HeldKey: @unchecked Sendable {
+        private let lock = NSLock()
+        private var down = false
+        private var up = false
+        private var ended = false
+        var isDown: Bool { lock.withLock { down } }
+        var isUp: Bool { lock.withLock { up } }
+        var isEnded: Bool { lock.withLock { ended } }
+
+        init(_ r: Rig) {
+            let id = r.openBatch()
+            r.mainHop = true
+            Thread.detachNewThread {
+                _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+                    guard call.checkpoint() == nil else { return }
+                    self.lock.withLock { self.down = true }
+                    repeat { usleep(20_000) } while call.checkpoint() == nil
+                    self.lock.withLock { self.up = true }
+                }
+                self.lock.withLock { self.ended = true }
+            }
+        }
+    }
+
+    /// Run the main queue until `done`, 5 s maximum.
+    static func runMain(until done: () -> Bool) {
+        let limit = HumanActivityMonitor.uptime() + 5
+        while !done(), HumanActivityMonitor.uptime() < limit {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
+        }
+    }
+
+    /// C1: the main queue does not run again after this shutdown.
+    static func mainThreadShutdown() {
+        let r = Rig()
+        let key = HeldKey(r)
+        runMain { key.isDown }
+        let start = HumanActivityMonitor.uptime()
+        r.store.shutDown()
+        let elapsed = HumanActivityMonitor.uptime() - start
+        check("C1 a main-thread shutdown waits for the key up", key.isDown && key.isUp)
+        check("C1 the wait ends with the key up", elapsed < 0.19)
+        runMain { key.isEnded }
+        r.advance(0)
+    }
+
+    /// Run this binary again with `arguments`. Gives its output, exit code and time.
+    private static func child(_ arguments: [String]) -> (out: String, code: Int32, time: TimeInterval) {
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        let start = HumanActivityMonitor.uptime()
+        guard (try? process.run()) != nil else { return ("no start", -1, 0) }
+        let limit = DispatchWorkItem { kill(process.processIdentifier, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: limit)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        limit.cancel()
+        return (String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+                process.terminationStatus, HumanActivityMonitor.uptime() - start)
+    }
+
+    /// C1: a real AppKit quit in a child process, with no event tap and no post.
+    static func quits() {
+        for name in ["held", "slow", "together"] {
+            let r = child(["--quit", name])
+            check("C1 quit, \(name): one shutdown, key up, reply [\(r.out)] exit \(r.code)",
+                  r.out == "works 1, key up true" && r.code == 0)
+            check("C1 quit, \(name): ends in time, \(r.time) s", r.time < 3)
+        }
+    }
+
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func add() { lock.withLock { n += 1 } }
+        var value: Int { lock.withLock { n } }
+    }
+
+    /// The line comes from `willTerminate`. The timer of `AppShutdown` that calls
+    /// `exit(0)` prints nothing, so a missing reply gives no line.
+    @MainActor static func quitProbe(_ name: String) -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let rig = Rig()
+        let key = HeldKey(rig)
+        let works = Count()
+        let queue = DispatchQueue(label: "test.quit")
+        let shutdown = AppShutdown(queue: queue, limit: name == "slow" ? 0.3 : 1) { _ in
+            works.add()
+            rig.store.shutDown()
+            if name == "slow" { sleep(5) }
+            if name == "together" { usleep(50_000) }
+        }
+        let delegate = QuitDelegate(shutdown)
+        app.delegate = delegate
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in
+            print("works \(works.value), key up \(key.isUp)")
+            fflush(stdout)
+        }
+        let sources = [SIGTERM, SIGINT].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
+            source.setEventHandler { shutdown.start(reason: "signal") }
+            source.resume()
+            return source
+        }
+        RunLoop.main.add(Timer(timeInterval: 0.01, repeats: true) { timer in
+            guard key.isDown else { return }
+            timer.invalidate()
+            // The key thread now waits for the main queue.
+            usleep(60_000)
+            if name == "together" {
+                kill(getpid(), SIGTERM)
+                kill(getpid(), SIGINT)
+                DispatchQueue.concurrentPerform(iterations: 4) { _ in shutdown.start(reason: "idle") }
+                // A second quit while the first one waits for its reply.
+                RunLoop.main.add(Timer(timeInterval: 0.01, repeats: false) { _ in
+                    MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+                }, forMode: .modalPanel)
+            }
+            MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+        }, forMode: .common)
+        withExtendedLifetime((delegate, observer, sources)) { app.run() }
+        exit(3)
+    }
+
+    /// C3: in a child process, because the defect aborts the process.
+    static func json() {
+        let r = child(["--json"])
+        check("C3 numbers that are not finite become null [\(r.out)] exit \(r.code)", r.code == 0 && r.out == """
+            {"bbox":[null,null,null,1.5],"n":1,"ok":true,"s":"x"}
+            null
+            "text"
+            {"error":"failed to encode response"}
+            """)
+    }
+
+    static func jsonProbe() -> Never {
+        func say(_ value: Any) { print(String(decoding: Json.encode(value), as: UTF8.self)) }
+        say(["ok": true, "n": 1, "s": "x",
+             "bbox": [Double.nan, -Double.infinity, CGFloat.infinity, 1.5] as [Any]] as [String: Any])
+        say(Double.nan)
+        say("text")
+        say(["date": Date()])
+        exit(0)
     }
 
     /// A small server for native/Tests/peer-closed.ts. It gets one request on a

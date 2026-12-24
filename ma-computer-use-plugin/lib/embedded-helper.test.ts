@@ -10,6 +10,9 @@
  * @module lib/embedded-helper.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -109,6 +112,23 @@ describe("extractHelper", () => {
       ok: false,
       error: "could not extract the helper to /pkg/native/build/ComputerUseHelper: disk full",
     })
+  })
+
+  test("T7: a local build appearing later invalidates a cached embedded fallback", () => {
+    const cache = new Map<string, string>()
+    const localBin = join("/pkg", HELPER_KEY)
+    const fallbackBin = "/embedded-cache/ComputerUseHelper"
+    let localBuilt = false
+    const deps = {
+      env: {},
+      cache,
+      execPath: (dir: string, rel: string) => join(dir, rel),
+      embeddedFallback: () => fallbackBin,
+      exists: (p: string) => p === fallbackBin || (localBuilt && p === localBin),
+    }
+    expect(extractHelper("/pkg", deps)).toEqual({ ok: true, path: fallbackBin })
+    localBuilt = true
+    expect(extractHelper("/pkg", deps)).toEqual({ ok: true, path: localBin })
   })
 })
 

@@ -1,3 +1,6 @@
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import { isRoute, type PathContext, resolveOutputDir, validateToolInput } from "./routes.ts"
@@ -76,6 +79,60 @@ describe("validateToolInput", () => {
     expect(validateToolInput({ action: "key" }).ok).toBe(false)
     expect(validateToolInput({ action: "key", combo: "cmd+c" }).ok).toBe(true)
     expect(validateToolInput({ action: "keypress", key: "return" }).ok).toBe(true)
+  })
+
+  test("T7: key validates modifiers", () => {
+    expect(
+      validateToolInput({
+        action: "key",
+        key: "c",
+        modifiers: ["CMD", "Shift", "option", "ctrl", "fn", "capslock"],
+      }).ok,
+    ).toBe(true)
+    expect(errorOf({ action: "key", key: "c", modifiers: ["cmd", "shiftt"] })).toContain("shiftt")
+    expect(errorOf({ action: "keypress", key: "c", modifiers: "cmd" })).toContain("modifiers")
+  })
+
+  test("F7: find and targets accept a limit above 500, because the helper cuts it", () => {
+    for (const action of ["find", "targets"]) {
+      for (const limit of [1, 500, 501, 10_000])
+        expect(validateToolInput({ action, limit }), `${action} ${limit}`).toMatchObject({
+          ok: true,
+          body: { limit },
+        })
+      for (const limit of [0, -1, 2.5, "5", Number.POSITIVE_INFINITY])
+        expect(errorOf({ action, limit })).toContain("limit must be an integer")
+    }
+  })
+
+  test("F8: a combo with an unknown modifier is refused, and the error names it", () => {
+    for (const action of ["key", "keypress"]) {
+      expect(errorOf({ action, combo: "cmd+shfit+c" })).toContain("'shfit'")
+      expect(errorOf({ action, combo: "cmdd + c" })).toContain("'cmdd'")
+      expect(errorOf({ action, combo: "cmd+h+u" })).toContain("'h'")
+    }
+  })
+
+  test("F8: the combos that the helper reads stay valid", () => {
+    const combos = [
+      "c",
+      "return",
+      "cmd+c",
+      "CMD+Shift+4",
+      "command+option+control+function+capslock+k",
+      "meta+super+opt+ctrl+alt+fn+caps+f1",
+      "cmd + shift + z",
+      "c+cmd",
+      "cmd+-",
+      "shift+=",
+      "cmd+kpplus",
+      // The helper itself gives the error for these: they have no key.
+      "cmd++",
+      "+",
+      "cmd",
+    ]
+    for (const combo of combos)
+      expect(validateToolInput({ action: "key", combo }), combo).toMatchObject({ ok: true })
   })
 
   test("mouse op coordinate requirements", () => {

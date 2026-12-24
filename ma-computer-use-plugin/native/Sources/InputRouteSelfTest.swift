@@ -28,6 +28,13 @@ private final class RouteRig {
     var killed = false
     var outcome = AXService.ActivateOutcome.ok
     var keyRefused = false
+    /// The focused element of the fake Mac, at the time `now`.
+    var focus: () -> SecureField.FocusAnswer = { RouteRig.element("AXTextField") }
+    /// The characters that the fake Mac got.
+    var typedText = ""
+    var typeFails = false
+    /// Runs before each character.
+    var onType: () -> Void = {}
     var pointRefused = false
     var softError = false
     var posted = InputService.Outcome(completed: 1)
@@ -66,6 +73,10 @@ private final class RouteRig {
             log.append("keyFocus")
             return keyRefused ? (409, ["code": "window_not_focused"]) : nil
         },
+        secureFocus: { [unowned self] in
+            log.append("secureFocus")
+            return focus()
+        },
         point: { [unowned self] _, _ in
             log.append("point")
             return pointRefused ? (409, ["code": "point_not_in_window"]) : nil
@@ -75,6 +86,16 @@ private final class RouteRig {
             onPost(call)
             return posted
         },
+        typeCharacter: { [unowned self] ch, call in
+            onType()
+            if typeFails { return .noEvent }
+            guard call.checkpoint() == nil else { return .stopped }
+            if typedText.isEmpty { log.append("post") }
+            typedText.append(ch)
+            now += 0.002
+            return .posted
+        },
+        pause: { [unowned self] in now += $0 },
         setValue: { [unowned self] _, _, checkpoint in write("setValue", checkpoint) },
         perform: { [unowned self] _, _, checkpoint in write("perform", checkpoint) })
 
@@ -95,6 +116,10 @@ private final class RouteRig {
         return (r.status, r.json as? [String: Any] ?? [:])
     }
 
+    static func element(_ role: String?, _ verdict: SecureField.Verdict = .plain) -> SecureField.FocusAnswer {
+        .element(SecureField.Kind(role: role, subrole: nil, verdict: verdict))
+    }
+
     func open() -> String { send("inputSession", ["op": "begin"]).body["session"] as? String ?? "" }
 }
 
@@ -102,6 +127,9 @@ extension SelfTest {
     static func inputRouteChecks() {
         badRequestChecks()
         inputOrderChecks()
+        focusGateChecks()
+        typeRecheckChecks()
+        comboChecks()
         inputStopChecks()
         sessionRouteChecks()
         requestTimeChecks()
@@ -124,9 +152,18 @@ extension SelfTest {
             ("type", ["text": 5], "requires text"),
             ("type", ["text": "a", "pid": 1e10], "out of range"),
             ("type", ["text": "a", "inputSession": 5], "inputSession must be a string"),
+            ("mouse", ["op": "click", "x": 1, "y": 1, "clicks": 0], "clicks must be"),
+            ("mouse", ["op": "click", "x": 1, "y": 1, "clicks": 4], "clicks must be"),
+            ("mouse", ["op": "click", "x": 1, "y": 1, "clicks": true], "clicks must be"),
+            ("mouse", ["op": "drag", "x": 1, "y": 1, "toX": 2, "toY": 2, "steps": 0], "steps must be"),
+            ("mouse", ["op": "drag", "x": 1, "y": 1, "toX": 2, "toY": 2, "steps": 101], "steps must be"),
+            ("mouse", ["op": "drag", "x": 1, "y": 1, "toX": 2, "toY": 2, "steps": 2.5], "steps must be"),
             ("key", [:], "requires combo or key"),
             ("key", ["combo": "cmd+nokey"], "unrecognized key combo"),
             ("keypress", ["key": "nokey"], "unrecognized key"),
+            ("key", ["key": "q", "modifiers": ["cmd", "shiftt"]], "unrecognized modifier"),
+            ("key", ["key": "a", "holdMs": -1], "holdMs must be"),
+            ("key", ["key": "a", "holdMs": 5001], "holdMs must be"),
             ("activate", [:], "requires pid"),
             ("setValue", ["el": "e1"], "requires el and value"),
             ("perform", ["el": "e1"], "requires el and axAction"),
@@ -161,8 +198,8 @@ extension SelfTest {
         func mouse(_ op: String, _ more: [String: Any] = [:]) -> [String: Any] {
             at.merging(["op": op, "pid": 7]) { a, _ in a }.merging(more) { a, _ in a }
         }
-        order("type", ["text": "ab", "pid": 7], ["tap", "activate", "keyFocus", "post"], "type")
-        order("key", ["key": "a", "windowId": 7], ["tap", "activate", "keyFocus", "post"], "key")
+        order("type", ["text": "ab", "pid": 7], ["tap", "activate", "keyFocus", "secureFocus", "post"], "type")
+        order("key", ["key": "a", "windowId": 7], ["tap", "activate", "keyFocus", "secureFocus", "post"], "key")
         order("mouse", mouse("click"), ["tap", "activate", "point", "post"], "click")
         order("mouse", mouse("scroll", ["dy": 1]), ["tap", "activate", "point", "post"], "scroll")
         order("mouse", mouse("drag", ["toX": 3, "toY": 4]), ["tap", "activate", "point", "post"], "drag")
@@ -176,6 +213,21 @@ extension SelfTest {
         rig.keyRefused = true
         check(rig.send("type", ["text": "ab", "pid": 7]).body["code"] as? String == "window_not_focused"
               && rig.log.last == "keyFocus", "a wrong key focus posts nothing")
+        for verdict: SecureField.Verdict in [.secure, .insideSecure, .unreadable] {
+            for (route, body) in [("type", ["text": "ab"]), ("key", ["key": "a"]),
+                                  ("type", ["text": "ab", "pid": 7])] as [(String, [String: Any])] {
+                let secRig = RouteRig()
+                secRig.focus = { RouteRig.element("AXTextField", verdict) }
+                let res = secRig.send(route, body)
+                check(res.status == 409 && res.body["code"] as? String == "secure_field"
+                      && !secRig.log.contains("post") && secRig.typedText.isEmpty,
+                      "focused \(verdict) blocks \(route)")
+            }
+        }
+        let secMouse = RouteRig()
+        secMouse.focus = { RouteRig.element("AXTextField", .secure) }
+        check(secMouse.send("mouse", mouse("click")).status == 200, "mouse click is not blocked by secureFocus")
+        rig = RouteRig()
         rig.pointRefused = true
         check(rig.send("mouse", mouse("click")).body["code"] as? String == "point_not_in_window"
               && rig.log.last == "point", "a wrong point posts nothing")
@@ -204,6 +256,196 @@ extension SelfTest {
         } else { check(false, "parse key") }
     }
 
+    private static func warned(_ body: [String: Any]) -> Bool {
+        body["focusUnknown"] as? Bool == true
+            && body["focusWarning"] as? String == "the helper could not check for a password field"
+    }
+
+    private static func notWarned(_ body: [String: Any]) -> Bool {
+        body["focusUnknown"] == nil && body["focusWarning"] == nil
+    }
+
+    /// F2, F8: the answer of the focus read decides, and an error is never "no
+    /// focused element".
+    private static func focusGateChecks() {
+        let field = SecureField.Kind(role: "AXTextField", subrole: nil, verdict: .plain)
+        // A ref only. The check reads nothing from it.
+        let ref = AXUIElementCreateSystemWide()
+        func answer(_ err: AXError, _ value: CFTypeRef?) -> SecureField.FocusAnswer {
+            AXService.focusAnswer(err, value) { _ in field }
+        }
+        let routes: [(String, [String: Any])] = [("type", ["text": "ab"]), ("key", ["key": "a"]),
+                                                 ("keypress", ["key": "return"])]
+        func send(_ focus: SecureField.FocusAnswer, _ route: String, _ body: [String: Any])
+            -> (status: Int, body: [String: Any], posted: Bool) {
+            let rig = RouteRig()
+            rig.focus = { focus }
+            let r = rig.send(route, body)
+            return (r.status, r.body, rig.log.contains("post"))
+        }
+        let errors: [AXError] = [
+            .failure, .illegalArgument, .invalidUIElement, .invalidUIElementObserver, .cannotComplete,
+            .attributeUnsupported, .actionUnsupported, .notificationUnsupported, .notImplemented,
+            .notificationAlreadyRegistered, .notificationNotRegistered, .apiDisabled,
+            .parameterizedAttributeUnsupported, .notEnoughPrecision,
+        ]
+        for (route, body) in routes {
+            for (name, focus) in [("noValue", answer(.noValue, nil)), ("empty success", answer(.success, nil)),
+                                  ("null success", answer(.success, kCFNull))] {
+                let r = send(focus, route, body)
+                check(r.status == 200 && r.posted && warned(r.body), "F2 \(name) permits \(route) with the warning")
+            }
+            for e in errors {
+                let r = send(answer(e, nil), route, body)
+                let text = r.body["error"] as? String ?? ""
+                check(r.status == 409 && r.body["code"] as? String == "focus_unreadable" && !r.posted
+                      && text.contains(axErrorName(e)) && text.contains("Try again") == (e == .cannotComplete),
+                      "F2 \(axErrorName(e)) refuses \(route)")
+            }
+            let wrong = send(answer(.success, "x" as CFString), route, body)
+            check(wrong.status == 409 && !wrong.posted, "F2 a focus of a wrong type refuses \(route)")
+            for role in ["AXWindow", "AXApplication", "AXSheet", "AXGroup", "AXWebArea", "AXScrollArea",
+                         "AXSplitGroup", "AXUnknown"] {
+                let r = send(RouteRig.element(role), route, body)
+                check(r.status == 200 && r.posted && warned(r.body), "F2 container \(role) permits \(route) with the warning")
+            }
+            for role in ["AXTextField", "AXTextArea", "AXComboBox", "AXButton", "AXTable"] {
+                let r = send(RouteRig.element(role), route, body)
+                check(r.status == 200 && r.posted && notWarned(r.body), "F2 \(role) permits \(route) with no warning")
+            }
+            // A container with the secure subrole is a secure field.
+            let r = send(RouteRig.element("AXGroup", .secure), route, body)
+            check(r.status == 409 && r.body["code"] as? String == "secure_field" && !r.posted && notWarned(r.body),
+                  "F2 a secure container refuses \(route)")
+        }
+        if case .element(let kind) = answer(.success, ref) {
+            check(kind.role == "AXTextField", "F2 a focused element is read")
+        } else { check(false, "F2 a focused element is read") }
+
+        // F8: only Escape with no modifiers, and only when the field is unreadable.
+        let unreadable = RouteRig.element(nil, .unreadable)
+        for (body, ok) in [(["key": "escape"], true), (["combo": "esc"], true),
+                           (["key": "escape", "modifiers": ["cmd"]], false), (["combo": "shift+esc"], false),
+                           (["key": "a"], false), (["key": "tab"], false), (["combo": "cmd+c"], false)]
+            as [([String: Any], Bool)] {
+            let r = send(unreadable, "key", body)
+            check(r.status == (ok ? 200 : 409) && r.posted == ok && warned(r.body) == ok, "F8 unreadable field and \(body)")
+        }
+        for focus in [RouteRig.element("AXTextField", .secure), RouteRig.element(nil, .insideSecure),
+                      answer(.cannotComplete, nil)] {
+            check(!send(focus, "key", ["key": "escape"]).posted, "F8 Escape is refused for \(focus)")
+        }
+        let mouse = send(answer(.cannotComplete, nil), "mouse", ["op": "click", "x": 1, "y": 1])
+        check(mouse.status == 200 && notWarned(mouse.body), "F2 a click does not read the focus")
+    }
+
+    /// F1: the focus can move while a text is typed.
+    private static func typeRecheckChecks() {
+        let secure = RouteRig.element("AXTextField", .secure)
+        let plain = RouteRig.element("AXTextField")
+        /// Types `text`. The focus changes to `next`, `delay` seconds after character `after`.
+        func type(_ text: String, to next: SecureField.FocusAnswer, after: Int, delay: TimeInterval = 0,
+                  target: Bool = false) -> (rig: RouteRig, status: Int, body: [String: Any]) {
+            let rig = RouteRig()
+            var movesAt: TimeInterval?
+            rig.onType = { [unowned rig] in
+                if rig.typedText.count == after - 1 { movesAt = rig.now + 0.002 + delay }
+            }
+            rig.focus = { [unowned rig] in movesAt.map { rig.now >= $0 } == true ? next : plain }
+            let r = rig.send("type", target ? ["text": text, "pid": 7] : ["text": text])
+            return (rig, r.status, r.body)
+        }
+        for key in ["\t", "\n", "\r\n"] {
+            // 60 ms after the key: a check with no wait would read the old field.
+            for delay in [0, 0.06] {
+                let r = type("anna" + key + "hunter2", to: secure, after: 5, delay: delay)
+                let text = r.body["error"] as? String ?? ""
+                check(r.status == 409 && r.body["code"] as? String == "secure_field" && r.rig.typedText == "anna" + key
+                      && r.body["completed"] as? Int == 5 && r.body["ok"] as? Bool == false
+                      && text.contains("after 5 characters") && !text.contains("anna") && !text.contains("hunter"),
+                      "F1 no character goes to a password field after \(key.debugDescription), delay \(delay)")
+            }
+        }
+        // Known limit: this change comes after the wait. The interval check finds it.
+        let late = type("user\t" + String(repeating: "x", count: 100), to: secure, after: 5, delay: 0.09)
+        check(late.status == 409 && late.rig.typedText.count == 5 + InputService.focusCheckInterval,
+              "F1 a focus change after the wait stops at the next interval check")
+        // The page moves the focus with no key.
+        let moved = type(String(repeating: "x", count: 200), to: secure, after: 60)
+        check(moved.status == 409 && moved.body["completed"] as? Int == 75 && moved.rig.typedText.count == 75,
+              "F1 a page that moves the focus stops the text at the next interval check")
+        let failed = type("a\tb", to: .failed(.cannotComplete), after: 2)
+        check(failed.status == 409 && failed.body["code"] as? String == "focus_unreadable"
+              && failed.body["completed"] as? Int == 2, "F1 a failed read after Tab stops the text")
+        for next in [SecureField.FocusAnswer.none, RouteRig.element("AXWebArea")] {
+            let r = type("a\tb", to: next, after: 2)
+            check(r.status == 200 && r.body["typed"] as? Int == 3 && warned(r.body),
+                  "F1 a warning from a later check is in the result: \(next)")
+        }
+        // The warning stays when a later check refuses the text.
+        let rig = RouteRig()
+        rig.focus = { [unowned rig] in rig.typedText.isEmpty ? .none : secure }
+        let both = rig.send("type", ["text": "a\tb"])
+        check(both.status == 409 && warned(both.body), "F1 the warning is also in a refusal")
+        rig.typedText = ""
+        rig.focus = { .none }
+        rig.onType = { [unowned rig] in rig.secure = rig.typedText.count == 1 }
+        let stop = rig.send("type", ["text": "ab"])
+        check(stop.body["code"] as? String == "secure_input" && warned(stop.body), "F1 the warning is also in a stop")
+
+        // The key focus of the target is also checked again.
+        let other = RouteRig()
+        other.onType = { [unowned other] in if other.typedText.count == 1 { other.keyRefused = true } }
+        let left = other.send("type", ["text": "a\tb", "pid": 7])
+        check(left.status == 409 && left.body["code"] as? String == "window_not_focused" && other.typedText == "a\t",
+              "F1 a Tab that leaves the target app stops the text")
+
+        for (text, checks) in [("ab", 1), ("ab\t", 1), ("a\tb", 2), ("a\n\nb", 3), (String(repeating: "x", count: 25), 1),
+                               (String(repeating: "x", count: 26), 2), (String(repeating: "x", count: 76), 4)] {
+            let r = type(text, to: plain, after: 1)
+            check(r.status == 200 && r.rig.typedText == text && notWarned(r.body)
+                  && r.rig.log.filter { $0 == "secureFocus" }.count == checks,
+                  "F1 number of focus checks for \(text.count) characters: \(checks)")
+        }
+
+        // The time budget has the waits and the checks.
+        func fits(_ text: String, _ seconds: TimeInterval) -> Int { InputService.charactersThatFit(text, seconds: seconds) }
+        check(fits("aaaa", 0.016) == 4 && fits("aaaa", 0.015) == 3 && fits("a", 0) == 0, "F1 time of plain characters")
+        check(fits("a\tb", 0.132) == 3 && fits("a\tb", 0.131) == 2, "F1 time of a Tab with its wait and its check")
+        check(fits(String(repeating: "x", count: 26), 0.124) == 26 && fits(String(repeating: "x", count: 26), 0.123) == 25,
+              "F1 time of an interval check")
+        check(InputService.keyGapMs >= 20, "F11 a key has a gap between down and up")
+    }
+
+    /// F5: a combo with an unknown modifier is a 400 and posts nothing.
+    private static func comboChecks() {
+        for (combo, unknown) in [("cmd+shfit+q", "shfit"), ("cmdd+q", "cmdd"), ("ctrl+optoin+left", "optoin"),
+                                 ("cmd+q+shfit", "shfit"), ("cmd+h+u", "h")] {
+            for route in ["key", "keypress"] {
+                let rig = RouteRig()
+                let r = rig.send(route, ["combo": combo])
+                check(r.status == 400 && (r.body["error"] as? String)?.contains("'\(unknown)'") == true && rig.log.isEmpty,
+                      "F5 \(route) \(combo) names the unknown part and posts nothing")
+            }
+        }
+        for combo in ["cmd++", "+", "cmd", ""] {
+            let rig = RouteRig()
+            check(rig.send("key", ["combo": combo]).status == 400 && rig.log.isEmpty, "F5 combo with no key: \(combo)")
+        }
+        for (combo, code, flags) in [
+            ("c", 0x08, []), ("cmd+c", 0x08, .maskCommand), ("c+cmd", 0x08, .maskCommand),
+            ("CMD + Shift + 4", 0x15, [.maskCommand, .maskShift]), ("cmd+kpplus", 0x45, .maskCommand),
+            ("shift+=", 0x18, .maskShift), ("cmd+-", 0x1B, .maskCommand),
+            ("meta+super+command+cmd+a", 0x00, .maskCommand), ("opt+alt+option+a", 0x00, .maskAlternate),
+            ("ctrl+control+a", 0x00, .maskControl), ("fn+function+f1", 0x7A, .maskSecondaryFn),
+            ("caps+capslock+a", 0x00, .maskAlphaShift),
+        ] as [(String, CGKeyCode, CGEventFlags)] {
+            if case .key(let gotCode, let gotFlags, _)? = parsed("key", ["combo": combo]) {
+                check(gotCode == code && gotFlags == flags, "F5 combo \(combo)")
+            } else { check(false, "F5 combo \(combo)") }
+        }
+    }
+
     /// The stops, and the kill switch and time limits after the wait.
     private static func inputStopChecks() {
         var rig = RouteRig()
@@ -221,14 +463,15 @@ extension SelfTest {
                   "an active user stops \(route), and the stop wins over its error")
         }
         rig = RouteRig()
-        rig.posted = InputService.Outcome(completed: 3)
-        rig.onPost = { [unowned rig] call in rig.secure = true; _ = call.checkpoint() }
+        rig.onType = { [unowned rig] in rig.secure = rig.typedText.count == 3 }
         let part = rig.send("type", ["text": "abcd"])
         check(part.status == 409 && part.body["code"] as? String == "secure_input"
               && part.body["completed"] as? Int == 3, "a stop gives the completed count")
         rig = RouteRig()
         rig.posted = InputService.Outcome(completed: 0, failure: .noEvent)
-        check(rig.send("type", ["text": "a"]).status == 500, "no event is an error")
+        rig.typeFails = true
+        check(rig.send("type", ["text": "a"]).status == 500 && rig.send("key", ["key": "a"]).status == 500,
+              "no event is an error")
 
         rig = RouteRig()
         rig.tapError = .permissionMissing

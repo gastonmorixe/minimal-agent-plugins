@@ -186,7 +186,9 @@ final class HTTPServer {
             configureClientSocket(clientFD)
 
             ioLimit.wait()
+            let limit = ioLimit
             ioQueue.async { [weak self] in
+                defer { limit.signal() }
                 guard let self else {
                     close(clientFD)
                     return
@@ -337,9 +339,68 @@ final class HTTPServer {
 
     // MARK: - Per-connection
 
-    private enum ParseResult {
+    enum ParseResult {
         case ok(route: String, body: [String: Any], timeoutMs: Int)
         case error(status: Int, message: String)
+    }
+
+    struct ParseError: Error, Equatable {
+        let status: Int
+        let message: String
+    }
+
+    struct HeaderParseResult: Equatable {
+        let route: String
+        let contentLength: Int
+        let timeoutMs: Int
+    }
+
+    static func parseHeaders(_ headerText: String) -> Result<HeaderParseResult, ParseError> {
+        let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
+        guard let requestLine = lines.first else {
+            return .failure(ParseError(status: 400, message: "missing request line"))
+        }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else {
+            return .failure(ParseError(status: 400, message: "malformed request line"))
+        }
+        let rawPath = String(parts[1])
+        let pathNoQuery = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
+        let route = pathNoQuery.hasPrefix("/") ? String(pathNoQuery.dropFirst()) : pathNoQuery
+
+        var contentLength = 0
+        for line in lines.dropFirst() {
+            let lower = line.lowercased()
+            if lower.hasPrefix("transfer-encoding:") {
+                return .failure(ParseError(status: 400, message: "Transfer-Encoding is not supported"))
+            }
+            if lower.hasPrefix("content-length:") {
+                let rawVal = line.drop(while: { $0 != ":" }).dropFirst()
+                    .trimmingCharacters(in: .whitespaces)
+                guard let parsedLen = Int(rawVal), parsedLen >= 0 else {
+                    return .failure(ParseError(status: 400, message: "invalid Content-Length"))
+                }
+                if parsedLen > Self.maxBodyBytes {
+                    return .failure(ParseError(status: 413, message: "request body exceeds \(Self.maxBodyBytes) bytes"))
+                }
+                contentLength = parsedLen
+            }
+        }
+        return .success(HeaderParseResult(
+            route: route,
+            contentLength: contentLength,
+            timeoutMs: Self.timeoutMs(headers: Array(lines.dropFirst()))
+        ))
+    }
+
+    static func parseBody(_ bodyData: Data, contentLength: Int) -> Result<[String: Any], ParseError> {
+        if contentLength == 0 {
+            return .success([:])
+        }
+        guard let parsed = Json.parseObject(bodyData) else {
+            return .failure(ParseError(status: 400, message: "invalid JSON body"))
+        }
+        return .success(parsed)
     }
 
     private func handleConnection(_ fd: Int32) {
@@ -349,7 +410,6 @@ final class HTTPServer {
         case let .error(status, message):
             writeResponse(fd, status: status, json: ["error": message])
             close(fd)
-            ioLimit.signal()
             return
 
         case let .ok(route, body, timeoutMs):
@@ -358,7 +418,6 @@ final class HTTPServer {
                 let result = pingHandler()
                 writeResponse(fd, status: result.status, json: result.json)
                 close(fd)
-                ioLimit.signal()
                 return
             }
             // Not in `work`: after an abort, the end must not wait for a slow
@@ -369,10 +428,8 @@ final class HTTPServer {
                 let result = handler(route, body, { false }, startedAt + Double(timeoutMs) / 1000)
                 writeResponse(fd, status: result.status, json: result.json)
                 close(fd)
-                ioLimit.signal()
                 return
             }
-            ioLimit.signal()
             work.async { [weak self] in
                 defer { close(fd) }
                 guard let self else { return }
@@ -427,35 +484,13 @@ final class HTTPServer {
         guard let headerText = String(data: headerData, encoding: .utf8) else {
             return .error(status: 400, message: "malformed request headers")
         }
-        let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
-        guard let requestLine = lines.first else {
-            return .error(status: 400, message: "missing request line")
-        }
-        let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2 else {
-            return .error(status: 400, message: "malformed request line")
-        }
-        let rawPath = String(parts[1])
-        let pathNoQuery = rawPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawPath
-        let route = pathNoQuery.hasPrefix("/") ? String(pathNoQuery.dropFirst()) : pathNoQuery
-
-        // Parse and validate Content-Length.
-        var contentLength = 0
-        for line in lines.dropFirst() {
-            let lower = line.lowercased()
-            if lower.hasPrefix("content-length:") {
-                let rawVal = line.drop(while: { $0 != ":" }).dropFirst()
-                    .trimmingCharacters(in: .whitespaces)
-                guard let parsedLen = Int(rawVal), parsedLen >= 0 else {
-                    return .error(status: 400, message: "invalid Content-Length")
-                }
-                if parsedLen > Self.maxBodyBytes {
-                    return .error(status: 413, message: "request body exceeds \(Self.maxBodyBytes) bytes")
-                }
-                contentLength = parsedLen
-            }
+        let headerInfo: HeaderParseResult
+        switch Self.parseHeaders(headerText) {
+        case .success(let info): headerInfo = info
+        case .failure(let err): return .error(status: err.status, message: err.message)
         }
 
+        let contentLength = headerInfo.contentLength
         var bodyData = buffer.subdata(in: he.upperBound..<buffer.endIndex)
         while bodyData.count < contentLength {
             let remaining = contentLength - bodyData.count
@@ -468,8 +503,12 @@ final class HTTPServer {
             bodyData = bodyData.subdata(in: bodyData.startIndex..<(bodyData.startIndex + contentLength))
         }
 
-        let parsed = Json.parseObject(bodyData) ?? [:]
-        return .ok(route: route, body: parsed, timeoutMs: Self.timeoutMs(headers: Array(lines.dropFirst())))
+        switch Self.parseBody(bodyData, contentLength: contentLength) {
+        case .success(let parsed):
+            return .ok(route: headerInfo.route, body: parsed, timeoutMs: headerInfo.timeoutMs)
+        case .failure(let err):
+            return .error(status: err.status, message: err.message)
+        }
     }
 
     private func readChunk(_ fd: Int32, max: Int = 64 * 1024) -> Data? {

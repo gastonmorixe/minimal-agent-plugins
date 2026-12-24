@@ -6,13 +6,25 @@
  * @module lib/paths.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
-import { helperApp, helperBinary, socketPath, spawnLockPath } from "./paths.ts"
+import {
+  actionLogPath,
+  disabledFlagPath,
+  helperApp,
+  helperBinary,
+  logPath,
+  socketPath,
+  spawnLockPath,
+  supportDir,
+} from "./paths.ts"
 
 const PKG = "/pkg/ma-computer-use-plugin"
 const SINGLE = join(PKG, "native", "build", "ComputerUseHelper")
@@ -67,5 +79,33 @@ describe("spawnLockPath", () => {
 
   test("follows CUD_SOCK", () => {
     expect(spawnLockPath({ CUD_SOCK: "/t/test.sock" })).toBe("/t/test.sock.spawn.lock")
+  })
+})
+
+describe("T1: test root isolation with empty env", () => {
+  test("empty env resolves inside MA_CU_TEST_ROOT, never ~/Library", () => {
+    const testRoot = process.env.MA_CU_TEST_ROOT
+    expect(testRoot).toBeDefined()
+    expect(supportDir({})).toBe(testRoot ?? "")
+    expect(socketPath({})).toBe(join(testRoot ?? "", "cud.sock"))
+    expect(logPath({})).toBe(join(testRoot ?? "", "daemon.log"))
+    expect(actionLogPath({})).toBe(join(testRoot ?? "", "actions.log"))
+    expect(disabledFlagPath({})).toBe(join(testRoot ?? "", "disabled"))
+    for (const p of [supportDir({}), socketPath({}), logPath({}), actionLogPath({})]) {
+      expect(p.startsWith(join(homedir(), "Library"))).toBe(false)
+    }
+  })
+
+  test("clearing MA_CU_TEST_ROOT restores the real HOME default", () => {
+    const saved = process.env.MA_CU_TEST_ROOT
+    delete process.env.MA_CU_TEST_ROOT
+    try {
+      expect(supportDir({})).toBe(
+        join(homedir(), "Library", "Application Support", "ma-computer-use"),
+      )
+      expect(logPath({})).toBe(join(homedir(), "Library", "Logs", "ma-computer-use", "daemon.log"))
+    } finally {
+      if (saved !== undefined) process.env.MA_CU_TEST_ROOT = saved
+    }
   })
 })

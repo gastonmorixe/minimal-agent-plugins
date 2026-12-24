@@ -8,6 +8,9 @@
  * @module lib/helper-version.test
  */
 
+// oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
+import "../tests-preload.ts"
+
 import { describe, expect, test } from "bun:test"
 
 import {
@@ -77,6 +80,7 @@ function depsOf(sock: ReturnType<typeof socket>, client: Client): EnsureDeps {
       sock.kills.push(pid)
       sock.answer = null
     },
+    isPidAlive: () => sock.answer !== null,
     selfPid: 1000,
     attempts: 3,
     stopTimeoutMs: 500,
