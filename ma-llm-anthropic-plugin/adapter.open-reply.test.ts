@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it } from "bun:test"
 
 import type { ProviderAuth } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 
-import { MESSAGES_REPLY, runTurn, type Step } from "../tests/support/open-reply.ts"
+import { MESSAGES_REPLY, runTurn, type Step, serveKeepAlive } from "../tests/support/open-reply.ts"
 
 import { _resetCacheDiagnosisForTest, anthropicAdapter, bootstrapAnthropic } from "./adapter.ts"
 import { previousMessageIdFor } from "./cache-diagnosis.ts"
@@ -34,6 +34,27 @@ const turn = (...scripts: Step[][]) =>
   runTurn({ adapter: anthropicAdapter, model, scripts, auth: OAUTH })
 
 describe("005: an Anthropic reply that is complete", () => {
+  it("keeps the HTTP/1.1 connection for the next turn", async () => {
+    const server = await serveKeepAlive(MESSAGES_REPLY)
+    try {
+      for (let i = 0; i < 3; i++) {
+        const r = await runTurn({
+          adapter: anthropicAdapter,
+          model,
+          auth: OAUTH,
+          scripts: [],
+          server,
+        })
+        expect(r.response?.text).toBe("hi")
+        await Bun.sleep(20)
+      }
+      expect(server.count()).toBe(3)
+      expect(server.connections()).toBe(1)
+    } finally {
+      server.stop()
+    }
+  }, 15_000)
+
   it("ends at message_stop on a held socket, with its usage and its chain id", async () => {
     const r = await turn(MESSAGES_REPLY)
     expect(r.error).toBeUndefined()

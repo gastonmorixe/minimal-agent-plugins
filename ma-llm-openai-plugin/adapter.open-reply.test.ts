@@ -7,7 +7,13 @@
 
 import { describe, expect, it } from "bun:test"
 
-import { CHAT_REPLY, RESPONSES_REPLY, runTurn } from "../tests/support/open-reply.ts"
+import {
+  CHAT_REPLY,
+  frame,
+  RESPONSES_REPLY,
+  runTurn,
+  type Step,
+} from "../tests/support/open-reply.ts"
 
 import { bootstrapOpenAI, openaiAdapter } from "./adapter.ts"
 import type { ModelEntry } from "./lib/host-types.ts"
@@ -28,12 +34,33 @@ function modelOf(surfaceId: string) {
 }
 
 const SURFACES: Array<[surfaceId: string, reply: string[], resetMs: number, abortMs: number]> = [
-  // The chat times are past the short grace and inside the usage grace.
-  ["openai-chat-completions", CHAT_REPLY, 900, 500],
+  ["openai-chat-completions", CHAT_REPLY, 100, 100],
   ["openai-responses", RESPONSES_REPLY, 100, 100],
 ]
 
 describe("005: a complete reply (openai)", () => {
+  // The watchdog limits are on until the grace ends, so it must be short.
+  it("chat: with no usage on a held socket, the turn ends after about 250 ms", async () => {
+    const chat = (...script: Step[]) =>
+      runTurn({
+        adapter: openaiAdapter,
+        model: modelOf("openai-chat-completions"),
+        scripts: [script],
+      })
+    const held = await chat(...CHAT_REPLY)
+    expect(held.requests).toBe(1)
+    expect(held.response?.text).toBe("hi")
+    expect(held.tailMs).toBeLessThan(1000)
+
+    const usage = frame({
+      id: "c",
+      choices: [],
+      usage: { prompt_tokens: 10, completion_tokens: 5 },
+    })
+    const late = await chat(...CHAT_REPLY, 100, usage)
+    expect(late.response?.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
+  }, 15_000)
+
   for (const [surfaceId, reply, resetMs, abortMs] of SURFACES) {
     it(`${surfaceId}: a reset in the grace keeps the reply`, async () => {
       const r = await runTurn({

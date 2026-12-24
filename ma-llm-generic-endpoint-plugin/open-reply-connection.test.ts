@@ -271,6 +271,78 @@ describe("005: a complete reply on a connection that stays open", () => {
   })
 })
 
+/** A late tool call, with the raw text of its arguments. */
+const tool = (args: string) =>
+  sse(chunk({ tool_calls: [{ index: 0, id: "t1", function: { name: "Read", arguments: args } }] }))
+
+describe("005: content after the end of the reply", () => {
+  const LATE = sse(chunk({ content: " late" }))
+  for (const [name, steps, text] of [
+    ["text after finish_reason", [TEXT, STOP, 120, LATE, DONE, DELTA_DONE], "hi late"],
+    ["text after [DONE]", [TEXT, STOP, USAGE, DONE, 20, LATE, 20, DELTA_DONE], "hi late"],
+    ["a refusal", [TEXT, STOP, 120, sse(chunk({ refusal: "no" })), DONE, DELTA_DONE], "hino"],
+  ] as Array<[string, Step[], string]>) {
+    it(`shows ${name}`, async () => {
+      using srv = await serve(steps)
+      const { response } = await runTurn(srv.url)
+      expect(response).toMatchObject({ text, stopReason: "end_turn" })
+      const stored = response?.blocks.map((b) => (b.type === "text" ? b.text : b.type)).join("")
+      expect(stored).toBe(text)
+      expect(srv.count()).toBe(1)
+      const state = getDeltaSession(SID)
+      expect(state?.dirty).toBe(false)
+      // The proxy does not store a refusal as text.
+      if (name !== "a refusal") expect(state?.expectedAssistantText).toBe(text)
+    })
+  }
+
+  it("gives a late tool call that the agent can run", async () => {
+    using srv = await serve([TEXT, STOP, USAGE, 120, tool('{"a":1}'), DONE, DELTA_DONE])
+    const { response } = await runTurn(srv.url)
+    expect(response?.stopReason).toBe("tool_use")
+    expect(response?.blocks).toEqual([
+      { type: "text", text: "hi" },
+      { type: "tool_use", id: "t1", name: "Read", input: { a: 1 } },
+    ])
+    expect(response?.usage).toMatchObject({ input_tokens: 7, output_tokens: 3 })
+    expect(getDeltaSession(SID)?.expectedToolCalls).toEqual([
+      { index: 0, id: "t1", name: "Read", arguments: '{"a":1}' },
+    ])
+  })
+
+  it("does not run a late tool call with cut arguments", async () => {
+    using srv = await serve([TEXT, STOP, 120, tool('{"a":'), 20, RESET])
+    const { response } = await runTurn(srv.url)
+    expect(response).toMatchObject({ stopReason: "max_tokens", truncatedToolBatch: true })
+    expect(srv.count()).toBe(1)
+  })
+})
+
+describe("005: the waits with no delta.done", () => {
+  it("keeps the usage that a server with no proxy sends at 400 ms", async () => {
+    using srv = await serve([TEXT, STOP, 400, USAGE, DONE], { proxy: false })
+    const { response, ms } = await runTurn(srv.url)
+    expect(response).toMatchObject(COMPLETE)
+    expect(response?.usage).toMatchObject({ input_tokens: 7, output_tokens: 3 })
+    expect(ms).toBeLessThan(1500)
+  })
+
+  it("waits 4 s one time when the upstream holds its socket behind the proxy", async () => {
+    speed = 4
+    const times: number[] = []
+    const held = [TEXT, STOP, DONE]
+    for (const steps of [held, held, [...held, DELTA_DONE], held]) {
+      using srv = await serve(steps)
+      const { response, ms } = await runTurn(srv.url)
+      expect(response).toMatchObject(COMPLETE)
+      expect(srv.count()).toBe(1)
+      times.push(ms)
+    }
+    const full = DELTA_DONE_GRACE_MS / speed - 100
+    expect(times.map((ms) => ms > full)).toEqual([true, false, false, true])
+  })
+})
+
 describe("005: a fault in the grace", () => {
   it("a reset after finish_reason keeps the reply", async () => {
     using srv = await serve([TEXT, STOP, DONE, 200, RESET])

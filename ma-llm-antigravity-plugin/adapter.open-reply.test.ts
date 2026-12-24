@@ -47,6 +47,21 @@ describe("005: a complete antigravity reply", () => {
     expect(r.tailMs).toBeLessThan(1500)
   }, 15_000)
 
+  it("keeps the later frames when each frame has STOP", async () => {
+    // The two gaps together are longer than one usage grace.
+    const r = await turn([
+      text("a", "STOP"),
+      1200,
+      text("b", "STOP"),
+      1200,
+      text("c", "STOP"),
+      USAGE,
+    ])
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({ text: "abc", stopReason: "end_turn" })
+    expect(r.response?.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
+  }, 15_000)
+
   it("does not stop at FINISH_REASON_UNSPECIFIED", async () => {
     const r = await turn([text("a", "FINISH_REASON_UNSPECIFIED"), 2300, text("b", "STOP"), USAGE])
     expect(r.requests).toBe(1)

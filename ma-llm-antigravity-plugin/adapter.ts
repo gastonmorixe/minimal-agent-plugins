@@ -31,7 +31,9 @@ import type {
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
-  CHAT_USAGE_GRACE_MS,
+  GEMINI_CONTINUE_LIMIT_MS,
+  GEMINI_USAGE_GRACE_MS,
+  geminiHasParts,
   geminiHasUsage,
   geminiReplyComplete,
   parseSse,
@@ -298,8 +300,10 @@ export const antigravityAdapter: ProviderAdapterView &
       signal: req.signal,
       stopAfter: geminiReplyComplete,
       stopGraceMs: CHAT_REPLY_GRACE_MS,
-      usageGraceMs: CHAT_USAGE_GRACE_MS,
+      usageGraceMs: GEMINI_USAGE_GRACE_MS,
       hasUsage: geminiHasUsage,
+      continuesReply: geminiHasParts,
+      continueLimitMs: GEMINI_CONTINUE_LIMIT_MS,
       onGraceExpired: (d) =>
         ctx.debug?.kv("stop_grace", `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`),
     })

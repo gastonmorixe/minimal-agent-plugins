@@ -19,8 +19,6 @@ import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   anthropicReplyComplete,
   CHAT_REPLY_GRACE_MS,
-  CHAT_USAGE_GRACE_MS,
-  chatHasUsage,
   chatReplyComplete,
   parseSse,
   responsesReplyComplete,
@@ -399,8 +397,6 @@ export const opencodeZenAdapter: ProviderAdapter &
           signal: req.signal,
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
-          usageGraceMs: CHAT_USAGE_GRACE_MS,
-          hasUsage: chatHasUsage,
         }),
       )
     else if (model.surfaceId === "anthropic-messages")

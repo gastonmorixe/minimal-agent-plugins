@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from "bun:test"
 
-import { runTurn, type Step } from "../tests/support/open-reply.ts"
+import { runTurn, type Step, serveKeepAlive } from "../tests/support/open-reply.ts"
 
 import { ollamaAdapter } from "./adapter.ts"
 import { ollamaCaps } from "./capabilities.ts"
@@ -31,9 +31,11 @@ const DONE = JSON.stringify({
   eval_count: 5,
 })
 
+const adapter = ollamaAdapter as Parameters<typeof runTurn>[0]["adapter"]
+
 const turn = (script: Step[], abort: { ms?: number; asEnd?: boolean } = {}) =>
   runTurn({
-    adapter: ollamaAdapter as Parameters<typeof runTurn>[0]["adapter"],
+    adapter,
     model: MODEL,
     scripts: [script],
     abortAfterTextMs: abort.ms,
@@ -41,6 +43,21 @@ const turn = (script: Step[], abort: { ms?: number; asEnd?: boolean } = {}) =>
   })
 
 describe("005: a complete reply (ollama)", () => {
+  it("keeps the HTTP/1.1 connection for the next turn", async () => {
+    const server = await serveKeepAlive([TEXT, `${DONE}\n`])
+    try {
+      for (let i = 0; i < 3; i++) {
+        const r = await runTurn({ adapter, model: MODEL, scripts: [], server })
+        expect(r.response?.text).toBe("hi")
+        await Bun.sleep(20)
+      }
+      expect(server.count()).toBe(3)
+      expect(server.connections()).toBe(1)
+    } finally {
+      server.stop()
+    }
+  }, 15_000)
+
   for (const [name, script] of [
     ["a held socket", [TEXT, `${DONE}\n`]],
     ["a reset", [TEXT, `${DONE}\n`, 100, "RST"]],

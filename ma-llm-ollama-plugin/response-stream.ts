@@ -72,7 +72,8 @@ export interface OllamaChatChunk {
 export interface ParseNdjsonOptions<T> {
   /**
    * True at the line that completes the reply (for Ollama, `done: true`). The
-   * parser stops there and cancels the wire from our side; a server that keeps
+   * parser yields it, waits a short time for a clean end of the body, so that
+   * the connection can be used again, and cancels the wire. A server that keeps
    * the socket open after `done: true` would otherwise hold the turn until the
    * stream watchdog fires and the request is sent again (todo 005 review B).
    */
@@ -82,6 +83,28 @@ export interface ParseNdjsonOptions<T> {
    * body. With the signal, the parser throws the abort reason in that case.
    */
   signal?: AbortSignal
+}
+
+/** The wait for a clean end of the body after the final line. */
+const EOF_WAIT_MS = 50
+
+/** Read to the end of the body for at most {@link EOF_WAIT_MS}. True at a clean end. */
+async function drain(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<boolean> {
+  const end = Date.now() + EOF_WAIT_MS
+  const timer = AbortSignal.timeout(EOF_WAIT_MS)
+  const limit = new Promise<undefined>((resolve) => {
+    timer.addEventListener("abort", () => resolve(undefined), { once: true })
+  })
+  try {
+    while (Date.now() < end) {
+      const result = await Promise.race([reader.read(), limit])
+      if (result === undefined) return false
+      if (result.done) return true
+    }
+  } catch {
+    // The reply is complete, so a lost socket is only its end.
+  }
+  return false
 }
 
 /**
@@ -167,6 +190,10 @@ export async function* parseNdjson<T>(
         }
       }
     }
+    if (complete && !eof) {
+      eof = await drain(reader)
+      if (opts.signal?.aborted) throw opts.signal.reason
+    }
   } finally {
     // Start the cancel while the reader is attached; release the lock when it
     // settles (never wait without a limit for a source whose cancel hangs).
@@ -226,11 +253,14 @@ export async function* translateOllamaStream(
   let stopReason: StopReason | null = null
   let usage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let sawToolCall = false
+  let ended = false
   // Monotonic counter for minting clean, regex-safe tool-call ids. Spans the
   // whole stream so multiple tool calls across chunks never collide.
   let toolCallSeq = 0
 
   for await (const chunk of chunks) {
+    // The parser can still wait for the end of the body. Nothing follows `done`.
+    if (ended) continue
     if (chunk.error) {
       yield {
         type: "stream_error",
@@ -318,8 +348,12 @@ export async function* translateOllamaStream(
         yield { type: "text_stop", index: textIndex }
         textIndex = null
       }
+      ended = true
+      yield { type: "message_delta", stopReason, usage }
+      yield { type: "message_stop" }
     }
   }
+  if (ended) return
 
   // Close any still-open blocks defensively (stream ended without done:true).
   if (thinkingIndex !== null) yield { type: "thinking_stop", index: thinkingIndex }

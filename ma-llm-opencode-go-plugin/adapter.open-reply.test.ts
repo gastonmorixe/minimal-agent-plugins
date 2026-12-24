@@ -48,8 +48,7 @@ const turn = (
   })
 
 const SURFACES: Array<[surfaceId: string, reply: string[], resetAfterMs: number]> = [
-  // 900 ms is past the short grace and inside the usage grace.
-  ["openai-chat-completions", CHAT_REPLY, 900],
+  ["openai-chat-completions", CHAT_REPLY, 100],
   ["openai-responses", RESPONSES_REPLY, 100],
   ["anthropic-messages", MESSAGES_REPLY, 100],
 ]
@@ -85,7 +84,7 @@ describe("005: a complete reply (opencode-go)", () => {
       [
         frame({ id: "c", choices: [{ index: 0, delta: { content: "hi" } }], usage: usage(1) }),
         CHAT_REPLY[1] ?? "",
-        400,
+        100,
         frame({ id: "c", choices: [], usage: usage(99) }),
       ],
     ])
@@ -98,7 +97,7 @@ describe("005: a complete reply (opencode-go)", () => {
     ["a custom reason", new Error("user stop")],
   ] as const) {
     it(`chat: a user abort in the grace with ${name} stays an abort`, async () => {
-      const r = await turn("openai-chat-completions", [CHAT_REPLY], { ms: 500, reason })
+      const r = await turn("openai-chat-completions", [CHAT_REPLY], { ms: 100, reason })
       expect(r.response).toBeUndefined()
       expect((r.error as Error).name).toBe("AbortError")
       expect(r.requests).toBe(1)

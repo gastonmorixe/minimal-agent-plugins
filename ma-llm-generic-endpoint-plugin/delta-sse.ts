@@ -148,8 +148,12 @@ function isDoneLine(rawLine: string): boolean {
  */
 export const DELTA_DONE_GRACE_MS = 4000
 
-/** The same wait for a server that is not the delta proxy: it sends no `delta.done`. */
-export const FOREIGN_DONE_GRACE_MS = 250
+/**
+ * The waits for a server that sends no `delta.done`: a server that is not the
+ * delta proxy, or a proxy whose upstream holds its socket. First at most 2 s
+ * for usage or `[DONE]`, then 250 ms.
+ */
+export const SHORT_GRACE = { graceMs: 2000, doneGraceMs: 250 } as const
 
 /**
  * How long after `finish_reason` a reply waits for `[DONE]` before it counts as
@@ -159,7 +163,7 @@ const SETTLE_MS = 50
 
 /**
  * Yielded one time by {@link readDeltaSse}: the reply is complete, and only
- * `delta.done` or a late usage chunk can follow.
+ * `delta.done` or late chunks can follow.
  */
 export const REPLY_END: unique symbol = Symbol("delta reply end")
 
@@ -167,6 +171,11 @@ export const REPLY_END: unique symbol = Symbol("delta reply end")
 export interface DeltaSseOptions {
   /** Total wait after the reply is complete. Default {@link DELTA_DONE_GRACE_MS}. */
   graceMs?: number
+  /**
+   * The wait that replaces the rest of `graceMs` at the first usage chunk and
+   * at the first `[DONE]`. Default: `graceMs` does not change.
+   */
+  doneGraceMs?: number
   /** A signal that aborts after `ms`. Tests inject a fast one. */
   timeout?: (ms: number) => AbortSignal
 }
@@ -219,16 +228,18 @@ function assertBufferLimit(buffer: string): void {
  * at `[DONE]` or a short time after `finish_reason`.
  *
  * The reply is complete at the first `finish_reason` or `[DONE]`. From there
- * one grace runs, and nothing extends it. The stream ends at `delta.done`, at
- * EOF, or when the grace ends. A failed read or an `error` frame is then also
- * the end, not an error. Before that point both throw.
+ * one grace runs, see {@link DeltaSseOptions}. The stream ends at `delta.done`,
+ * at EOF, or when the grace ends. A failed read or an `error` frame is then
+ * also the end, not an error. Before that point both throw.
+ *
+ * @returns True when the grace ended the stream.
  */
 export async function* readDeltaSse(
   body: ReadableStream<Uint8Array>,
   contentEncoding: string | null | undefined,
   onDeltaDone: (done: DeltaDone) => void,
   opts: DeltaSseOptions = {},
-): AsyncGenerator<OpenAIChatChunk | typeof REPLY_END, void, undefined> {
+): AsyncGenerator<OpenAIChatChunk | typeof REPLY_END, boolean, undefined> {
   assertDecodableEncoding(contentEncoding)
   const reader = await openPlaintextReader(body, contentEncoding)
   const graceMs = opts.graceMs ?? DELTA_DONE_GRACE_MS
@@ -239,11 +250,17 @@ export async function* readDeltaSse(
   let eof = false
   let last = false
   let endSent = false
+  let expired = false
+  let usageSeen = false
+  let doneSeen = false
   // One read stays pending across the settle timer, so no bytes are lost.
   let pending: ReturnType<typeof reader.read> | undefined
   // Set when the reply is complete.
   let grace: Promise<"grace"> | undefined
   let settle: Promise<"settle"> | undefined
+  const startGrace = (ms: number) => {
+    grace = whenAborted(timeout(ms), "grace")
+  }
   const onDone = (done: DeltaDone) => {
     last = true
     onDeltaDone(done)
@@ -257,7 +274,10 @@ export async function* readDeltaSse(
         ...(grace ? [grace] : []),
         ...(settle && !endSent ? [settle] : []),
       ])
-      if (out === "grace") break
+      if (out === "grace") {
+        expired = true
+        break
+      }
       if (out === "settle") {
         endSent = true
         yield REPLY_END
@@ -276,7 +296,10 @@ export async function* readDeltaSse(
         buffer = buffer.slice(newlineIndex + 1)
         newlineIndex = buffer.indexOf("\n")
         if (isDoneLine(rawLine)) {
-          grace ??= whenAborted(timeout(graceMs), "grace")
+          if (!grace || (!doneSeen && opts.doneGraceMs !== undefined)) {
+            startGrace(opts.doneGraceMs ?? graceMs)
+          }
+          doneSeen = true
           if (!endSent) {
             endSent = true
             yield REPLY_END
@@ -287,8 +310,12 @@ export async function* readDeltaSse(
         if (chunk === undefined) continue
         yield chunk
         if (chunk.choices?.[0]?.finish_reason && !grace) {
-          grace = whenAborted(timeout(graceMs), "grace")
+          startGrace(graceMs)
           if (SETTLE_MS < graceMs) settle = whenAborted(timeout(SETTLE_MS), "settle")
+        }
+        if (grace && chunk.usage && !usageSeen && !doneSeen && opts.doneGraceMs !== undefined) {
+          usageSeen = true
+          startGrace(opts.doneGraceMs)
         }
       }
     }
@@ -304,6 +331,7 @@ export async function* readDeltaSse(
     if (eof) reader.releaseLock()
     else cancelAndRelease(reader)
   }
+  return expired
 }
 
 /**

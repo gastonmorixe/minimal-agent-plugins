@@ -42,6 +42,13 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `todo 005` **A complete reply is not sent again when the connection resets
+  or stays open.** All provider adapters stop at the end event of their
+  stream (chat, Responses, Anthropic, Gemini, Ollama, delta) and pass the
+  request signal, so a user stop is still a stop. The generic endpoint sends
+  `message_stop` before it waits for `delta.done`, keeps content that comes
+  after `finish_reason`, and uses the 4 s wait only for a server that sends
+  the `x-delta-proxy` header.
 - `19:49:34-0500` **A complete reply on a connection the provider kept open is no longer retried (todo 005).** The plain chat stream (`parseSse` in core) now stops a short grace after `finish_reason` and cancels the wire; the delta stream (`parseDeltaSse` in this plugin) ends at `delta.done`, or after a short grace from `[DONE]`. Before, both waited for EOF, the stream watchdog fired `stream_idle`, and the request was sent again (the provider can bill it twice). A stream cut before its end event still fails and is retried. Every plain-chat provider passes the stop condition (`chatReplyComplete`).
 
 - `13:10:23 -0500` **Claude 5.6 self-heal** (`ma-llm-anthropic-plugin`). On the

@@ -8,6 +8,7 @@
  * @module tests/support/open-reply
  */
 
+import http from "node:http"
 import net from "node:net"
 
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
@@ -29,7 +30,7 @@ export type Step = string | number
 /** One SSE `data:` frame. */
 export const frame = (data: unknown): string => `data: ${JSON.stringify(data)}\n\n`
 
-interface ReplyServer {
+export interface ReplyServer {
   port: number
   count: () => number
   stop: () => void
@@ -70,6 +71,38 @@ async function serve(scripts: Step[][]): Promise<ReplyServer> {
   }
 }
 
+/**
+ * A keep-alive server: each reply ends cleanly 5 ms after its last frame. The
+ * caller stops it. `connections` counts the TCP connections.
+ */
+export async function serveKeepAlive(
+  reply: string[],
+): Promise<ReplyServer & { connections: () => number }> {
+  let requests = 0
+  let connections = 0
+  const server = http.createServer((req, res) => {
+    requests++
+    req.resume()
+    req.on("end", async () => {
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      for (const step of reply) res.write(step)
+      await Bun.sleep(5)
+      res.end()
+    })
+  })
+  server.on("connection", () => void connections++)
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    count: () => requests,
+    connections: () => connections,
+    stop: () => {
+      server.closeAllConnections()
+      server.close()
+    },
+  }
+}
+
 /** The part of a provider adapter that the helper calls. */
 interface RunnableAdapter {
   run(req: CanonicalRequest, model: never, ctx: never): AsyncIterable<CanonicalEvent>
@@ -80,6 +113,8 @@ export interface TurnOptions {
   model: { id: string }
   /** The reply of each request, see {@link Step}. */
   scripts: Step[][]
+  /** Use this server and not `scripts`. The caller stops it. */
+  server?: ReplyServer
   auth?: unknown
   /** The JSON answer of a side request whose URL has this key (not counted). */
   side?: Record<string, unknown>
@@ -121,7 +156,7 @@ function endOnAbort(
 
 /** Run one turn through the real `withRetry`. It stops after 8 s. */
 export async function runTurn(opts: TurnOptions): Promise<TurnResult> {
-  const server = await serve(opts.scripts)
+  const server = opts.server ?? (await serve(opts.scripts))
   const client = new NetworkClient({ primary: new FetchTransport() })
   const user = new AbortController()
   const limit = setTimeout(() => user.abort(new Error("test limit")), 8000)
@@ -187,7 +222,7 @@ export async function runTurn(opts: TurnOptions): Promise<TurnResult> {
     result.error = err
   } finally {
     clearTimeout(limit)
-    server.stop()
+    if (!opts.server) server.stop()
   }
   return { ...result, requests: server.count(), tailMs: Date.now() - lastText }
 }

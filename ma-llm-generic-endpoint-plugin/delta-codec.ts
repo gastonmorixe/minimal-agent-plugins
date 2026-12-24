@@ -16,8 +16,9 @@
  *   after a grace longer than that wait (todo 005). With `prefix_len` 0 and an
  *   empty `prefix_hash`, the reply is complete but not stored: the next turn is
  *   a full resend.
- * - Each reply of the proxy has the header `x-delta-proxy: 1`. A server without
- *   it sends no `delta.done`, so it gets only a short grace.
+ * - Each 200 reply of the proxy has the header `x-delta-proxy: 1`. It is absent
+ *   on 401, 400, 409 and send errors. A server without it sends no
+ *   `delta.done`, so it gets only a short grace.
  * - 409 `session_unknown` / `prefix_mismatch`, 422 `media_missing`. The codec
  *   recovers from these inline.
  * - Older proxies only (v0.1.x): 409 `turn_in_flight`.
@@ -64,13 +65,13 @@ import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabi
 import {
   DELTA_DONE_GRACE_MS,
   type DeltaSseOptions,
-  FOREIGN_DONE_GRACE_MS,
   isUserAbort,
-  one,
   REPLY_END,
   readDeltaSse,
+  SHORT_GRACE,
   terminalLessError,
 } from "./delta-sse.ts"
+import { LateContent, type MessageDelta } from "./delta-tail.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
 /** Surface id of the delta envelope. */
@@ -228,6 +229,11 @@ export interface DeltaSessionState {
   checkpoints: Map<number, string>
   /** `cache_durable` of the last `delta.done`. Undefined for an older proxy. */
   cacheDurable?: boolean
+  /**
+   * True after the full wait for `delta.done` passed with none. The next turns
+   * wait only a short time, until a `delta.done` arrives again.
+   */
+  noDeltaDone?: boolean
 }
 
 /** Options for {@link buildDeltaEnvelope}. */
@@ -784,7 +790,8 @@ function buildSurfaceRequest(
  *
  * `message_stop` goes out when the reply is complete, before the wait for
  * `delta.done`. The watchdog then stops its idle and attempt limits, so they
- * cannot fail a complete reply, which would send it (and bill it) again.
+ * cannot fail a complete reply, which would send it (and bill it) again. Late
+ * content goes through the same translator, and a new `message_delta` follows.
  *
  * @param input - The response body and the request of the turn.
  * @param opts - The timer of the grace. Tests inject a fast one.
@@ -800,81 +807,82 @@ export async function* translateDeltaStream(
   let deltaDone: DeltaDone | undefined
   let streamedText = ""
   const streamedToolCalls = new Map<number, StreamedToolCall>()
-  let complete = false
   let committed = false
-  // True after REPLY_END: the reader still waits for `delta.done`.
-  let inTail = false
-  let messageDelta: Extract<CanonicalEvent, { type: "message_delta" }> | undefined
+  const tail = new LateContent()
+  // The `message_delta` that went out before the wait for `delta.done`.
+  let early: MessageDelta | undefined
+  // True while the translator reads the empty chunk that marks REPLY_END.
+  let atMark = false
 
   const isProxy = response.headers?.get("x-delta-proxy") != null
+  const useShortGrace = !isProxy || sessions.get(sessionId)?.noDeltaDone === true
   const frames = readDeltaSse(
     body,
     response.headers?.get("content-encoding"),
     (done) => {
       deltaDone = done
     },
-    { ...opts, graceMs: isProxy ? DELTA_DONE_GRACE_MS : FOREIGN_DONE_GRACE_MS },
+    { ...opts, ...(useShortGrace ? SHORT_GRACE : { graceMs: DELTA_DONE_GRACE_MS }) },
   )
 
-  /** The next chat chunk, or `undefined` at REPLY_END and at the end of the stream. */
-  async function nextChunk(): Promise<OpenAIChatChunk | undefined> {
-    const step = await frames.next()
-    if (step.done) {
-      inTail = false
-      // The reader ends quietly after a complete reply. A user stop still throws.
-      if (complete && !deltaDone && isUserAbort(req.signal)) throw req.signal?.reason
-      return undefined
-    }
-    if (step.value === REPLY_END) {
-      complete = true
-      inTail = true
-      return undefined
-    }
-    const choice = step.value.choices?.[0]
-    const delta = choice?.delta
-    if (typeof delta?.content === "string") streamedText += delta.content
-    if (Array.isArray(delta?.tool_calls)) {
-      for (const tc of delta.tool_calls) {
-        // Some providers send no `index`. The proxy then uses 0.
-        addToolCallDelta(streamedToolCalls, { ...tc, index: tc.index ?? 0 })
-      }
-    }
-    if (choice?.finish_reason) complete = true
-    return step.value
-  }
-
+  /** All chunks of the reply, also those that come after REPLY_END. */
   async function* replyChunks(): AsyncIterable<OpenAIChatChunk> {
-    for (let c = await nextChunk(); c !== undefined; c = await nextChunk()) yield c
+    let step = await frames.next()
+    for (; !step.done; step = await frames.next()) {
+      if (step.value === REPLY_END) {
+        tail.complete = true
+        atMark = true
+        yield tail.chunk()
+        continue
+      }
+      const delta = step.value.choices?.[0]?.delta
+      if (typeof delta?.content === "string") streamedText += delta.content
+      if (Array.isArray(delta?.tool_calls)) {
+        for (const tc of delta.tool_calls) {
+          // Some providers send no `index`. The proxy then uses 0.
+          addToolCallDelta(streamedToolCalls, { ...tc, index: tc.index ?? 0 })
+        }
+      }
+      tail.observe(step.value)
+      yield step.value
+    }
+    // The reader ends quietly after a complete reply. A user stop still throws.
+    if (tail.complete && !deltaDone && isUserAbort(req.signal)) throw req.signal?.reason
+    const state = sessions.get(sessionId)
+    if (state && deltaDone) state.noDeltaDone = false
+    else if (state && isProxy && step.value) state.noDeltaDone = true
+    const close = tail.closingChunk(streamedToolCalls, deltaDone !== undefined)
+    if (close) yield close
   }
 
   try {
     for await (const event of translateOpenAIChatStream(replyChunks())) {
+      if (atMark) {
+        // The empty chunk gives one `ping`, after `message_start` if it is the first.
+        if (event.type !== "ping") {
+          yield event
+          continue
+        }
+        atMark = false
+        early = await tail.messageDelta(streamedToolCalls)
+        yield early
+        yield { type: "message_stop" }
+        continue
+      }
       if (event.type === "message_delta") {
-        // No `finish_reason`, no `[DONE]` and no `delta.done` means that the
-        // answer was cut. With text, core keeps it and continues the turn. With
-        // no text, core retries. One of `finish_reason` and `delta.done` is
-        // enough: a plain passthrough has no `delta.done`, and some upstreams
-        // send no `finish_reason`.
-        if (event.stopReason === null && !deltaDone && !inTail) {
+        // No `finish_reason` and no `delta.done` means that the answer was cut.
+        // With text, core keeps it and continues the turn. With no text, core
+        // retries. One of the two is enough: a plain passthrough has no
+        // `delta.done`, and some upstreams send no `finish_reason`.
+        if (event.stopReason === null && !deltaDone) {
           yield terminalLessError()
           return
         }
-        messageDelta = event
+        // After `message_stop`, send it again only when late chunks changed it.
+        if (early && !tail.changed) continue
       }
+      if (event.type === "message_stop" && early) continue
       yield event
-    }
-    while (inTail) {
-      const chunk = await nextChunk()
-      if (!chunk?.usage || !messageDelta) continue
-      // A usage chunk that came after `message_stop`: send the token counts.
-      for await (const event of translateOpenAIChatStream(one(chunk))) {
-        if (event.type === "message_delta") yield { ...messageDelta, usage: event.usage }
-      }
-    }
-    // `[DONE]` with no `finish_reason`: only `delta.done` proves a full answer.
-    if (messageDelta?.stopReason === null && !deltaDone) {
-      yield terminalLessError()
-      return
     }
     // With no `delta.done`, commit nothing: the next turn is a full resend.
     if (!isFork && deltaDone) {
@@ -890,7 +898,7 @@ export async function* translateDeltaStream(
       committed = true
     }
   } finally {
-    await frames.return()
+    await frames.return(false)
     if (!isFork && !committed) markDeltaDirty(sessionId)
     pendingTurns.delete(req)
   }
