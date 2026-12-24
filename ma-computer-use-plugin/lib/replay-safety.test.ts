@@ -110,7 +110,7 @@ describe("focusUnknown of type and key goes to the agent", () => {
     body:
       route === "snapshot"
         ? { tree: "x".repeat(40_000) }
-        : { ok: true, typed: 5, focusUnknown: true, anyTextField: text },
+        : { ok: true, typed: 5, focusUnknown: true, focusWarning: text },
   })
   const steps: Input[] = [
     { action: "type", text: "hello" },
@@ -121,7 +121,7 @@ describe("focusUnknown of type and key goes to the agent", () => {
     for (const input of steps) {
       expect(JSON.parse((await run(input, deps(answer))).content)).toMatchObject({
         focusUnknown: true,
-        anyTextField: text,
+        focusWarning: text,
       })
     }
   })
@@ -151,6 +151,44 @@ describe("H-03: a mutating request never gives a recoverable infraError", () => 
       expectUnsafeToRepeat(await run({ action: "batch", sequence: [input] }, deps(timeoutFetch)))
     })
   }
+
+  describe("a `type` with no answer says that part of the text can be in the field", () => {
+    const TYPE: Input = { action: "type", text: "hello" }
+    const PARTIAL =
+      "Part of the text can already be typed. Read the field before you try again, and send only the text that is missing."
+    const failures = {
+      "a client timeout": () => new HelperTimeoutError("type", 30_000),
+      "a lost connection": () => new Error("The socket connection was closed unexpectedly"),
+    }
+    for (const [name, failure] of Object.entries(failures)) {
+      const fails: SocketFetch = async (route) => {
+        if (route === "type") throw failure()
+        return { status: 200, body: { ok: true } }
+      }
+      test(`${name}, in a single call`, async () => {
+        const r = await run(TYPE, deps(fails))
+        expectUnsafeToRepeat(r)
+        expect(r.content).toContain(PARTIAL)
+      })
+      test(`${name}, in a batch step`, async () => {
+        const r = await run({ action: "batch", sequence: [CLICK, TYPE] }, deps(fails))
+        expectUnsafeToRepeat(r)
+        expect(r.content).toContain(PARTIAL)
+      })
+    }
+
+    test("not for a different action, and not after a `type` that has an answer", async () => {
+      const clickFails: SocketFetch = async (route) => {
+        if (route === "mouse") throw new HelperTimeoutError(route, 30_000)
+        return { status: 200, body: { ok: true, typed: 5 } }
+      }
+      for (const input of [CLICK, { action: "batch", sequence: [TYPE, CLICK] }]) {
+        const r = await run(input, deps(clickFails))
+        expectUnsafeToRepeat(r)
+        expect(r.content).not.toContain("Part of the text")
+      }
+    })
+  })
 
   test("a mutating request with a malformed 200 answer possibly ran", async () => {
     const malformed = makeBunSocketFetch(

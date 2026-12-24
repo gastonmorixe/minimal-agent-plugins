@@ -1,6 +1,6 @@
 /**
  * Tests of the guards around a stop of the helper: active calls of this
- * process, leases of other sessions, a reused pid, and the spawn lock file.
+ * process, leases of other sessions, the recovery, a reused pid, and the spawn lock file.
  * All signals go to fakes. No helper runs.
  *
  * @module lib/daemon-guards.test
@@ -30,16 +30,26 @@ import { acquireLease } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 import {
   dispose,
   type HandlerDeps,
+  recoverWithDeps,
   resetConsecutiveTimeouts,
   runWithDeps,
   spawnDaemon,
 } from "../handlers/computer.ts"
 
-import { ABSENT, type EnsureDeps, ensureDaemon, HELPER_PROTOCOL } from "./client.ts"
+import {
+  ABSENT,
+  type EnsureDeps,
+  ensureDaemon,
+  HELPER_PROTOCOL,
+  HELPER_VERSION,
+  HelperTimeoutError,
+  REQUEST_TIMEOUT_MS,
+  TIMEOUT,
+} from "./client.ts"
 import { daemonLockPathFor } from "./paths.ts"
 import { tryAcquireLock } from "./spawn-lock.ts"
 import { lockHolder, stopScopedDaemon } from "./stop-daemon.ts"
-import type { TUIContext } from "./types.ts"
+import type { ToolRecoveryContext, ToolRecoveryResult, TUIContext, TUIResult } from "./types.ts"
 
 let dir = ""
 let sock = ""
@@ -55,9 +65,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function makeCtx(): TUIContext {
+function makeCtx(input: Record<string, unknown> = { action: "apps" }): TUIContext {
   return {
-    trigger: { type: "tool", name: "Computer", input: { action: "apps" } },
+    trigger: { type: "tool", name: "Computer", input },
     packageDir: "/pkg",
     cwd: "/work",
   } as unknown as TUIContext
@@ -75,11 +85,11 @@ function deps(more: Partial<HandlerDeps> = {}): HandlerDeps {
 }
 
 /** Start a call that waits in its request until `end` runs. */
-async function openCall(): Promise<{ end: (e?: Error) => Promise<void> }> {
+async function openCall(ctx = makeCtx()): Promise<{ end: (e?: Error) => Promise<TUIResult> }> {
   const gate = Promise.withResolvers<void>()
   const sent = Promise.withResolvers<void>()
   const call = runWithDeps(
-    makeCtx(),
+    ctx,
     deps({
       socketFetch: async () => {
         sent.resolve()
@@ -93,7 +103,7 @@ async function openCall(): Promise<{ end: (e?: Error) => Promise<void> }> {
     end: async (e) => {
       if (e) gate.reject(e)
       else gate.resolve()
-      await call
+      return await call
     },
   }
 }
@@ -124,6 +134,121 @@ describe("F3: the boot sweep and the other calls of this process", () => {
     expect(await bootSweepAllowed()).toBe(false)
     await b.end(new Error("request failed"))
     expect(await bootSweepAllowed()).toBe(true)
+  })
+})
+
+describe("R2: the recovery and the other calls of this process", () => {
+  const HELPER = 7777
+
+  /** A helper that answers no ping until a new one starts. All signals go to a fake. */
+  function stuckHelper(onWait: () => Promise<void> = async () => {}, diesOn = "SIGTERM") {
+    const signals: string[] = []
+    let alive = true
+    let spawned = false
+    const recover = (ctx: TUIContext, infraError = "helper_timeout"): Promise<ToolRecoveryResult> =>
+      recoverWithDeps(
+        {
+          trigger: ctx.trigger,
+          infraError,
+          packageDir: "/pkg",
+        } as unknown as ToolRecoveryContext,
+        {
+          env: { CUD_DIR: dir },
+          extract: () => ({ ok: true, path: "/bin/helper" }),
+          probe: async () =>
+            spawned
+              ? {
+                  kind: "answer",
+                  info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 8888 },
+                }
+              : TIMEOUT,
+          readDaemonPid: () => HELPER,
+          kill: (pid, signal) => {
+            signals.push(`${signal} ${pid}`)
+            if (signal === diesOn) alive = false
+          },
+          isPidAlive: () => alive,
+          spawnDaemon: () => {
+            spawned = true
+          },
+          wait: onWait,
+          stopTimeoutMs: 200,
+          killTimeoutMs: 100,
+          lease: false,
+        },
+      )
+    return { recover, signals, spawned: () => spawned }
+  }
+
+  const timedOut = (): Error => new HelperTimeoutError("apps", REQUEST_TIMEOUT_MS)
+
+  function text(r: TUIResult): string {
+    return r.kind === "tool_result" ? r.content : ""
+  }
+
+  test("a busy call does not stop the helper while another call is open", async () => {
+    const w = stuckHelper()
+    const click = makeCtx({ action: "mouse", op: "click", x: 10, y: 10 })
+    const a = await openCall(click)
+    const ctx = makeCtx()
+    const busy = await runWithDeps(
+      ctx,
+      deps({ ensure: async () => ({ ok: false, header: "helper busy", error: "busy" }) }),
+    )
+    expect(busy).toMatchObject({ is_error: true, infraError: "helper_timeout" })
+
+    const refused = await w.recover(ctx)
+    expect(w.signals).toEqual([])
+    expect(w.spawned()).toBe(false)
+    expect(refused.recovered).toBe(false)
+    expect(refused.detail).toContain("busy with another call of this session")
+    expect(text(busy)).toContain("busy with another call of this session")
+    expect(text(busy)).toContain("Wait for that call to end")
+
+    await a.end()
+    expect(await w.recover(ctx)).toMatchObject({ recovered: true })
+    expect(w.signals).toEqual([`SIGTERM ${HELPER}`])
+  })
+
+  test("two calls that time out together do not block each other for ever", async () => {
+    const w = stuckHelper()
+    const [ctxA, ctxB] = [makeCtx(), makeCtx()]
+    const a = await openCall(ctxA)
+    const b = await openCall(ctxB)
+
+    const resultA = await a.end(timedOut())
+    expect(resultA).toMatchObject({ infraError: "helper_timeout" })
+    expect(text(resultA)).toContain("busy with another call of this session")
+    expect(await w.recover(ctxA)).toMatchObject({ recovered: false })
+    expect(w.signals).toEqual([])
+
+    const resultB = await b.end(timedOut())
+    expect(resultB).toMatchObject({ infraError: "helper_timeout" })
+    expect(text(resultB)).not.toContain("another call")
+    expect(await w.recover(ctxB)).toMatchObject({ recovered: true })
+    expect(w.signals).toEqual([`SIGTERM ${HELPER}`])
+  })
+
+  test("the call that recovers does not count itself while its handler still runs", async () => {
+    const w = stuckHelper()
+    const ctx = makeCtx()
+    // Core made the timeout result, and the handler did not end.
+    const a = await openCall(ctx)
+    expect(await w.recover(ctx, "timeout")).toMatchObject({ recovered: true })
+    expect(w.signals).toEqual([`SIGTERM ${HELPER}`])
+    await a.end()
+  })
+
+  test("a call that starts after SIGTERM stops the SIGKILL", async () => {
+    let late: Awaited<ReturnType<typeof openCall>> | undefined
+    const w = stuckHelper(async () => {
+      late ??= await openCall()
+    }, "SIGKILL")
+    const ctx = makeCtx()
+    expect(await w.recover(ctx)).toMatchObject({ recovered: false })
+    expect(w.signals).toEqual([`SIGTERM ${HELPER}`])
+    await late?.end()
+    expect(await stuckHelper(undefined, "SIGKILL").recover(ctx)).toMatchObject({ recovered: true })
   })
 })
 
@@ -167,8 +292,10 @@ describe("F4: no SIGKILL for an old helper that another live session uses", () =
     expect(r.header).toBe("old helper")
     expect(r.error).toContain("pid 7001")
     expect(r.error).toContain("pid 4242")
-    expect(r.error).toContain("Close the other session")
-    expect(r.error).toContain("`cud restart`")
+    expect(r.error).toContain("Close the other session, or end its process (pid 4242)")
+    // A user of the compiled CLI has no `cud`.
+    const cud = r.error.split(". ").filter((s) => s.includes("cud "))
+    expect(cud).toEqual(["In a source checkout, you can also run `cud restart`."])
   })
 
   test("with no other live lease: SIGKILL stays", async () => {

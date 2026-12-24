@@ -775,7 +775,7 @@ async function stopOldDaemon(
     return {
       ok: false,
       header,
-      error: `${what}. It did not stop after SIGTERM (pid ${pid}), and another live session uses it (${names}). Close the other session or run \`cud restart\`, then try again.`,
+      error: `${what}. It did not stop after SIGTERM (pid ${pid}), and another live session uses it. Close the other session, or end its process (${names}), then try again. In a source checkout, you can also run \`cud restart\`.`,
     }
   }
   if (res.reason.includes("still alive")) {

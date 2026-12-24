@@ -90,8 +90,8 @@ import type {
 /** Active session leases held by this process, keyed by socket path. */
 const sessionLeases = new Map<string, SessionLeaseHandle>()
 
-/** The number of calls of this process that use the helper now, keyed by socket path. */
-const activeCallsBySock = new Map<string, number>()
+/** The calls of this process that use the helper now, keyed by socket path. */
+const activeCallsBySock = new Map<string, Set<{ trigger: object }>>()
 
 /** Local consecutive-timeout counter per socket path. */
 const consecutiveTimeoutsBySock = new Map<string, number>()
@@ -144,14 +144,33 @@ function recordTimeout(sock: string): number {
   return next
 }
 
-/** Count one call as active on `sock`. The result ends it. */
-function beginActiveCall(sock: string): () => void {
-  activeCallsBySock.set(sock, (activeCallsBySock.get(sock) ?? 0) + 1)
+/** Mark one call as active on `sock`. The result ends it. */
+function beginActiveCall(sock: string, trigger: object): () => void {
+  const call = { trigger }
+  const calls = activeCallsBySock.get(sock) ?? new Set()
+  activeCallsBySock.set(sock, calls.add(call))
   return () => {
-    const left = (activeCallsBySock.get(sock) ?? 1) - 1
-    if (left > 0) activeCallsBySock.set(sock, left)
-    else activeCallsBySock.delete(sock)
+    calls.delete(call)
+    if (calls.size === 0) activeCallsBySock.delete(sock)
   }
+}
+
+/**
+ * True when a call other than the one of `trigger` uses the helper now. After
+ * a timeout of core, the handler of the failed call can still run, so the call
+ * that recovers must not count itself.
+ */
+function hasOtherActiveCall(sock: string, trigger: object): boolean {
+  return [...(activeCallsBySock.get(sock) ?? [])].some((call) => call.trigger !== trigger)
+}
+
+/** What the agent must do when {@link recoverWithDeps} refuses because of another call. */
+const OTHER_CALL_ADVICE =
+  "The helper is busy with another call of this session. Wait for that call to end, then try again."
+
+/** {@link OTHER_CALL_ADVICE} after a space, or an empty text when no other call is active. */
+function otherCallText(sock: string, trigger: object): string {
+  return hasOtherActiveCall(sock, trigger) ? ` ${OTHER_CALL_ADVICE}` : ""
 }
 
 /** The other live processes with a lease on `sock`. */
@@ -309,12 +328,12 @@ const handler = async (ctx: TUIContext): Promise<TUIResult> => {
   return runWithDeps(ctx, {})
 }
 
-function abortedResult(signal: AbortSignal, sock: string): DraftResult {
+function abortedResult(signal: AbortSignal, sock: string, trigger: object): DraftResult {
   if (isAbortTimeoutError(signal.reason)) {
     recordTimeout(sock)
     return {
       kind: "tool_result",
-      content: "Computer: request timed out before the helper answered.",
+      content: `Computer: request timed out before the helper answered.${otherCallText(sock, trigger)}`,
       is_error: true,
       infraError: "timeout",
       displayHeader: red("helper timeout"),
@@ -339,10 +358,20 @@ function failureReason(e: unknown): string {
 /**
  * The result of a call that stopped after a mutating request went out (H-03).
  * It never has an `infraError`, because core would run the same input again.
+ * With `typeOpen`, a `type` request got no answer, so no count of the typed
+ * characters came back.
  */
-function possiblyRanResult(header: string, reason: string, partial?: BatchPartial): DraftResult {
+function possiblyRanResult(
+  header: string,
+  reason: string,
+  partial?: BatchPartial,
+  typeOpen = false,
+): DraftResult {
+  const typed = typeOpen
+    ? " Part of the text can already be typed. Read the field before you try again, and send only the text that is missing."
+    : ""
   if (!partial) {
-    const advice = "The operation possibly ran. Read the state of the app before you try again."
+    const advice = `The operation possibly ran. Read the state of the app before you try again.${typed}`
     return {
       kind: "tool_result",
       screenText: true,
@@ -352,8 +381,7 @@ function possiblyRanResult(header: string, reason: string, partial?: BatchPartia
       displayHeader: red(header),
     }
   }
-  const advice =
-    "The batch stopped, and its last operation possibly ran. Read the state of the app before you try again. `results` gives the steps that ran. Do not send those steps again."
+  const advice = `The batch stopped, and its last operation possibly ran. Read the state of the app before you try again. \`results\` gives the steps that ran. Do not send those steps again.${typed}`
   const error = `${reason}. ${advice}`
   return {
     kind: "tool_result",
@@ -460,7 +488,7 @@ async function runCall(
   const lockFile = spawnLockPath(env)
 
   if (ctx.abort?.aborted) {
-    return abortedResult(ctx.abort, sock)
+    return abortedResult(ctx.abort, sock, trigger)
   }
 
   const v = validateToolInput(ctx.trigger.input, { cwd: ctx.cwd })
@@ -542,7 +570,7 @@ async function runCall(
   })
 
   if (ctx.abort?.aborted) {
-    return abortedResult(ctx.abort, sock)
+    return abortedResult(ctx.abort, sock, trigger)
   }
   if (budgetSignal.aborted || now() >= deadline) {
     return budgetResult(budgetMs)
@@ -557,7 +585,7 @@ async function runCall(
           : undefined
     return {
       kind: "tool_result",
-      content: `Computer: ${up.error}`,
+      content: `Computer: ${up.error}${infraError === "helper_timeout" ? otherCallText(sock, trigger) : ""}`,
       is_error: true,
       ...(infraError !== undefined ? { infraError } : {}),
       displayHeader: red(up.header),
@@ -565,7 +593,7 @@ async function runCall(
   }
 
   // Not before: calls that wait for a stuck helper must not block the sweep of each other.
-  active.end = beginActiveCall(sock)
+  active.end = beginActiveCall(sock, trigger)
 
   if (!observedFromProbe) {
     const lockPid = (deps.readDaemonPid ?? (() => readDaemonLockPid(sock)))()
@@ -575,6 +603,8 @@ async function runCall(
   applyLeaseTouch(sock, deps, env)
 
   let mutationSent = false
+  /** True while the last request is a `type` that got no answer. */
+  let typeOpen = false
   /** The transport of all requests after ensure(): the budget and the replay mark (H-03). */
   const socketFetch: SocketFetch = async (route, body, opts) => {
     if (ctx.abort?.aborted) throw new Error("canceled before the request")
@@ -585,7 +615,10 @@ async function runCall(
       mutatedTriggers.add(trigger)
     }
     const limited = left < (opts?.timeoutMs ?? REQUEST_TIMEOUT_MS)
-    return rawFetch(route, body, limited ? { ...opts, timeoutMs: left } : opts)
+    typeOpen = route === "type"
+    const res = await rawFetch(route, body, limited ? { ...opts, timeoutMs: left } : opts)
+    typeOpen = false
+    return res
   }
 
   /**
@@ -607,13 +640,14 @@ async function runCall(
 
   /** The result of a call that `ctx.abort` stopped. */
   const stoppedByAbort = (partial?: BatchPartial): DraftResult => {
-    if (!mutationSent) return abortedResult(ctx.abort, sock)
+    if (!mutationSent) return abortedResult(ctx.abort, sock, trigger)
     const timedOut = isAbortTimeoutError(ctx.abort.reason)
     if (timedOut) recordTimeout(sock)
     return possiblyRanResult(
       timedOut ? "helper timeout" : "canceled",
       timedOut ? "the request timed out before the helper answered" : "canceled",
       partial,
+      typeOpen,
     )
   }
 
@@ -623,11 +657,11 @@ async function runCall(
     const hang = e instanceof HelperTimeoutError && e.timeoutMs >= MIN_HANG_PROOF_MS
     const count = hang ? recordTimeout(sock) : 0
     const header = e instanceof HelperTimeoutError ? "helper timeout" : "request failed"
-    if (mutationSent) return possiblyRanResult(header, failureReason(e), partial)
+    if (mutationSent) return possiblyRanResult(header, failureReason(e), partial, typeOpen)
     if (e instanceof HelperTimeoutError) {
       return {
         kind: "tool_result",
-        content: `Computer: ${e.message}`,
+        content: `Computer: ${e.message}${otherCallText(sock, trigger)}`,
         is_error: true,
         ...(hang ? { infraError: "helper_timeout" } : {}),
         displayHeader: red(header),
@@ -654,6 +688,7 @@ async function runCall(
     return {
       kind: "tool_result",
       screenText: true,
+      ...(hasOtherActiveCall(sock, trigger) ? { notice: OTHER_CALL_ADVICE } : {}),
       content: renderContent(body),
       is_error: true,
       infraError: "capture_timeout",
@@ -764,8 +799,8 @@ async function runCall(
  * Test-injectable recovery implementation for {@link recover}.
  *
  * Acquires `<sock>.spawn.lock`, stops a wedged daemon cleanly (`SIGTERM`, wait,
- * then `SIGKILL`) while respecting multi-session leases, respawns a fresh
- * daemon, and verifies `/ping`.
+ * then `SIGKILL`) while respecting multi-session leases and the other active
+ * calls of this process, respawns a fresh daemon, and verifies `/ping`.
  */
 export async function recoverWithDeps(
   ctx: ToolRecoveryContext,
@@ -859,6 +894,13 @@ export async function recoverWithDeps(
         : readPid()
 
     if (targetPid !== undefined) {
+      // Each call ends by its own time limit, so a stuck helper stays recoverable.
+      if (hasOtherActiveCall(sock, ctx.trigger)) {
+        return {
+          recovered: false,
+          detail: `refused to stop daemon (pid ${targetPid}): it is busy with another call of this session`,
+        }
+      }
       const confirmedCaptureWedge = ctx.infraError === "capture_timeout"
       const otherLivePids = sweepLeases(sock, deps.sweepOpts).livePids.filter((p) => p !== selfPid)
       if (!confirmedCaptureWedge && otherLivePids.length > 0) {
@@ -869,6 +911,8 @@ export async function recoverWithDeps(
       }
       const stopRes = await stopPidWithEscalation(targetPid, {
         selfPid,
+        // A call can start while this waits for the exit after SIGTERM.
+        mayKill: () => !hasOtherActiveCall(sock, ctx.trigger),
         ...(deps.stopTimeoutMs !== undefined ? { stopTimeoutMs: deps.stopTimeoutMs } : {}),
         ...(deps.killTimeoutMs !== undefined ? { killTimeoutMs: deps.killTimeoutMs } : {}),
         ...(deps.kill !== undefined ? { kill: deps.kill } : {}),
