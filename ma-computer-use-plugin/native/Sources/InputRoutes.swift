@@ -77,6 +77,9 @@ struct InputEffects {
     var keyFocus: (AXService.InputTarget?) -> Reply?
     /// Read the focused element. `SecureField.keyboardGate` decides.
     var secureFocus: () -> SecureField.FocusAnswer
+    /// The two reads of the fallback in `SecureField.FocusReader`.
+    var frontPid: () -> pid_t?
+    var frontFocus: (pid_t) -> SecureField.FocusAnswer
     var point: (CGPoint, AXService.InputTarget?) -> Reply?
     /// Post the events of a mouse or key request.
     var post: (InputRequest, InputCall) -> InputService.Outcome
@@ -99,6 +102,8 @@ struct InputEffects {
         },
         keyFocus: { Router.keyFocusError($0) },
         secureFocus: { AXService.focusedAnswer() },
+        frontPid: { AXService.frontPid() },
+        frontFocus: { AXService.focusedAnswer(ofApp: $0) },
         point: { Router.pointError($0, $1) },
         post: { request, call in InputEffects.post(request, call) },
         typeCharacter: { InputService.typeCharacter($0, call: $1) },
@@ -335,9 +340,11 @@ extension Router {
         }
         // Set when any check of this request found no field to test.
         var focusUnknown = false
+        var focusReader = SecureField.FocusReader(systemWide: effects.secureFocus, frontPid: effects.frontPid,
+                                                  frontFocus: effects.frontFocus)
         func focusRefusal() -> Reply? {
             if let refused = effects.keyFocus(target) { return refused }
-            switch SecureField.keyboardGate(effects.secureFocus(), plainEscape: request.isPlainEscape) {
+            switch SecureField.keyboardGate(focusReader.read(), plainEscape: request.isPlainEscape) {
             case .permit: return nil
             case .permitUnchecked:
                 focusUnknown = true

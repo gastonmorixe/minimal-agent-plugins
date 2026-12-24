@@ -361,6 +361,31 @@ enum AXService {
         return focusAnswer(err, ref) { timed($0).secureKind() }
     }
 
+    /// The timeout of the direct focus read. It comes after a system-wide read
+    /// that failed, so it is shorter than `messagingTimeout`.
+    static let frontFocusTimeout: Float = 0.5
+
+    /// The PID of the front app, for `SecureField.FocusReader`. AppKit updates
+    /// the running apps only when the main run loop runs in a common mode
+    /// (NSRunningApplication.h:54-56, 182). A process with no main run loop keeps
+    /// an old front app: https://github.com/dimusic/active-win-pos-rs/issues/49
+    /// The daemon runs its main loop in `app.run()` (main.swift), and the input
+    /// routes run on the work queue. `onMainSync` thus reads the value on the
+    /// main thread, between two turns of that loop. Known limit: AppKit can get
+    /// the change of the front app a short time after it occurs.
+    static func frontPid() -> pid_t? {
+        onMainSync { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    }
+
+    /// Ask one app for its focused element, for `SecureField.FocusReader`.
+    static func focusedAnswer(ofApp pid: pid_t) -> SecureField.FocusAnswer {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, frontFocusTimeout)
+        let (err, ref) = app.rawRead(kAXFocusedUIElementAttribute as String)
+        untimed(app)
+        return focusAnswer(err, ref) { reading($0) { $0.secureKind() } }
+    }
+
     /// The answer of one focus read. Only `noValue`, or a success with no value,
     /// says that there is no focused element. Each other error is a failed read.
     static func focusAnswer(_ err: AXError, _ ref: CFTypeRef?,

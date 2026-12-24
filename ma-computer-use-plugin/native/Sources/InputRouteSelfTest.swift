@@ -30,6 +30,10 @@ private final class RouteRig {
     var keyRefused = false
     /// The focused element of the fake Mac, at the time `now`.
     var focus: () -> SecureField.FocusAnswer = { RouteRig.element("AXTextField") }
+    /// The front app and its focused element, for the fallback.
+    var front: () -> pid_t? = { 500 }
+    var frontFocus: (pid_t) -> SecureField.FocusAnswer = { _ in .failed(.cannotComplete) }
+    var frontReads: [pid_t] = []
     /// The characters that the fake Mac got.
     var typedText = ""
     var typeFails = false
@@ -76,6 +80,11 @@ private final class RouteRig {
         secureFocus: { [unowned self] in
             log.append("secureFocus")
             return focus()
+        },
+        frontPid: { [unowned self] in front() },
+        frontFocus: { [unowned self] pid in
+            frontReads.append(pid)
+            return frontFocus(pid)
         },
         point: { [unowned self] _, _ in
             log.append("point")
@@ -129,6 +138,8 @@ extension SelfTest {
         inputOrderChecks()
         focusGateChecks()
         typeRecheckChecks()
+        secureInputPerEventChecks()
+        frontFallbackChecks()
         comboChecks()
         inputStopChecks()
         sessionRouteChecks()
@@ -415,6 +426,123 @@ extension SelfTest {
         check(fits(String(repeating: "x", count: 26), 0.124) == 26 && fits(String(repeating: "x", count: 26), 0.123) == 25,
               "F1 time of an interval check")
         check(InputService.keyGapMs >= 20, "F11 a key has a gap between down and up")
+    }
+
+    /// Secure input goes on after character N: N characters, then a stop. The
+    /// focus read stays good, so only the checkpoint of each event can stop it.
+    private static func secureInputPerEventChecks() {
+        for n in [1, 7, 24, 25, 26, 40] {
+            let rig = RouteRig()
+            rig.onType = { [unowned rig] in rig.secure = rig.typedText.count == n }
+            let r = rig.send("type", ["text": String(repeating: "x", count: 60)])
+            check(r.status == 409 && r.body["code"] as? String == "secure_input" && r.body["completed"] as? Int == n
+                  && rig.typedText.count == n, "secure input after character \(n) stops the text there")
+        }
+        // `typeCharacter` gives one character to `unicodeChunks`, and it calls the
+        // checkpoint before each chunk. So one event has one character maximum.
+        for (ch, events) in [("x", 1), ("\u{1F600}", 1), ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", 1),
+                             ("e" + String(repeating: "\u{0301}", count: 30), 2)] {
+            check(ch.count == 1 && InputService.unicodeChunks(for: ch).count == events,
+                  "one character of \(ch.utf16.count) UTF-16 units has \(events) events")
+        }
+    }
+
+    /// The front app gives the focus when the system-wide read cannot complete.
+    private static func frontFallbackChecks() {
+        let plain = RouteRig.element("AXTextField")
+        let routes: [(String, [String: Any])] = [("type", ["text": "ab"]), ("key", ["key": "a"])]
+        func fallback(_ direct: SecureField.FocusAnswer) -> RouteRig {
+            let rig = RouteRig()
+            rig.focus = { .failed(.cannotComplete) }
+            rig.frontFocus = { _ in direct }
+            return rig
+        }
+        for (route, body) in routes {
+            for verdict: SecureField.Verdict in [.secure, .insideSecure, .unreadable] {
+                let rig = fallback(RouteRig.element("AXTextField", verdict))
+                let r = rig.send(route, body)
+                check(r.status == 409 && r.body["code"] as? String == "secure_field" && !rig.log.contains("post")
+                      && rig.frontReads == [500], "fallback: \(verdict) in the front app refuses \(route)")
+            }
+            for (name, direct) in [("noValue", .none), ("cannotComplete", .failed(.cannotComplete)),
+                                   ("apiDisabled", .failed(.apiDisabled))] as [(String, SecureField.FocusAnswer)] {
+                let rig = fallback(direct)
+                let r = rig.send(route, body)
+                check(r.status == 409 && r.body["code"] as? String == "focus_unreadable" && !rig.log.contains("post")
+                      && rig.frontReads == [500] && (r.body["error"] as? String)?.contains("front app: \(name)") == true,
+                      "fallback: a direct read with \(name) refuses \(route)")
+            }
+            for role in ["AXTextField", "AXButton", "AXWebArea"] {
+                let rig = fallback(RouteRig.element(role))
+                let r = rig.send(route, body)
+                check(r.status == 200 && rig.log.contains("post") && warned(r.body),
+                      "fallback: \(role) permits \(route) with the warning")
+            }
+            let noFront = fallback(plain)
+            noFront.front = { nil }
+            check(noFront.send(route, body).body["code"] as? String == "focus_unreadable" && noFront.frontReads.isEmpty
+                  && !noFront.log.contains("post"), "fallback: no front app refuses \(route)")
+            // The front app changes while it answers.
+            let race = fallback(plain)
+            race.front = { [unowned race] in race.frontReads.isEmpty ? 500 : 501 }
+            check(race.send(route, body).body["code"] as? String == "front_app_changed" && !race.log.contains("post"),
+                  "fallback: a front app that changes in the read refuses \(route)")
+            // Only cannotComplete uses the fallback.
+            for error: AXError in [.failure, .apiDisabled, .notImplemented, .invalidUIElement, .attributeUnsupported] {
+                let rig = fallback(plain)
+                rig.focus = { .failed(error) }
+                let r = rig.send(route, body)
+                check(r.status == 409 && r.body["code"] as? String == "focus_unreadable" && rig.frontReads.isEmpty
+                      && !rig.log.contains("post"), "fallback: \(axErrorName(error)) does not use it for \(route)")
+            }
+            for answer in [plain, .none] {
+                let rig = fallback(plain)
+                rig.focus = { answer }
+                check(rig.send(route, body).status == 200 && rig.frontReads.isEmpty,
+                      "fallback: a system-wide answer does not use it for \(route)")
+            }
+        }
+        let escape = fallback(RouteRig.element(nil, .unreadable))
+        check(escape.send("key", ["key": "escape"]).status == 200, "fallback: Escape is permitted for an unreadable field")
+
+        // The front app changes in the text. The next check is after character 25,
+        // or after a Tab. It never asks the new app.
+        for (text, at, stop) in [(String(repeating: "x", count: 60), 10, 25), (String(repeating: "x", count: 60), 25, 25),
+                                 (String(repeating: "x", count: 60), 26, 50), ("ab\tcd", 1, 3)] {
+            let rig = fallback(plain)
+            rig.front = { [unowned rig] in rig.typedText.count >= at ? 501 : 500 }
+            let r = rig.send("type", ["text": text])
+            check(r.status == 409 && r.body["code"] as? String == "front_app_changed" && r.body["completed"] as? Int == stop
+                  && rig.typedText.count == stop && warned(r.body) && Set(rig.frontReads) == [500]
+                  && (r.body["error"] as? String)?.hasPrefix(
+                    "typing stopped after \(stop) characters and the rest was not typed: a different app came to the front") == true,
+                  "fallback: a front app that changes at \(at) stops the text after \(stop)")
+        }
+        // The first check had a good system-wide answer. Its front app still counts.
+        for (front, status, count) in [(pid_t(500), 200, 60), (501, 409, 25)] {
+            let rig = fallback(plain)
+            rig.focus = { [unowned rig] in rig.typedText.isEmpty ? plain : .failed(.cannotComplete) }
+            rig.front = { [unowned rig] in rig.typedText.isEmpty ? 500 : front }
+            let r = rig.send("type", ["text": String(repeating: "x", count: 60)])
+            check(r.status == status && rig.typedText.count == count, "fallback: first at a later check, front app \(front)")
+        }
+        // The front app moves its focus to a password field.
+        let moved = fallback(plain)
+        moved.frontFocus = { [unowned moved] _ in moved.typedText.isEmpty ? plain : RouteRig.element("AXTextField", .secure) }
+        let m = moved.send("type", ["text": "ab\tcd"])
+        check(m.body["code"] as? String == "secure_field" && m.body["completed"] as? Int == 3 && moved.typedText == "ab\t",
+              "fallback: a Tab into a password field of the front app stops the text")
+        // Secure input stays the guard.
+        let guarded = fallback(plain)
+        guarded.onType = { [unowned guarded] in guarded.secure = guarded.typedText.count == 4 }
+        let g = guarded.send("type", ["text": "abcdefgh"])
+        check(g.body["code"] as? String == "secure_input" && guarded.typedText == "abcd" && warned(g.body),
+              "fallback: secure input stops the text")
+        // The target check has no fallback.
+        let target = fallback(plain)
+        target.keyRefused = true
+        check(target.send("type", ["text": "ab", "pid": 7]).status == 409 && target.frontReads.isEmpty
+              && target.typedText.isEmpty, "fallback: it does not replace the target check")
     }
 
     /// F5: a combo with an unknown modifier is a 400 and posts nothing.

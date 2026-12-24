@@ -201,6 +201,65 @@ enum SecureField {
         case element(Kind)
         case none             // a clear answer: there is no focused element
         case failed(AXError)  // a timeout or another error: not known
+        // The answers of the fallback in `FocusReader`.
+        case front(Kind)           // the focused element that the front app gave
+        case frontFailed(AXError)  // the front app gave no element
+        case frontChanged          // another app came to the front in this request
+    }
+
+    /// The focus reads of one request, for the password check. Each check starts
+    /// with the system-wide read. Only when that read gives `cannotComplete`,
+    /// the front app gives its own focused element. On some Macs the system-wide
+    /// read always fails in this way while the front app answers:
+    /// https://github.com/walidboulanouar/freefall/issues/1217 and
+    /// https://github.com/TypeWhisper/typewhisper-mac/issues/2058
+    ///
+    /// Known limit 1: a panel of a different app can hold the key focus while the
+    /// front app stays the same (`NSWindowStyleMaskNonactivatingPanel`,
+    /// NSWindow.h:51). The direct read then looks at the wrong app. Hammerspoon
+    /// saw this with Spotlight: `frontmostApplication` stayed Finder.
+    /// https://github.com/Hammerspoon/Hammerspoon2/pull/469
+    /// So a good answer is never a full permit: the result always has
+    /// `focusUnknown`. `IsSecureEventInputEnabled`, in each checkpoint, is then
+    /// the only guard for a password field in such a panel, and only when the
+    /// app of that panel turns secure input on.
+    ///
+    /// Known limit 2: this is not for the target check (`AXService.keyFocus`),
+    /// which must prove that the target has the key focus. On a Mac where the
+    /// system-wide read always fails, `type` and `key` with a target still get
+    /// 409 `focus_unreadable`. A call with no target works, with the warning.
+    struct FocusReader {
+        let systemWide: () -> FocusAnswer
+        let frontPid: () -> pid_t?
+        let frontFocus: (pid_t) -> FocusAnswer
+        /// The front app at the first check. The outer nil: no check ran.
+        private var firstPid: pid_t??
+
+        init(systemWide: @escaping () -> FocusAnswer, frontPid: @escaping () -> pid_t?,
+             frontFocus: @escaping (pid_t) -> FocusAnswer) {
+            self.systemWide = systemWide
+            self.frontPid = frontPid
+            self.frontFocus = frontFocus
+        }
+
+        mutating func read() -> FocusAnswer {
+            // Also when the system-wide read is good: a later one can fail.
+            let first = firstPid ?? frontPid()
+            firstPid = .some(first)
+            let answer = systemWide()
+            guard case .failed(.cannotComplete) = answer else { return answer }
+            guard let first else { return .frontFailed(.cannotComplete) }
+            guard frontPid() == first else { return .frontChanged }
+            let direct = frontFocus(first)
+            // Again: the read takes time, and the front app can change in it.
+            guard frontPid() == first else { return .frontChanged }
+            switch direct {
+            case .element(let kind): return .front(kind)
+            case .none: return .frontFailed(.noValue)
+            case .failed(let error): return .frontFailed(error)
+            case .front, .frontFailed, .frontChanged: return direct
+            }
+        }
     }
 
     /// The decision for keyboard input (`type`, `key`, `keypress`).
@@ -234,7 +293,21 @@ enum SecureField {
             if kind.verdict == .unreadable, plainEscape { return .permitUnchecked }
             if let refused = keyboardInputError(kind.verdict) { return .refuse(refused) }
             return focusContainerRoles.contains(kind.role ?? "") ? .permitUnchecked : .permit
+        case .front(let kind):
+            // Never `permit`: the front app possibly does not hold the key focus.
+            if kind.verdict == .unreadable, plainEscape { return .permitUnchecked }
+            return keyboardInputError(kind.verdict).map { .refuse($0) } ?? .permitUnchecked
+        case .frontFailed(let error): return .refuse(frontReadError(error))
+        case .frontChanged:
+            return .refuse(["error": "a different app came to the front, so the helper cannot check for a password field; no input was sent",
+                            "code": "front_app_changed"])
         }
+    }
+
+    /// The error when the system-wide read and the front app gave no element.
+    private static func frontReadError(_ error: AXError) -> [String: Any] {
+        ["error": "the focused element could not be read (system-wide: cannotComplete, front app: \(axErrorName(error))), so the helper cannot check for a password field. Keyboard input is blocked. Try again, or ask the user to type it",
+         "code": "focus_unreadable"]
     }
 
     /// The error when the focused element could not be read.
