@@ -16,6 +16,7 @@ import {
   type PermissionRequest,
   parseHostModeArgs,
   setActiveGate,
+  unknownArgsText,
 } from "./permission.ts"
 import toolWillInvoke from "./permission-hook.ts"
 
@@ -76,6 +77,16 @@ describe("parseHostModeArgs", () => {
     const r = parseHostModeArgs(["--nope", "--approval"])
     expect(r.approval).toBe(true)
     expect(r.unknown).toEqual(["--nope"])
+  })
+  it("names the unknown flags and counts the other args, with no value", () => {
+    const text = (argv: string[]) => unknownArgsText(parseHostModeArgs(argv).unknown)
+    expect(text(["--api-key", "sk-1", "--proxy-speedup-key=sk-2", "-sk-3", "--approval"])).toBe(
+      "--api-key, --proxy-speedup-key, 2 other args (text not shown)",
+    )
+    expect(text(["--nope"])).toBe("--nope")
+    expect(text(["sk-1"])).toBe("1 other arg (text not shown)")
+    // `--` and a token that is not a plain flag name are counted, not shown.
+    expect(text(["--", "--sk/1+2"])).toBe("2 other args (text not shown)")
   })
   it("keeps the 10 minute deadline by default", () => {
     expect(parseHostModeArgs(["--approval"]).approvalTimeoutMs).toBe(DEFAULT_APPROVAL_DEADLINE_MS)

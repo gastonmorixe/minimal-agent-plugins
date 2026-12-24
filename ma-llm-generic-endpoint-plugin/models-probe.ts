@@ -9,9 +9,12 @@
  * @module llm/providers/generic-endpoint/models-probe
  */
 
+import {
+  type DeltaProxyConfig,
+  deltaProxyHeaders,
+  stripDeltaHeaders,
+} from "@minimal-agent/core/plugin-api/llm/delta-proxy"
 import type { ProviderAuth } from "@minimal-agent/core/plugin-api/llm/provider-auth"
-
-import { type DeltaProxyConfig, deltaProxyHeaders } from "./config.ts"
 
 const MODELS_PROBE_TIMEOUT_MS = 2_000
 
@@ -61,12 +64,6 @@ function firstPositiveInt(...values: readonly unknown[]): number | undefined {
   return undefined
 }
 
-function assignWithoutDelta(target: Record<string, string>, source: Record<string, string>): void {
-  for (const [name, value] of Object.entries(source)) {
-    if (!name.toLowerCase().startsWith("x-delta-")) target[name] = value
-  }
-}
-
 /**
  * Derive the `/models` URL from a normalized generation endpoint URL.
  *
@@ -106,10 +103,10 @@ export function buildModelsProbeHeaders(
       break
     case "oauth":
       if (auth.token) headers.authorization = `Bearer ${auth.token}`
-      if (auth.headers) assignWithoutDelta(headers, auth.headers)
+      if (auth.headers) Object.assign(headers, stripDeltaHeaders(auth.headers))
       break
     case "custom":
-      assignWithoutDelta(headers, auth.headers)
+      Object.assign(headers, stripDeltaHeaders(auth.headers))
       break
   }
   Object.assign(headers, deltaProxyHeaders(proxy))
