@@ -196,7 +196,7 @@ Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `r
 | `scopeKey`              | `string \| undefined`             | The target that the prefix is valid for (`deltaScopeKey`). It holds no credential.                                                               |
 | `tryFull`               | `boolean \| undefined`            | `true` while each turn is a full resend, because the prefix can be the cause of a failure. The prefix stays in the state.                        |
 | `suspectFailures`       | `number \| undefined`             | Failures with an unknown cause since the last commit or change of `tryFull`. While `tryFull` is set, also failures that the prefix cannot cause. |
-| `memoryFailures`        | `number \| undefined`             | 507 answers to a request with a prefix, since the last commit or change of `tryFull`.                                                            |
+| `memoryFailures`        | `number \| undefined`             | 507 answers since the last commit or change of `tryFull`.                                                                                        |
 | `checkpoints`           | `Map<number, string>`             | Committed turn boundaries (`prefix_len` to `serverPrefixHash`) for clean rewinds, capped at `32`.                                                |
 | `cacheDurable`          | `boolean \| undefined`            | `cache_durable` of the last `delta.done`. `false`: RAM only. `undefined`: an older proxy. Recorded only, not shown.                              |
 
@@ -237,7 +237,7 @@ The proxy stores a turn only after a complete reply. So a failed turn leaves its
 | 507 (no memory for the prompt)                                                                                                                                          | Kept until `MAX_MEMORY_FAILURES` (3) with no commit, then full resend  |
 | 500, other statuses, a 400 or 422 with no mark of the proxy and an unknown code, an SSE `error` frame with an unknown cause                                             | Kept until `MAX_SUSPECT_FAILURES` (2) with no commit, then full resend |
 | Upstream 400, 413, 422, or a frame with one of these as its code, `invalid_request*`, `invalid_prompt`, `bad_request` or a context overflow code                        | Full resend at once                                                    |
-| A full resend that fails: one failure of the row above, or 2 for any other cause. A 507 and a user abort do not count                                                   | The stored prefix again                                                |
+| A full resend that fails: one failure of the row above, 3 with a 507, or 2 for any other cause. A user abort does not count                                             | The stored prefix again                                                |
 | `prefix_len` 0, `session_unknown`, `prefix_mismatch`, a 200 with no `x-delta-proxy` header and no `delta.done`                                                          | Full resend at once, and the stored prefix is forgotten                |
 
 An HTTP error is from the provider when `isMarkedUpstreamError` is true: the `x-delta-proxy` header, `type: "upstream_error"` or a numeric `upstream_status`.
@@ -249,11 +249,12 @@ The full resend after such a failure does not forget the prefix. It sets `tryFul
 1. A bad prefix: the full resend is stored, and its `delta.done` gives a new prefix.
 2. A bad message, or two failures of the provider: one failed full resend, then the stored prefix again. It is two full resends when the proxy hides the cause.
 3. A full resend that is too large or too slow (a proxy 413, 503, 504, 524, a timeout or a cut stream): after two of them, the stored prefix again. While `tryFull` is not set, these failures never drop the prefix.
-4. A message that always fails: the turns change between the two forms. This adds no request. Each turn still sends one request, plus the inline retries of the proxy conflicts.
+4. A 507: after three with the prefix, full resends, and after three full resends, the stored prefix again. A 507 comes from the state of the memory guard of the engine, and with the prefix the engine can use its saved session again. So a 507 for a full resend does not prove that the prefix fails too. A prompt that fits only without the old reasoning succeeds with the first full resend.
+5. A message that always fails: the turns change between the two forms. This adds no request. Each turn still sends one request, plus the inline retries of the proxy conflicts.
 
 The cost: if the prefix is bad and two full resends fail for another cause, for example two 429, the next request uses the bad prefix and fails one more time. Then the full resend goes out again.
 
-A 507 for a full resend does not bring the prefix back, because the prompt is larger with it. A user abort, an early break and a complete reply with no `delta.done` are not failures of the request, so they are not counted. A failure of a request that has no matching prefix is not counted while `tryFull` is not set. After the way back, the prefix goes through the same checks as before: the scope, the fingerprints and the hash check of the proxy.
+A user abort, an early break and a complete reply with no `delta.done` are not failures of the request, so they are not counted. A failure of a request that has no matching prefix is not counted while `tryFull` is not set. After the way back, the prefix goes through the same checks as before: the scope, the fingerprints and the hash check of the proxy.
 
 Known limit: when the prefix is forgotten (a new target, `session_unknown`, `prefix_mismatch`, or a reply that was not stored), a provider that requires the reasoning rejects each full resend. The client does not have that reasoning.
 

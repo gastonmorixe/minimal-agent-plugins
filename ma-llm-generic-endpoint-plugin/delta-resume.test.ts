@@ -550,17 +550,14 @@ describe("a stored prefix that the provider rejects", () => {
     })
   }
 
-  it("507: three requests keep the prefix, then all messages until a commit", async () => {
+  it("507: three requests with the prefix, three full sends, then the prefix again", async () => {
     const history = await twoTurns()
     const full = () => upstreamError(507)
-    expect((await turn(history, full)).prefixes).toEqual([4])
-    // Its count is separate from the count of a 500.
-    await turn(history, () => upstreamError(500))
-    expect((await turn(history, full)).prefixes).toEqual([4])
-    expect((await turn(history, full)).prefixes).toEqual([4])
-    expect((await turn(history, full)).prefixes).toEqual([0])
-    expect((await turn(history)).prefixes).toEqual([0])
-    expect((await turn([...history, assistant("r8"), user("d")])).prefixes).toEqual([6])
+    // The count of a 500 is separate.
+    const outcomes: Outcome[] = [full, () => upstreamError(500), full, full, full, full, full, "ok"]
+    const seen: number[][] = []
+    for (const outcome of outcomes) seen.push((await turn(history, outcome)).prefixes)
+    expect(seen).toEqual([[4], [4], [4], [4], [0], [0], [0], [4]])
   })
 
   it("user aborts are not counted", async () => {
@@ -625,23 +622,18 @@ describe("a stored prefix that the provider rejects", () => {
     expect((await turn(next)).prefixes).toEqual([0])
   })
 
-  it("a rate limit in a stream: no limit with the provider fields", async () => {
-    const limited = { type: "rate_limit_error", provider_code: 429 }
-    const history = await twoTurns()
-    for (let i = 0; i < 4; i++) {
-      expect((await turn(history, upstreamFrame(limited))).prefixes).toEqual([4])
-    }
-    expect((await turn(history)).prefixes).toEqual([4])
-  })
-
-  it("a 507 in a stream: three requests keep the prefix with the provider fields", async () => {
-    const full = { type: "api_error", provider_code: 507 }
-    const history = await twoTurns()
-    for (let i = 0; i < 3; i++) {
-      expect((await turn(history, upstreamFrame(full))).prefixes).toEqual([4])
-    }
-    expect((await turn(history)).prefixes).toEqual([0])
-  })
+  // A rate limit never drops the prefix. A 507 drops it after three.
+  for (const [type, provider_code, times, after] of [
+    ["rate_limit_error", 429, 4, 4],
+    ["api_error", 507, 3, 0],
+  ] as const) {
+    it(`a ${provider_code} in a stream, ${times} times, with the provider fields`, async () => {
+      const history = await twoTurns()
+      const failed = upstreamFrame({ type, provider_code })
+      for (let i = 0; i < times; i++) expect((await turn(history, failed)).prefixes).toEqual([4])
+      expect((await turn(history)).prefixes).toEqual([after])
+    })
+  }
 })
 
 /** DeepSeek with `tools` gives this 400: https://api-docs.deepseek.com/guides/thinking_mode/ */
@@ -767,6 +759,13 @@ describe("a full send that fails for a cause that is not the prefix", () => {
     const history = await twoTurns()
     await turn(history, () => upstreamError(400))
     for (let i = 0; i < 4; i++) expect((await turn(history, "lost")).prefixes).toEqual([0])
+    // The proxy holds the history of the full send. The old prefix gives one 409.
+    const next = [...history, assistant("r7"), user("d")]
+    expect((await turn(next, () => upstreamError(400))).prefixes).toEqual([0])
+    expect(await turn(next)).toMatchObject({ prefixes: [4, 0], error: undefined })
+    const contents = proxy.upstream.at(-1)?.map((m) => m.content)
+    expect(contents).toEqual(["a", "r1", "b", "r2", "c", "r7", "d"])
+    expect(reasoning(proxy.upstream.at(-1))).toEqual([])
   })
 
   it("a bad prefix and two 429: one more failed request, then it recovers", async () => {

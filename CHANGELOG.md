@@ -146,8 +146,8 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   retries of one turn count too. A 413 of the proxy itself (`max_body_mb`) and its
   400 `bad_headers`, `bad_upstream` and `bad_envelope` keep the prefix. Images of
   a failed turn are uploaded again. If the provider rejects the full history too,
-  or if it fails two times for another cause (for example a 504 or a proxy 413), the
-  next request uses the stored prefix again. Before, a provider that requires
+  or if it fails three times with a 507 or two times for another cause (for example
+  a 504 or a proxy 413), the next request uses the stored prefix again. Before, a provider that requires
   the reasoning of earlier replies rejected each request after any failed turn, and
   the session was stuck. The statuses 521, 523, 525 and 530 keep the prefix. The
   rules are in `@minimal-agent/core/plugin-api/llm/delta-proxy`, so the native
