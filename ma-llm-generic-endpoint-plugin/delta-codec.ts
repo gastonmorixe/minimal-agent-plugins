@@ -28,7 +28,11 @@
  * - Older proxies only (v0.1.x): 409 `turn_in_flight`.
  * - After the headers, a failure is an SSE `error` frame with no `delta.done`.
  *   After a `finish_reason` or `[DONE]` the reply is complete, so a failure
- *   there ends the stream, and the next turn is a full resend.
+ *   there ends the stream.
+ * - The proxy stores a turn only after a complete reply. So the turn after a
+ *   failure continues from the last committed prefix, see {@link markDeltaDirty}.
+ * - The proxy keeps one history for each upstream and credential. So a new
+ *   target starts with a full resend, see {@link deltaScopeKey}.
  *
  * @module llm/providers/generic-endpoint/delta-codec
  */
@@ -47,26 +51,30 @@ import {
   buildDeltaEnvelope,
   commitDeltaTurn,
   conflictCode,
-  createEmptyDeltaSessionState,
   DELTA_DEFAULT_PATH,
   DELTA_DONE_GRACE_MS,
   DELTA_PROXY_RESPONSE_HEADER,
   DELTA_SURFACE_ID,
   type DeltaDone,
+  type DeltaFrameError,
   type DeltaSessionState,
   type DeltaSseOptions,
+  deltaScopeKey,
   getDeltaSession,
+  isMarkedUpstreamError,
   isRetryableDeltaConflict,
   isUserAbort,
   LateContent,
   type MessageDelta,
   markDeltaDirty,
+  openDeltaSession,
+  type PrefixBlame,
+  prefixBlame,
   REPLY_END,
   readDeltaSse,
   resetDeltaSession,
   SHORT_GRACE,
   type StreamedToolCall,
-  setDeltaSession,
   TURN_IN_FLIGHT_RETRY_MS,
   terminalLessError,
 } from "@minimal-agent/core/plugin-api/llm/delta-proxy"
@@ -95,6 +103,7 @@ import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/p
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
 
+import { readGenericEndpointConfig } from "./config.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
 
 export {
@@ -204,6 +213,8 @@ interface PendingDeltaTurn {
   matchedPrefixLen: number
   uploadedMedia: ReadonlyMap<string, string>
   holdsInFlightLock: boolean
+  /** Set by an HTTP error that ends the turn. */
+  blame?: PrefixBlame
 }
 
 const pendingTurns = new WeakMap<CanonicalRequest, PendingDeltaTurn>()
@@ -250,6 +261,17 @@ export function validateDeltaRequest(
   }
 
   return { ok: false, errors }
+}
+
+/** The target of a request. The adapter sends the same upstream to the proxy. */
+function scopeKeyOf({ req, model, auth, endpoint }: SurfaceBuildRequestInput): string {
+  return deltaScopeKey({
+    providerId: model.providerId,
+    proxyUrl: endpoint,
+    upstreamUrl: readGenericEndpointConfig().proxy?.upstream,
+    model: model.vendorIds?.firstParty ?? req.modelId,
+    headers: buildOpenAIHeaders({ auth }),
+  })
 }
 
 function buildSurfaceRequest(
@@ -324,6 +346,8 @@ export async function* translateDeltaStream(
   let streamedText = ""
   const streamedToolCalls = new Map<number, StreamedToolCall>()
   let committed = false
+  // Stays undefined when the request did not fail: a stop, or a complete reply.
+  let blame: PrefixBlame | undefined
   const tail = new LateContent()
   // The `message_delta` that went out before the wait for `delta.done`.
   let early: MessageDelta | undefined
@@ -391,6 +415,7 @@ export async function* translateDeltaStream(
         // retries. One of the two is enough: a plain passthrough has no
         // `delta.done`, and some upstreams send no `finish_reason`.
         if (event.stopReason === null && !deltaDone) {
+          blame = "none"
           yield terminalLessError()
           return
         }
@@ -400,7 +425,7 @@ export async function* translateDeltaStream(
       if (event.type === "message_stop" && early) continue
       yield event
     }
-    // With no `delta.done`, commit nothing: the next turn is a full resend.
+    // With no `delta.done`, commit nothing: the last committed prefix stays.
     if (!isFork && deltaDone) {
       const fullMessages =
         pending?.fullMessages ?? (buildOpenAIChatBody(req, model).messages as unknown[])
@@ -413,9 +438,20 @@ export async function* translateDeltaStream(
       })
       committed = true
     }
+  } catch (err) {
+    // Only the error of an SSE frame has a cause. A reset or a timeout has none.
+    if (!isUserAbort(req.signal)) {
+      blame = (err as Partial<DeltaFrameError> | undefined)?.prefixBlame ?? "none"
+    }
+    throw err
   } finally {
     await frames.return(false)
-    if (!isFork && !committed) markDeltaDirty(sessionId)
+    if (!isFork && !committed) {
+      // A time limit can also close this generator with no error.
+      const { signal } = req
+      if (!tail.complete && signal?.aborted && !isUserAbort(signal)) blame ??= "none"
+      markDeltaDirty(sessionId, { ...pending, blame, notProxy: !isProxy && !deltaDone })
+    }
     pendingTurns.delete(req)
   }
 }
@@ -448,8 +484,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
       })
     }
 
-    const state = existing ?? createEmptyDeltaSessionState()
-    setDeltaSession(sessionId, state)
+    const state = openDeltaSession(sessionId, scopeKeyOf(input))
     return buildSurfaceRequest(input, {
       sessionId,
       wireSessionId: sessionId,
@@ -459,10 +494,20 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     })
   },
 
-  async onRetryableError({ status, body, input, attempt }): Promise<SurfaceRequest | undefined> {
+  async onRetryableError({
+    status,
+    body,
+    response,
+    input,
+    attempt,
+  }): Promise<SurfaceRequest | undefined> {
     const { retryable, code } = isRetryableDeltaConflict(status, body)
-    if (!retryable) return undefined
     const pending = pendingTurns.get(input.req)
+    if (!retryable) {
+      const fromProvider = isMarkedUpstreamError(body, response.headers)
+      if (pending) pending.blame = prefixBlame(status, [code], fromProvider)
+      return undefined
+    }
     const sessionId = pending?.sessionId ?? resolveSessionId(input.req, input.ctx.sessionId)
     const isFork = pending?.isFork ?? false
     const wireSessionId = pending?.wireSessionId ?? sessionId
@@ -510,7 +555,9 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
   onRequestFailed({ input }): void {
     const pending = pendingTurns.get(input.req)
     if (pending && !pending.isFork && pending.holdsInFlightLock) {
-      markDeltaDirty(pending.sessionId)
+      // No blame yet: a network error, or a stop before the headers.
+      const blame = pending.blame ?? (isUserAbort(input.req.signal) ? undefined : "none")
+      markDeltaDirty(pending.sessionId, { ...pending, blame })
     }
     pendingTurns.delete(input.req)
   },
