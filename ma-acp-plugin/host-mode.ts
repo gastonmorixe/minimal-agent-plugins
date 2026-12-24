@@ -88,6 +88,7 @@ import {
   type PermissionGate,
   parseHostModeArgs,
   setActiveGate,
+  unknownArgsText,
 } from "./permission.ts"
 import {
   checkStructuredOutput,
@@ -386,7 +387,7 @@ const handler: HostModeHandler = async (ctx: HostModeContext): Promise<number> =
     return 2
   }
   if (args.unknown.length > 0)
-    ctx.log.warn("acp", `ignored unknown args: ${args.unknown.join(" ")}`)
+    ctx.log.warn("acp", `ignored unknown args: ${unknownArgsText(args.unknown)}`)
   if (args.approvalTimeoutSet && !args.approval)
     ctx.log.warn("acp", "--approval-timeout-ms has no effect without --approval")
   // What the runtime can apply. Read once: the CLI fixes it per process.

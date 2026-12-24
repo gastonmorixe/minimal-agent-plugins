@@ -204,7 +204,12 @@ export function taggedHttpError(
   const codes = [upstream.type, upstream.code, upstream.label]
     .filter((c): c is string => typeof c === "string")
     .map((c) => c.toLowerCase())
-  const upstreamCode = upstream.type ?? upstream.code
+  // The delta proxy sets the type `upstream_error` on each provider error, so
+  // that type says nothing. The provider word is in the code.
+  const upstreamCode =
+    upstream.type === "upstream_error"
+      ? (upstream.code ?? upstream.type)
+      : (upstream.type ?? upstream.code)
   const isQuota = status === 402 || codes.some((c) => ZEN_QUOTA_CODES.has(c))
 
   if (isQuota)

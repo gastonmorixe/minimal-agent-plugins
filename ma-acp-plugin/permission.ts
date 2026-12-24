@@ -155,6 +155,20 @@ export function parseHostModeArgs(argv: readonly string[]): HostModeArgs {
   return { approval, approvalTimeoutMs, approvalTimeoutSet, unknown }
 }
 
+/**
+ * The unknown args as text for a diagnostic: the name of each `--flag`, and
+ * the count of the other args. The text of a value is never shown, because a
+ * CLI flag after `--host-mode acp` can hold a secret.
+ */
+export function unknownArgsText(unknown: readonly string[]): string {
+  const names = unknown
+    .map((arg) => arg.split("=", 1)[0] ?? "")
+    .filter((name) => /^--[A-Za-z][A-Za-z0-9-]*$/.test(name))
+  const others = unknown.length - names.length
+  if (others === 0) return names.join(", ")
+  return [...names, `${others} other arg${others === 1 ? "" : "s"} (text not shown)`].join(", ")
+}
+
 function deny(reason: string): GateResult {
   return { halt: true, reason: `Tool call denied by the ACP approval gate: ${reason}.` }
 }

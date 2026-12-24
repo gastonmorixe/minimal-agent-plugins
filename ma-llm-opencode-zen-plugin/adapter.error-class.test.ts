@@ -36,6 +36,26 @@ describe("OpenCode Zen wire errors to error classes", () => {
     })
   })
 
+  it("uses the code when the delta proxy set the type upstream_error", () => {
+    const proxied = (code: string): string =>
+      JSON.stringify({ error: { code, type: "upstream_error", message: "m" } })
+    expect(taggedHttpError(400, proxied("context_length_exceeded"))).toMatchObject({
+      errorClass: "recoverable",
+      recovery: "compact",
+      opts: { upstreamCode: "context_length_exceeded" },
+    })
+    expect(taggedHttpError(400, proxied("upstream_error")).errorClass).toBe("permanent")
+    expect(taggedHttpError(503, proxied("upstream_error")).errorClass).toBe("transient")
+  })
+
+  it("keeps the class of a direct reply that has a type and a code", () => {
+    const direct = { type: "invalid_request_error", code: "context_length_exceeded", message: "m" }
+    expect(taggedHttpError(400, JSON.stringify({ error: direct }))).toMatchObject({
+      errorClass: "permanent",
+      opts: { upstreamCode: "invalid_request_error" },
+    })
+  })
+
   it("billing, the client gates, and bad requests are permanent", () => {
     expect(taggedHttpError(402, wire("insufficient_quota")).errorClass).toBe("permanent")
     expect(taggedHttpError(400, wire("FreeTierError")).errorClass).toBe("permanent")
