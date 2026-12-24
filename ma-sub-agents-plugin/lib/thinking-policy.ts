@@ -13,13 +13,17 @@
  * @module sub-agents/lib/thinking-policy
  */
 
-import {
-  lastThinkingPolicy,
-  loadSession,
-  type ThinkingPolicyRecord,
-} from "@minimal-agent/core/host/session-restore"
+import type { ThinkingPolicyRecord } from "@minimal-agent/core/host/session-restore"
+// A namespace import, not named imports: a missing named export stops the load
+// of the whole plugin on an older core. Here it is only `undefined` (SPEC T8).
+import * as restore from "@minimal-agent/core/host/session-restore"
 
 import type { StartupProfile } from "./host-types.ts"
+
+/** The core functions this module calls. An older core can lack each one (SPEC T8). */
+export type SessionRestoreModule = Partial<
+  Pick<typeof restore, "lastThinkingPolicy" | "loadSession">
+>
 
 /** Minimal shape needed to decide whether a persisted policy is a failure/heal latch. */
 export type LeadThinkingPolicy = Pick<ThinkingPolicyRecord, "mode" | "ladderStep" | "reason">
@@ -36,15 +40,18 @@ export function isFailureLatchedThinkingPolicy(policy: LeadThinkingPolicy | unde
 /**
  * Read the lead session's newest persisted `thinking_policy` record from
  * `<sessionsDir>/<leadSid>.jsonl`. Returns `undefined` when the file is
- * missing, unreadable, or holds no valid `thinking_policy` record.
+ * missing, unreadable, or holds no valid `thinking_policy` record, and when
+ * the core is too old to read one (SPEC T8). `core` is injected for tests.
  */
 export function readLeadThinkingPolicy(
   leadSid: string,
   sessionsDir: string,
+  core: SessionRestoreModule = restore,
 ): ThinkingPolicyRecord | undefined {
   if (leadSid.trim() === "") return undefined
   try {
-    return lastThinkingPolicy(loadSession(leadSid, sessionsDir).records)
+    const records = core.loadSession?.(leadSid, sessionsDir).records
+    return records && core.lastThinkingPolicy?.(records)
   } catch {
     return undefined
   }

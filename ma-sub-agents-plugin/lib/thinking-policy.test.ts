@@ -15,6 +15,8 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import * as restore from "@minimal-agent/core/host/session-restore"
+
 import { renderFor } from "../../tests/support/prompt-render.ts"
 
 import type { StartupProfile } from "./host-types.ts"
@@ -290,6 +292,26 @@ describe("sub-agent thinkingHistory latch inheritance", () => {
     const resumed = await resumeAgent(spawned.value.id, "step 2", deps)
     expect(resumed.ok).toBe(true)
     expect(argAfter(deps.launched[1]!, "--thinking-history")).toBe("strip")
+  })
+
+  it("gives undefined on an older core that lacks the session-restore exports (SPEC T8)", () => {
+    writeLeadSessionJsonl(dir, LEAD, [
+      {
+        kind: "thinking_policy",
+        ts: "2026-12-20T00:01:00.000Z",
+        mode: "strip",
+        ladderStep: "strip",
+        reason: "thinking_400",
+      },
+    ])
+    const { loadSession, lastThinkingPolicy } = restore
+
+    expect(readLeadThinkingPolicy(LEAD, dir, { loadSession, lastThinkingPolicy })).toMatchObject({
+      ladderStep: "strip",
+      reason: "thinking_400",
+    })
+    expect(readLeadThinkingPolicy(LEAD, dir, { loadSession })).toBeUndefined()
+    expect(readLeadThinkingPolicy(LEAD, dir, {})).toBeUndefined()
   })
 
   it("returns undefined without throwing for empty or whitespace leadSid", () => {
