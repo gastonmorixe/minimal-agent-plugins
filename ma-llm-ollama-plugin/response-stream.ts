@@ -68,6 +68,17 @@ export interface OllamaChatChunk {
 // NDJSON parser
 // ---------------------------------------------------------------------------
 
+/** Options for {@link parseNdjson}. */
+export interface ParseNdjsonOptions<T> {
+  /**
+   * True at the line that completes the reply (for Ollama, `done: true`). The
+   * parser stops there and cancels the wire from our side; a server that keeps
+   * the socket open after `done: true` would otherwise hold the turn until the
+   * stream watchdog fires and the request is sent again (todo 005 review B).
+   */
+  stopAfter?: (chunk: T) => boolean
+}
+
 /**
  * Yield each JSON object from a newline-delimited-JSON
  * `ReadableStream<Uint8Array>`. Line-buffered: accumulates bytes until a
@@ -75,12 +86,19 @@ export interface OllamaChatChunk {
  * split across TCP segments) and a trailing object with no final newline.
  *
  * @typeParam T - Shape of each parsed line object.
+ * @param body - The response body.
+ * @param opts - Optional stop condition, see {@link ParseNdjsonOptions}.
  */
-export async function* parseNdjson<T>(body: ReadableStream<Uint8Array>): AsyncIterable<T> {
+export async function* parseNdjson<T>(
+  body: ReadableStream<Uint8Array>,
+  opts: ParseNdjsonOptions<T> = {},
+): AsyncIterable<T> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
   const MAX_BUFFER_LENGTH = 5 * 1024 * 1024 // 5MB guard against a runaway line
+  let eof = false
+  let complete = false
 
   const emit = function* (line: string): Generator<T> {
     const trimmed = line.trim()
@@ -95,7 +113,10 @@ export async function* parseNdjson<T>(body: ReadableStream<Uint8Array>): AsyncIt
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        eof = true
+        break
+      }
       buffer += decoder.decode(value, { stream: true })
       if (buffer.length > MAX_BUFFER_LENGTH) {
         throw new Error(`stream_error: NDJSON line exceeded ${MAX_BUFFER_LENGTH} bytes`)
@@ -104,13 +125,51 @@ export async function* parseNdjson<T>(body: ReadableStream<Uint8Array>): AsyncIt
       while ((newlineIndex = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
-        yield* emit(line)
+        for (const chunk of emit(line)) {
+          yield chunk
+          if (opts.stopAfter?.(chunk)) {
+            complete = true
+            break
+          }
+        }
+        if (complete) break
+      }
+      if (complete) break
+    }
+    if (!complete) {
+      // Flush any trailing object with no terminating newline.
+      for (const chunk of emit(buffer)) {
+        yield chunk
+        if (opts.stopAfter?.(chunk)) {
+          complete = true
+          break
+        }
       }
     }
-    // Flush any trailing object with no terminating newline.
-    yield* emit(buffer)
   } finally {
-    reader.releaseLock()
+    // Start the cancel while the reader is attached; release the lock when it
+    // settles (never wait without a limit for a source whose cancel hangs).
+    if (!eof) {
+      let pending: Promise<void> | undefined
+      try {
+        pending = reader.cancel()
+      } catch {
+        reader.releaseLock()
+        pending = undefined
+      }
+      void pending
+        ?.catch(() => {})
+        .then(() => {
+          try {
+            reader.releaseLock()
+          } catch {
+            // Already released.
+          }
+        })
+      if (pending === undefined) reader.releaseLock()
+    } else {
+      reader.releaseLock()
+    }
   }
 }
 

@@ -27,6 +27,8 @@ import type { MediaLimits } from "@minimal-agent/core/plugin-api/llm/provider-pl
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
   parseSse,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
@@ -133,6 +135,10 @@ export const clinepassAdapter: ProviderAdapter = {
       parseSse<OpenAIChatChunk>(response.body, {
         stopAfter: chatReplyComplete,
         stopGraceMs: CHAT_REPLY_GRACE_MS,
+        usageGraceMs: CHAT_USAGE_GRACE_MS,
+        hasUsage: chatHasUsage,
+        onGraceExpired: (d) =>
+          ctx.debug?.kv("stop_grace", `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`),
       }),
     )) {
       if (isEvent(ev, "message_delta")) {

@@ -33,8 +33,11 @@ import type { RunContext } from "@minimal-agent/core/plugin-api/llm/provider-aut
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
   parseSse,
+  responsesReplyComplete,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { metaApiKeyAuth, museOAuthLogin } from "./auth.ts"
@@ -177,6 +180,13 @@ export const metaAdapter: ProviderAdapter &
         parseSse<OpenAIChatChunk>(response.body, {
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
+          usageGraceMs: CHAT_USAGE_GRACE_MS,
+          hasUsage: chatHasUsage,
+          onGraceExpired: (d) =>
+            ctx.debug?.kv(
+              "stop_grace",
+              `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`,
+            ),
         }),
       )) {
         if (isEvent(ev, "message_delta")) {
@@ -234,7 +244,10 @@ export const metaAdapter: ProviderAdapter &
         throw new Error("Meta Responses API: empty response body for stream")
       }
       for await (const ev of translateOpenAIResponsesStream(
-        parseSse<OpenAIResponsesEvent>(response.body),
+        parseSse<OpenAIResponsesEvent>(response.body, {
+          stopAfter: responsesReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
       )) {
         if (isEvent(ev, "message_delta")) {
           accumulateMetaUsage(ev.usage)

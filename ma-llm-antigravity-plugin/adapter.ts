@@ -29,7 +29,11 @@ import type {
   ProviderValidationResult,
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  geminiReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import {
   type AntigravityAccountPlan,
@@ -289,6 +293,8 @@ export const antigravityAdapter: ProviderAdapterView &
 
     const frames = parseSse<GeminiSseFrame>(response.body, {
       contentEncoding: response.headers.get("content-encoding"),
+      stopAfter: geminiReplyComplete,
+      stopGraceMs: CHAT_REPLY_GRACE_MS,
     })
 
     const translated = translateAntigravityStream(frames, {

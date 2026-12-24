@@ -16,6 +16,8 @@ import {
 import type { SurfaceCodec } from "@minimal-agent/core/plugin-api/llm/surface-codec"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
   parseSse,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
@@ -61,6 +63,8 @@ export const grokChatCompletionsCodec: SurfaceCodec = {
       parseSse<OpenAIChatChunk>(body, {
         stopAfter: chatReplyComplete,
         stopGraceMs: CHAT_REPLY_GRACE_MS,
+        usageGraceMs: CHAT_USAGE_GRACE_MS,
+        hasUsage: chatHasUsage,
       }),
     )
   },

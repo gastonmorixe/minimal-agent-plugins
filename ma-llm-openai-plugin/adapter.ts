@@ -35,8 +35,11 @@ import type {
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
   parseSse,
+  responsesReplyComplete,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { openAIApiKeyAuth, openAIOAuthLogin } from "./auth.ts"
@@ -159,6 +162,13 @@ export const openaiAdapter: ProviderAdapter &
         parseSse<OpenAIChatChunk>(response.body, {
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
+          usageGraceMs: CHAT_USAGE_GRACE_MS,
+          hasUsage: chatHasUsage,
+          onGraceExpired: (d) =>
+            ctx.debug?.kv(
+              "stop_grace",
+              `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`,
+            ),
         }),
       )
       return
@@ -214,7 +224,10 @@ export const openaiAdapter: ProviderAdapter &
       // the raw bytes to its observers. The net-dbg capture keeps the markers.
       yield* stripCitationMarkers(
         translateOpenAIResponsesStream(
-          parseSse<OpenAIResponsesEvent>(response.body),
+          parseSse<OpenAIResponsesEvent>(response.body, {
+            stopAfter: responsesReplyComplete,
+            stopGraceMs: CHAT_REPLY_GRACE_MS,
+          }),
           strictToolSchemas(req.tools ?? []),
         ),
       )

@@ -37,8 +37,11 @@ import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/ll
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  chatHasUsage,
   chatReplyComplete,
   parseSse,
+  responsesReplyComplete,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { opencodeApiKeyAuth } from "./auth.ts"
@@ -385,6 +388,13 @@ export const opencodeAdapter: ProviderAdapter &
           contentEncoding,
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
+          usageGraceMs: CHAT_USAGE_GRACE_MS,
+          hasUsage: chatHasUsage,
+          onGraceExpired: (d) =>
+            ctx.debug?.kv(
+              "stop_grace",
+              `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`,
+            ),
         }),
       )
     else if (model.surfaceId === "anthropic-messages")
@@ -393,7 +403,11 @@ export const opencodeAdapter: ProviderAdapter &
       )
     else
       events = translateOpenAIResponsesStream(
-        parseSse<OpenAIResponsesEvent>(response.body, { contentEncoding }),
+        parseSse<OpenAIResponsesEvent>(response.body, {
+          contentEncoding,
+          stopAfter: responsesReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
       )
     yield* renamed ? fromOpencodeToolEvents(events) : events
   },

@@ -47,7 +47,7 @@ Source of truth files:
   ┌──────────────────────────────────────────────────────────────────────────────────────────┐
   │ handedToStream = true -> openAIChatDeltaCodec.translateStream  [delta-codec.ts]          │
   │   parseDeltaSse(body, contentEncoding, onDeltaDone)  [delta-sse.ts]                      │
-  │   2-byte gzip magic sniff (0x1f 0x8b), CRLF/LF framing, reads past [DONE] to EOF         │
+  │   2-byte gzip magic sniff (0x1f 0x8b), CRLF/LF framing, ends at delta.done or a grace   │
   └──────────────────────────────────────────────────────────────────────────────────────────┘
                                                 │
                        ┌────────────────────────┴────────────────────────┐

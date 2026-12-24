@@ -1,8 +1,9 @@
 /**
  * SSE reader for the delta-proxy stream.
  *
- * Reads to EOF so the trailing `delta.done` frame (sent after `data: [DONE]`)
- * is captured while chat chunks are forwarded to the OpenAI translator.
+ * Reads until the trailing `delta.done` frame (sent after `data: [DONE]`),
+ * or until a grace deadline passes when the provider keeps the socket open
+ * (todo 005), while chat chunks are forwarded to the OpenAI translator.
  *
  * @module llm/providers/generic-endpoint/delta-sse
  */
@@ -133,12 +134,22 @@ function parseDeltaSseLine(
 
 /**
  * How long the delta parser waits after `data: [DONE]` for the trailing
- * `delta.done` frame. The proxy sends `delta.done` after `[DONE]` on the same
- * socket; a provider can keep the socket open after that, and waiting for EOF
- * would hold the turn until the stream watchdog fires and the request is sent
- * again (todo 005).
+ * `delta.done` frame. The proxy sends `[DONE]` and then commits the turn (up to
+ * its 3 s disk wait) before it sends `delta.done`, so this must be longer than
+ * 3 s: a shorter grace loses `delta.done` and the next turn sends the full
+ * history (todo 005 review B). It stays below the stream idle timeout.
  */
-export const DELTA_DONE_GRACE_MS = 250
+export const DELTA_DONE_GRACE_MS = 4000
+
+/**
+ * How long the delta parser waits after a `finish_reason` chunk for the rest
+ * of the reply (`[DONE]`, `delta.done`). A provider that sends `finish_reason`
+ * and then keeps the socket open, with no `[DONE]`, would otherwise hold the
+ * turn until the stream watchdog fires and the request is sent again
+ * (todo 005 review B). Same length as {@link DELTA_DONE_GRACE_MS}: the proxy
+ * can still be committing.
+ */
+export const DELTA_FINISH_GRACE_MS = DELTA_DONE_GRACE_MS
 
 /**
  * Parse a delta-proxy SSE stream, capturing the trailing `delta.done` after
@@ -150,8 +161,9 @@ export const DELTA_DONE_GRACE_MS = 250
  * chunks.
  *
  * The stream ends at `delta.done`; after `[DONE]` without one it ends after
- * {@link DELTA_DONE_GRACE_MS}. In both cases it cancels the wire from our side
- * when it stops early (todo 005).
+ * {@link DELTA_DONE_GRACE_MS}, and after a `finish_reason` chunk without them
+ * it ends after {@link DELTA_FINISH_GRACE_MS}. In both cases it cancels the
+ * wire from our side when it stops early (todo 005).
  */
 export async function* parseDeltaSse(
   body: ReadableStream<Uint8Array>,
@@ -164,16 +176,30 @@ export async function* parseDeltaSse(
   const decoder = new TextDecoder()
   let buffer = ""
   let eof = false
-  // Set after `[DONE]`: reads stop at this time (one deadline) if `delta.done`
-  // has not arrived.
+  // Set after the first `[DONE]` or `finish_reason`: reads stop at this time
+  // if `delta.done` has not arrived. `delta.done` extends it to the catch-up
+  // after a `[DONE]` that came before it.
   let deadline = 0
+  let finishDeadline = 0
+  let doneSeen = false
   let finished = false
+  const now = () => Date.now()
+  const extend = () => {
+    const t = now()
+    if (deadline === 0 && finishDeadline === 0) {
+      deadline = t + graceMs
+    } else if (doneSeen && deadline < t + graceMs) {
+      // `[DONE]` came before `delta.done`: wait the full commit grace again.
+      deadline = t + graceMs
+    }
+  }
 
   try {
     while (true) {
       let result: { done: boolean; value?: Uint8Array }
-      if (deadline > 0) {
-        const left = deadline - Date.now()
+      const end = Math.max(deadline, finishDeadline)
+      if (end > 0) {
+        const left = end - now()
         if (left <= 0) break
         // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
         const timer = AbortSignal.timeout(left)
@@ -203,14 +229,26 @@ export async function* parseDeltaSse(
         const rawLine = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
         const data = rawLine.trim()
-        if (data.startsWith("data:") && data.slice(5).trim() === "[DONE]" && deadline === 0)
-          deadline = Date.now() + graceMs
+        if (data.startsWith("data:") && data.slice(5).trim() === "[DONE]") {
+          doneSeen = true
+          extend()
+        }
         let seen: DeltaDone | undefined
         const chunk = parseDeltaSseLine(rawLine, (done) => {
           seen = done
           onDeltaDone(done)
         })
-        if (chunk !== undefined) yield chunk
+        if (chunk !== undefined) {
+          yield chunk
+          const fr = chunk.choices?.[0]?.finish_reason
+          if (fr != null && fr !== "") {
+            // The reply is complete; the proxy still sends `[DONE]` and then
+            // `delta.done` after its commit. Do not wait for EOF if they never
+            // come.
+            if (deadline === 0 && finishDeadline === 0)
+              finishDeadline = now() + DELTA_FINISH_GRACE_MS
+          }
+        }
         if (seen !== undefined) {
           // `delta.done` is the last frame of the reply: stop here.
           finished = true

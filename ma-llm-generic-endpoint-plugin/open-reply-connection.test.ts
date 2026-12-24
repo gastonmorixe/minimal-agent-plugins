@@ -45,7 +45,6 @@ const MODEL: ModelEntry = {
 
 const ENV: Record<string, string> = {
   MINIMAL_AGENT_FORMAT: DELTA_SURFACE_ID,
-  MINIMAL_AGENT_DELTA_REPLY_GRACE_MS: "150",
 }
 const savedEnv: Record<string, string | undefined> = {}
 
@@ -205,7 +204,7 @@ describe("005: a complete reply on a connection that stays open", () => {
   it("closes after finish_reason when the proxy holds delta.done and keeps the reply", async () => {
     const srv = openServer(replyFrames({ hold: true }))
     try {
-      const { response, error } = await runTurn(srv.url)
+      const { response, error } = await runTurn(srv.url, 8000)
       expect(error).toBeUndefined()
       expect(response).toMatchObject({ text: "hi", stopReason: "end_turn" })
       expect(srv.count()).toBe(1)
@@ -219,7 +218,7 @@ describe("005: a complete reply on a connection that stays open", () => {
   it("still fails and retries a stream cut before its end event", async () => {
     const srv = openServer(replyFrames({ hold: true }).slice(0, 2), true)
     try {
-      const { response, error } = await runTurn(srv.url, 5000)
+      const { response, error } = await runTurn(srv.url, 8000)
       expect(response).toBeUndefined()
       expect(error).toBeDefined()
       const c = classified(error)

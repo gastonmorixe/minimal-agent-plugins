@@ -11,8 +11,9 @@
  *   stored messages `[0..prefix_len)`. The client only echoes it: its own
  *   check uses {@link messageFingerprint}.
  * - `media[].sha256` is bare hex of the decoded image bytes.
- * - `delta.done` arrives AFTER `data: [DONE]`, so the SSE reader reads to EOF
- *   to capture it. With `prefix_len` 0 and an empty `prefix_hash`, the reply
+ * - `delta.done` arrives AFTER `data: [DONE]`, after the proxy commits the
+ *   turn (up to its 3 s disk wait). The SSE reader ends at `delta.done`, or
+ *   after a grace longer than that wait (todo 005). With `prefix_len` 0 and an empty `prefix_hash`, the reply
  *   is complete but not stored: the next turn is a full resend.
  * - 409 `session_unknown` / `prefix_mismatch`, 422 `media_missing`. The codec
  *   recovers from these inline.
