@@ -53,6 +53,11 @@ enum InputRequest {
         return false
     }
 
+    var leavesButtonDown: Bool {
+        if case .down = self { return true }
+        return false
+    }
+
     /// The point of a press, which can move the focus to the element there.
     var clickPoint: CGPoint? {
         switch self {
@@ -351,10 +356,7 @@ extension Router {
         case let .setValue(el, value):
             return (wrap(effects.setValue(el, value, call.checkpoint)), 0)
         case let .perform(el, action):
-            let json = effects.perform(el, action, call.checkpoint)
-            // This press is newer than the last click.
-            if json["ok"] as? Bool == true { call.focusMoves.clearPasswordClick() }
-            return (wrap(json), 0)
+            return (wrap(effects.perform(el, action, call.checkpoint)), 0)
         case .activate:
             var resolved = AXService.InputTarget()
             let outcome = effects.activate(body, &resolved, call.checkpoint)
@@ -392,6 +394,12 @@ extension Router {
             case .refuse(let body): return (409, body)
             }
         }
+        /// A page can move the focus to a clicked password field late.
+        func clickRefusal() -> Reply? {
+            guard !request.isPlainEscape, call.focusMoves.passwordClickCounts(frontPid: effects.frontPid),
+                  let refused = SecureField.clickedFieldError(.secure) else { return nil }
+            return (409, refused)
+        }
         func warned(_ json: [String: Any]) -> [String: Any] { focusUnknown ? withFocusWarning(json) : json }
 
         if request.goesToKeyFocus {
@@ -399,11 +407,8 @@ extension Router {
             // move the focus. The activation of the target is such an action.
             if target != nil { call.focusMoves.note() }
             guard InputService.waitForFocus(call: call, pause: effects.pause) else { return stopped }
-            // A page can move the focus to the clicked field late. This comes before
-            // the focus check, so that check stays next to the input.
-            if !request.isPlainEscape, call.focusMoves.passwordClickCounts(frontPid: effects.frontPid),
-               let refused = SecureField.clickedFieldError(.secure) { return ((409, refused), 0) }
-            if let refused = focusRefusal() { return (refused, 0) }
+            // The focus check is the last one, so it stays next to the input.
+            if let refused = clickRefusal() ?? focusRefusal() { return (refused, 0) }
         }
         if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
 
@@ -412,14 +417,20 @@ extension Router {
         if case .type(let text) = request {
             let count = text.count
             let seconds = Double(call.charactersThatFit()) * InputCall.secondsPerCharacter
-            let watch = max(0, InputService.focusWatch - call.focusMoves.age())
-            let fits = InputService.charactersThatFit(text, seconds: seconds, watch: watch)
+            let fits = InputService.charactersThatFit(text, seconds: seconds, watch: call.focusMoves.watchLeft())
             if count > fits { return (textTooLong(fits: fits), 0) }
-            call.focusMoves.clearPasswordClick()
             typed = count
             var refused: Reply?
-            outcome = InputService.typeString(text, call: call, post: effects.typeCharacter,
-                                              pause: effects.pause) {
+            outcome = InputService.typeString(text, call: call, post: { ch, call in
+                // The app of a password click can come to the front during the text. This
+                // reads the front app only while such a click counts.
+                if let stop = clickRefusal() {
+                    // An active user wins over an app that the user brought to the front.
+                    if call.checkpoint() == nil { refused = stop }
+                    return .stopped
+                }
+                return effects.typeCharacter(ch, call)
+            }, pause: effects.pause) {
                 refused = focusRefusal()
                 return refused == nil
             }
@@ -428,17 +439,16 @@ extension Router {
                 return ((refused.status, warned(body)), outcome.completed)
             }
         } else {
-            if request.goesToKeyFocus, !request.isPlainEscape { call.focusMoves.clearPasswordClick() }
             // Before the press, because the press can change the page.
+            var passwordClick = false
             if let p = request.clickPoint {
                 let field = effects.clickedField(p)
-                if SecureField.clickedFieldError(field.verdict) == nil {
-                    call.focusMoves.clearPasswordClick()
-                } else {
-                    call.focusMoves.notePasswordClick(pid: field.pid)
-                }
+                passwordClick = SecureField.clickedFieldError(field.verdict) != nil
+                if passwordClick { call.focusMoves.notePasswordClick(pid: field.pid, held: request.leavesButtonDown) }
             }
             outcome = effects.post(request, call)
+            if passwordClick { call.focusMoves.passwordClickEnded(released: false) }
+            if case .up = request, outcome.completed > 0 { call.focusMoves.passwordClickEnded(released: true) }
         }
         if let failure = outcome.failure {
             let body: [String: Any] = ["ok": false, "error": failure.message, "completed": outcome.completed]

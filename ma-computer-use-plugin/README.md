@@ -144,7 +144,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `9`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `10`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -325,10 +325,14 @@ different call or a different session. With no such action in the last 80 ms, th
 wait. The wait uses the time of the call, and it stops when the user is active.
 
 Directly before a mouse click, a press or a drag, the helper reads the element at that
-point one time. If it is a password field, or in one, the helper keeps this for 5 s. While
-the app of that field is in front, the next `type` or `key` then gives `secure_field`, and
-the helper sends nothing. So a page that moves the focus to the clicked password field late
-gets no character. A click on a different element, or a `perform` that works, ends this.
+point one time. If it is a password field, or in one, the helper keeps this until 5 s after
+the end of the press. While the app of that field is in front, each `type` or `key` then
+gives `secure_field`. In this time, a text that runs in a different app reads the front app
+before each character, and it stops when the app of the field comes to the front. Known limit:
+a character can go out between that read and its event, or more if macOS reports the front app
+late. Nothing else ends this time: after a click on a different field, a `perform` or input in
+a different app, a page can still move the focus late. So wait 5 s before you type in a
+different field of that app.
 If the helper cannot tell the app of the field, it refuses in each app. If it cannot read
 the element, it permits the input, and the focus checks still run. Escape has no such check.
 

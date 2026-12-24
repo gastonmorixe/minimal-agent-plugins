@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 9
+    static let helperVersion = 10
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.

@@ -115,8 +115,9 @@ final class FocusMoves: @unchecked Sendable {
     private let clock: () -> TimeInterval
     private let lock = NSLock()
     private var last: TimeInterval?
-    /// The last click, only when it was on a password field.
-    private var passwordClick: (pid: pid_t?, at: TimeInterval)?
+    /// The clicks on a password field. Only the time ends them: a later click, press
+    /// or key does not stop a page that moves the focus late. Two apps can have one each.
+    private var passwordClicks: [(pid: pid_t?, at: TimeInterval, held: Bool)] = []
 
     /// How long a click on a password field counts. It is a guess: a page moves
     /// the focus of a click in less time.
@@ -127,22 +128,51 @@ final class FocusMoves: @unchecked Sendable {
 
     /// Keep a click on a password field. Call it before the press.
     /// - pid: the app of the field, or nil when it is not known.
-    func notePasswordClick(pid: pid_t?) {
+    /// - held: the button stays down after it.
+    func notePasswordClick(pid: pid_t?, held: Bool) {
         let now = clock()
-        lock.withLock { passwordClick = (pid, now) }
+        lock.withLock {
+            // A held click stays until its `up`: no session is older than `maxAge`.
+            passwordClicks = passwordClicks.filter {
+                now - $0.at <= ($0.held ? InputSessionStore.maxAge : Self.clickLimit)
+            } + [(pid, now, held)]
+        }
     }
 
-    /// A press on another element, or accepted keyboard input, came after it.
-    func clearPasswordClick() { lock.withLock { passwordClick = nil } }
+    /// The last password click ended now: a press can take longer than `clickLimit`.
+    /// - released: after an `up`. It ends each held click, because a second press that
+    ///   was refused has a record too, and nobody knows here which one holds the button.
+    func passwordClickEnded(released: Bool) {
+        let now = clock()
+        lock.withLock {
+            for i in passwordClicks.indices where released ? passwordClicks[i].held : i == passwordClicks.count - 1 {
+                passwordClicks[i].at = now
+                if released { passwordClicks[i].held = false }
+            }
+        }
+    }
 
-    /// True when the last click was on a password field of the front app, not
-    /// more than `clickLimit` ago. An unknown pid counts as the same app.
+    /// True when a click on a password field of the front app ended not more than
+    /// `clickLimit` ago. An unknown pid counts as the same app.
     /// - frontPid: called only when there is such a click.
     func passwordClickCounts(frontPid: () -> pid_t?) -> Bool {
         let now = clock()
-        guard let click = lock.withLock({ passwordClick }), now - click.at <= Self.clickLimit else { return false }
-        guard let pid = click.pid, let front = frontPid() else { return true }
-        return pid == front
+        let clicks = lock.withLock { passwordClicks }.filter { now - $0.at <= Self.clickLimit }
+        guard !clicks.isEmpty else { return false }
+        guard let front = frontPid() else { return true }
+        return clicks.contains { $0.pid == nil || $0.pid == front }
+    }
+
+    /// How long a text still needs a check for each character: `focusWatch` after the
+    /// last action, and as long as a password click counts, in each app. It is for the
+    /// time budget.
+    func watchLeft() -> TimeInterval {
+        let now = clock()
+        return lock.withLock {
+            let action = last.map { InputService.focusWatch - (now - $0) } ?? 0
+            let click = passwordClicks.map { Self.clickLimit - (now - $0.at) }.max() ?? 0
+            return max(0, action, click)
+        }
     }
 
     /// Call it after the action.

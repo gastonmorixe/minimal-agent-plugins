@@ -10,6 +10,15 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Security
 
+- `17:36:46 -0500` **A click on a password field now blocks `type` and `key` for the
+  full 5 s**
+  (`ma-computer-use-plugin`). Before, input in a different app, a `perform`, or a click on
+  a different element ended this time early. If the page then moved the focus late, up to 25
+  characters of the agent could go to the password field (measured with fake events, not in
+  a real app). Now only the time ends it, 5 s after the end of the press. In this time, a
+  text in a different app reads the front app before each character. Known limit: a
+  character can go out between that read and its event, or more if macOS reports the
+  front app late. `helperVersion` is `10`.
 - `13:02:41 -0500` **`Computer` refuses keys when a password field has the focus**
   (`ma-computer-use-plugin`). `type`, `key` and `keypress` fail with
   `secure_field` when a password field has the focus, and with

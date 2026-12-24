@@ -782,17 +782,11 @@ extension SelfTest {
         }
         check(AXService.clickedApp(500) { _ in true } == 500 && AXService.clickedApp(500) { _ in false } == nil
               && AXService.clickedApp(nil) { _ in true } == nil, "clicked field: the pid of a helper process is not known")
-        // Normal typing: a newer press replaces the click, and there is no read for the text.
-        let next = page(RouteRig.element("AXTextField"), delay: 2)
-        _ = step(next, "mouse", password)
+        // Normal typing: there is no read for the text.
+        let next = page(RouteRig.element("AXTextField"), delay: 60)
         _ = step(next, "mouse", user)
         check(step(next, "type", ["text": "ab"]).status == 200 && step(next, "type", ["text": "cd"]).status == 200
-              && next.rig.fieldReads == 2, "clicked field: a click on a plain field permits the text, one read for each click")
-        let pressed = page(RouteRig.element("AXTextField"), delay: 2)
-        _ = step(pressed, "mouse", password)
-        _ = step(pressed, "perform", press)
-        check(step(pressed, "type", ["text": "ab"]).status == 200 && pressed.rig.fieldReads == 1,
-              "clicked field: AXPress on an element replaces the click")
+              && next.rig.fieldReads == 1, "clicked field: a click on a plain field permits the text, one read for each click")
         for verdict: SecureField.Verdict? in [nil, .unreadable, .plain] {
             let p = page(.none, delay: 9, verdict)
             _ = step(p, "mouse", password)
@@ -804,6 +798,178 @@ extension SelfTest {
         _ = old.rig.send("mouse", password)
         old.rig.now += FocusMoves.clickLimit + 0.1
         check(old.rig.send("type", ["text": "ab"]).status == 200 && old.rig.fieldReads == 1, "clicked field: an old click does not count")
+        // Only the time ends the click. In version 9, each of these ended it before.
+        let between: [(String, (RouteRig) -> Void)] = [
+            ("type in a different app", { rig in
+                rig.front = { 501 }
+                check(rig.send("type", ["text": "cd"]).status == 200, "clicked field: a different app permits type")
+                rig.front = { 500 }
+            }),
+            ("key in a different app", { rig in
+                rig.front = { 501 }
+                check(rig.send("key", ["key": "h"]).status == 200, "clicked field: a different app permits key")
+                rig.front = { 500 }
+            }),
+            ("AXPress", { _ = $0.send("perform", press) }),
+            ("AXPress with a warning", { rig in
+                rig.effects.perform = { _, _, _ in ["ok": true, "warning": "cannotComplete"] }
+                _ = rig.send("perform", press)
+            }),
+            ("a click on a plain field", { _ = $0.send("mouse", user) }),
+            ("a click on an element that cannot be read", { rig in
+                rig.fieldAt = { _ in nil }
+                _ = rig.send("mouse", user)
+            }),
+            ("a click that was not sent", { rig in
+                var gone = false
+                let sent = rig.events.count
+                rig.fieldAt = { _ in
+                    gone = true
+                    return .plain
+                }
+                _ = rig.send("mouse", user, gone: { gone })
+                check(gone && rig.events.count == sent, "clicked field: the client is gone before the click")
+            }),
+            ("a click on a password field of a different app", { rig in
+                rig.fieldAt = { _ in .secure }
+                rig.fieldPid = 501
+                _ = rig.send("mouse", user)
+            }),
+        ]
+        for (name, act) in between {
+            let p = page(RouteRig.element("AXTextField"), delay: 60)
+            _ = p.rig.send("mouse", password)
+            act(p.rig)
+            let r = p.rig.send("type", ["text": "ab"])
+            check(r.status == 409 && r.body["code"] as? String == "secure_field" && !p.rig.typedText.contains("a"),
+                  "clicked field: \(name) does not end it")
+            p.rig.now += FocusMoves.clickLimit + 0.1
+            check(p.rig.send("type", ["text": "ab"]).status == 200 && p.rig.typedText.hasSuffix("ab"),
+                  "clicked field: the time ends it after \(name)")
+        }
+        // The page moves the focus to the password field in the text after each of these.
+        for (name, act) in between {
+            let leaks = stride(from: 0.3, through: 1.5, by: 0.15).map { delay in
+                let rig = RouteRig()
+                var movesAt: TimeInterval?
+                rig.fieldAt = { $0 == CGPoint(x: 5, y: 5) ? .secure : .plain }
+                rig.onEvent = { [unowned rig] in
+                    if $0.type == .leftMouseUp, movesAt == nil { movesAt = rig.now + delay }
+                }
+                rig.focus = { [unowned rig] in
+                    rig.front() == 500 && movesAt.map { rig.now >= $0 } == true ? secure : RouteRig.element("AXTextField")
+                }
+                _ = rig.send("mouse", password)
+                act(rig)
+                _ = rig.send("type", ["text": String(repeating: "x", count: 400)])
+                return rig.leaked
+            }
+            check(leaks.max() == 0, "clicked field: late focus after \(name): \(leaks) characters in the password field")
+        }
+        // The app of the click comes to the front during a text, and its focus is still plain.
+        let during = page(RouteRig.element("AXTextField"), delay: 60)
+        _ = step(during, "mouse", password)
+        during.rig.front = { 501 }
+        during.rig.onType = { [unowned rig = during.rig] in if rig.typedText.count == 3 { rig.front = { 500 } } }
+        let cut = step(during, "type", ["text": String(repeating: "x", count: 200)])
+        check(cut.status == 409 && cut.body["code"] as? String == "secure_field" && (3...4).contains(during.rig.typedText.count)
+              && cut.body["completed"] as? Int == during.rig.typedText.count,
+              "clicked field: the text stops when the app of the click comes to the front: \(during.rig.typedText.count)")
+        // A press in a different app is refused while the button is down. The `up` still
+        // starts the 5 s of the first click.
+        for (op, wait) in [("down", 0.4), ("click", 2.6)] as [(String, TimeInterval)] {
+            let p = page(RouteRig.element("AXTextField"), delay: 60)
+            p.rig.fieldAt = { _ in .secure }
+            func input(_ op: String, _ x: Int) { _ = step(p, "mouse", ["op": op, "x": x, "y": x]) }
+            input("down", 5)
+            p.rig.now += 2.6
+            input("move", 5)
+            p.rig.now += wait
+            let post = p.rig.effects.post
+            p.rig.effects.post = { _, _ in InputService.Outcome(failure: .buttonHeld) }
+            p.rig.fieldPid = 501
+            input(op, 1)
+            p.rig.effects.post = post
+            p.rig.now += op == "down" ? 1.9 : 0.1
+            input("up", 5)
+            p.rig.now += 0.2
+            check(step(p, "type", ["text": "ab"]).body["code"] as? String == "secure_field" && p.rig.typedText.isEmpty,
+                  "clicked field: a refused \(op) in a different app does not end a held click")
+        }
+        // The same at each part of a long text, and the focus is in the password field.
+        let places = [1, 3, 30, 50, 100, 150, 200, 300]
+        func late(_ place: Int, inCharacter: Bool = false, human: Bool = false) -> (rig: RouteRig, body: [String: Any]) {
+            let rig = RouteRig()
+            rig.fieldAt = { $0 == CGPoint(x: 5, y: 5) ? .secure : .plain }
+            rig.focus = { [unowned rig] in rig.front() == 500 ? secure : RouteRig.element("AXTextField") }
+            _ = rig.send("mouse", password)
+            rig.front = { 501 }
+            let switchApp = { [unowned rig] in
+                guard rig.typedText.count == place, rig.front() == 501 else { return }
+                rig.front = { 500 }
+                if human { rig.tap?.onHuman(.click) }
+            }
+            if inCharacter { rig.onType = switchApp } else { rig.onEvent = { if $0.type == .keyUp { switchApp() } } }
+            return (rig, rig.send("type", ["text": String(repeating: "x", count: 400)]).body)
+        }
+        let leaked = places.map { late($0).rig.leaked }
+        check(leaked.max() == 0, "clicked field: its app comes to the front after \(places) characters: \(leaked) in the password field")
+        check(places.allSatisfy { late($0).body["code"] as? String == "secure_field" && late($0).body["completed"] as? Int == $0 },
+              "clicked field: the text stops at the character when its app comes to the front")
+        // Known limit: the app can come to the front between the check and the event.
+        check(places.map { late($0, inCharacter: true).rig.leaked }.max() == 1, "clicked field: 1 character in the gap after the check")
+        check(late(100, human: true).body["code"] as? String == "yielded_to_human",
+              "clicked field: a user who brings its app to the front is the cause of the stop")
+        // A different session clicks a password field during a text. With no known app, the
+        // text stops in each app. With the pid of a different app, it continues.
+        for (name, pid, count) in [("an unknown app", nil, 101), ("the front app", 500, 101), ("a different app", 501, 400)]
+            as [(String, pid_t?, Int)] {
+            let rig = RouteRig()
+            rig.onType = { [unowned rig] in
+                if rig.typedText.count == 100 { rig.store.focusMoves.notePasswordClick(pid: pid, held: false) }
+            }
+            let r = rig.send("type", ["text": String(repeating: "x", count: 400)])
+            check(rig.typedText.count == count && (r.body["code"] as? String == "secure_field") == (count < 400),
+                  "clicked field: a click in \(name) during a text: \(rig.typedText.count) characters")
+        }
+        // The time budget has a check for each character too, also after a Return.
+        let long = String(repeating: "x", count: 1000)
+        let budget = RouteRig()
+        budget.fieldAt = { _ in .secure }
+        _ = budget.send("mouse", password)
+        budget.front = { 501 }
+        let tooLong = budget.send("type", ["text": long], limit: 2.5).body["error"] as? String ?? ""
+        let fits = tooLong.split(separator: " ").compactMap { Int($0) }.first ?? 0
+        // 2.5 s without the margin of 1 s and the quiet wait of 0.4 s, and 7 ms for each character.
+        check((156...158).contains(fits), "clicked field: the time budget has a check for each character: \(tooLong)")
+        check(InputService.charactersThatFit("\n" + long, seconds: 1, watch: 5) == 126,
+              "clicked field: a Return does not make the watch shorter")
+        // The 5 s start after the last event of the press.
+        let slow = page(RouteRig.element("AXTextField"), delay: 60)
+        slow.rig.effects.post = { [unowned rig = slow.rig] _, _ in
+            rig.now += FocusMoves.clickLimit + 0.1
+            return InputService.Outcome(completed: 1)
+        }
+        _ = slow.rig.send("mouse", password)
+        check(slow.rig.send("type", ["text": "ab"]).body["code"] as? String == "secure_field",
+              "clicked field: a slow click counts from its end")
+        for (name, verdict, status) in [("a password field", .secure, 409), ("an unreadable element", nil, 200)]
+            as [(String, SecureField.Verdict?, Int)] {
+            let p = page(RouteRig.element("AXTextField"), delay: 60)
+            // An older click on a password field, which an `up` must not renew.
+            p.rig.fieldAt = { $0 == CGPoint(x: 5, y: 5) ? verdict : .secure }
+            _ = p.rig.send("mouse", user)
+            p.rig.now += FocusMoves.clickLimit + 0.1
+            let id = p.rig.open()
+            func input(_ op: String) { _ = step((p.rig, id), "mouse", ["op": op, "x": 5, "y": 5]) }
+            input("down")
+            p.rig.now += 2.6
+            input("move")
+            p.rig.now += 2.6
+            input("up")
+            check(step((p.rig, id), "type", ["text": "ab"]).status == status,
+                  "clicked field: a late up after a down on \(name) gives \(status)")
+        }
         check(SecureField.clickedFieldError(.insideSecure)?["code"] as? String == "secure_field",
               "clicked field: an element in a password field")
     }

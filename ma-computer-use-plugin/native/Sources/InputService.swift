@@ -300,7 +300,7 @@ enum InputService {
 
     /// The number of characters at the start of `text` that `typeString` can type
     /// in `seconds`, with the waits and the focus checks.
-    /// - watch: the part of `focusWatch` that remains before the first character.
+    /// - watch: `FocusMoves.watchLeft` before the first character.
     static func charactersThatFit(_ text: String, seconds: TimeInterval, watch: TimeInterval = 0) -> Int {
         let count = text.count
         var used: TimeInterval = 0
@@ -320,7 +320,7 @@ enum InputService {
             case .next: continue
             case .check: used += watching ? watchCheckTime : focusCheckTime
             case .settleThenCheck:
-                watchEnd = used + focusWatch
+                watchEnd = max(watchEnd, used + focusWatch)
                 used += focusSettle + focusCheckTime
             }
             sinceCheck = 0

@@ -351,7 +351,9 @@ enum SecureField {
     static func clickedFieldError(_ v: Verdict?) -> [String: Any]? {
         switch v {
         case .secure, .insideSecure:
-            return ["error": "the last click was on a secure (password) field. Keyboard input is blocked. Ask the user to type it",
+            return ["error": "a click in the last 5 s was on a secure (password) field, and the page can still move the focus there. "
+                        + "Keyboard input is blocked now. Wait 5 s, read the screen, then try again. A new click does not end this time. "
+                        + "The user must type a password",
                     "code": "secure_field"]
         case .plain, .unreadable, nil: return nil
         }

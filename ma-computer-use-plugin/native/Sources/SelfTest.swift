@@ -171,8 +171,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 9,
-              "ping gives helperVersion 9")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 10,
+              "ping gives helperVersion 10")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count

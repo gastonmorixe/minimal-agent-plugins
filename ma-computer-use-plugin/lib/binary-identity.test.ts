@@ -325,10 +325,10 @@ describe("M3 and N1: judgePing, one test for each rule", () => {
   })
 
   test("the default version is HELPER_VERSION", () => {
-    expect(HELPER_VERSION).toBe(9)
+    expect(HELPER_VERSION).toBe(10)
     expect(judgePing({ protocol: 2, helperVersion: 3, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 8, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 9, binary: BIN }, 2, BIN)).toBe("ok")
+    expect(judgePing({ protocol: 2, helperVersion: 9, binary: BIN }, 2, BIN)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: 10, binary: BIN }, 2, BIN)).toBe("ok")
   })
 
   test("a helper with no human detector is refused, also when the binary cannot be read", () => {
