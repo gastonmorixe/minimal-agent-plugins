@@ -58,9 +58,10 @@ export const grokChatCompletionsCodec: SurfaceCodec = {
       signal: req.signal,
     }
   },
-  async *translateStream({ body }) {
+  async *translateStream({ body, req }) {
     yield* translateOpenAIChatStream(
       parseSse<OpenAIChatChunk>(body, {
+        signal: req.signal,
         stopAfter: chatReplyComplete,
         stopGraceMs: CHAT_REPLY_GRACE_MS,
         usageGraceMs: CHAT_USAGE_GRACE_MS,

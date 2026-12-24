@@ -77,6 +77,11 @@ export interface ParseNdjsonOptions<T> {
    * stream watchdog fires and the request is sent again (todo 005 review B).
    */
   stopAfter?: (chunk: T) => boolean
+  /**
+   * The abort signal of the request. An abort can show as a clean end of the
+   * body. With the signal, the parser throws the abort reason in that case.
+   */
+  signal?: AbortSignal
 }
 
 /**
@@ -110,11 +115,27 @@ export async function* parseNdjson<T>(
     }
   }
 
+  /** True when the buffer holds the final line, still without its newline. */
+  const bufferCompletes = (): boolean => {
+    for (const chunk of emit(buffer)) return opts.stopAfter?.(chunk) === true
+    return false
+  }
+
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      let result: { done: boolean; value?: Uint8Array }
+      try {
+        result = await reader.read()
+      } catch (err) {
+        // After a complete reply, a lost socket is only its end. An error here
+        // would send the request again.
+        if (opts.signal?.aborted || !bufferCompletes()) throw err
+        break
+      }
+      const { done, value } = result
       if (done) {
         eof = true
+        if (opts.signal?.aborted) throw opts.signal.reason
         break
       }
       buffer += decoder.decode(value, { stream: true })

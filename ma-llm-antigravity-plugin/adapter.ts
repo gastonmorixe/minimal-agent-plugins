@@ -31,6 +31,8 @@ import type {
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
   CHAT_REPLY_GRACE_MS,
+  CHAT_USAGE_GRACE_MS,
+  geminiHasUsage,
   geminiReplyComplete,
   parseSse,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
@@ -293,8 +295,13 @@ export const antigravityAdapter: ProviderAdapterView &
 
     const frames = parseSse<GeminiSseFrame>(response.body, {
       contentEncoding: response.headers.get("content-encoding"),
+      signal: req.signal,
       stopAfter: geminiReplyComplete,
       stopGraceMs: CHAT_REPLY_GRACE_MS,
+      usageGraceMs: CHAT_USAGE_GRACE_MS,
+      hasUsage: geminiHasUsage,
+      onGraceExpired: (d) =>
+        ctx.debug?.kv("stop_grace", `usage=${d.usageSeen ? "yes" : "no"} waited=${d.waitedMs}ms`),
     })
 
     const translated = translateAntigravityStream(frames, {

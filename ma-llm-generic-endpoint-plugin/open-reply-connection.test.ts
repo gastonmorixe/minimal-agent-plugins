@@ -3,14 +3,18 @@
  *
  * The reply is complete, so the client closes the connection from its side and
  * does not send the request again. A stream cut before its end event still
- * fails and is retried.
+ * fails and is retried. Each turn runs through the core watchdog and retry loop
+ * against a raw TCP server.
  */
+
+import { createServer, type Socket } from "node:net"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 
 import { assembleStreamedResponse } from "../node_modules/@minimal-agent/core/src/llm/codec/stream-assembler.ts"
+import { withRetry } from "../node_modules/@minimal-agent/core/src/llm/transport/retry.ts"
 import {
   type ClassifiedError,
   classifyError,
@@ -27,7 +31,9 @@ import {
   DELTA_SURFACE_ID,
   getDeltaSession,
   openAIChatDeltaCodec,
+  translateDeltaStream,
 } from "./delta-codec.ts"
+import { DELTA_DONE_GRACE_MS, parseDeltaSse } from "./delta-sse.ts"
 import type { ModelEntry } from "./lib/host-types.ts"
 import { makeTestRegistry } from "./lib/test-registry.ts"
 
@@ -48,11 +54,20 @@ const ENV: Record<string, string> = {
 }
 const savedEnv: Record<string, string | undefined> = {}
 
+/** The grace timer runs at `speed` times the real time. */
+let speed = 1
+const codec = {
+  ...openAIChatDeltaCodec,
+  translateStream: (input: Parameters<typeof translateDeltaStream>[0]) =>
+    translateDeltaStream(input, { timeout: (ms) => AbortSignal.timeout(ms / speed) }),
+}
+
 beforeEach(() => {
   for (const [key, value] of Object.entries(ENV)) {
     savedEnv[key] = process.env[key]
     process.env[key] = value
   }
+  speed = 1
   clearDeltaSessions()
   const registry = makeTestRegistry()
   bootstrapGenericEndpoint({
@@ -60,8 +75,8 @@ beforeEach(() => {
     providers: registry.providers,
     surfaceCodecs: {
       register() {},
-      find: () => openAIChatDeltaCodec,
-      list: () => [openAIChatDeltaCodec],
+      find: () => codec,
+      list: () => [codec],
     },
   })
 })
@@ -84,100 +99,105 @@ function chunk(delta: Record<string, unknown>, finishReason: string | null = nul
   })
 }
 
-const enc = new TextEncoder()
+const sse = (payload: string) => `data: ${payload}\n\n`
+const TEXT = sse(chunk({ role: "assistant", content: "hi" }))
+const STOP = sse(chunk({}, "stop"))
+const DONE = sse("[DONE]")
+const DELTA_DONE = sse(
+  JSON.stringify({ type: "delta.done", turn_id: "t", prefix_hash: "h1", prefix_len: 2 }),
+)
+const USAGE = sse(
+  JSON.stringify({ id: "c1", choices: [], usage: { prompt_tokens: 7, completion_tokens: 3 } }),
+)
 
-/** The end frames of a delta reply. `hold` leaves out `delta.done` (the proxy holds it). */
-function replyFrames(opts: { hold: boolean }): string[] {
-  const frames = [
-    `data: ${chunk({ role: "assistant", content: "hi" })}\n\n`,
-    `data: ${chunk({}, "stop")}\n\n`,
-    "data: [DONE]\n\n",
-  ]
-  if (!opts.hold) {
-    frames.push(
-      `data: ${JSON.stringify({ type: "delta.done", turn_id: "t", prefix_hash: "h1", prefix_len: 2 })}\n\n`,
-    )
-  }
-  return frames
-}
+/** A text is a body frame, a number is a wait in ms. With no RESET the socket stays open. */
+type Step = string | number
+const RESET = "RESET"
 
-/** A server that sends the frames and never closes the response. */
-function openServer(
-  frames: string[],
-  cut = false,
-): { url: string; count: () => number; stop: () => void } {
+/** The first request gets `steps`. A repeat gets a full reply, so a retry loop ends. */
+async function serve(steps: Step[], opts: { proxy?: boolean } = {}) {
   let requests = 0
-  const server = Bun.serve({
-    port: 0,
-    idleTimeout: 0,
-    fetch() {
+  const sockets = new Set<Socket>()
+  const proxyHeader = opts.proxy === false ? "" : "x-delta-proxy: 1\r\n"
+  const server = createServer((socket) => {
+    sockets.add(socket)
+    socket.on("error", () => {})
+    socket.once("data", async () => {
       requests++
-      let i = 0
-      const body = new ReadableStream<Uint8Array>({
-        pull(c) {
-          if (i < frames.length) {
-            c.enqueue(enc.encode(frames[i] ?? ""))
-            i++
-            return
-          }
-          if (cut) {
-            c.error(new Error("socket closed"))
-            return
-          }
-          // no close and no error: the socket stays open
-          return new Promise<void>(() => {})
-        },
-      })
-      return new Response(body, { headers: { "content-type": "text/event-stream" } })
-    },
+      socket.write(
+        `HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n${proxyHeader}transfer-encoding: chunked\r\n\r\n`,
+      )
+      for (const step of requests === 1 ? steps : [TEXT, STOP, DONE, DELTA_DONE]) {
+        if (typeof step === "number") await Bun.sleep(step)
+        else if (step === RESET) socket.resetAndDestroy()
+        else socket.write(`${Buffer.byteLength(step).toString(16)}\r\n${step}\r\n`)
+      }
+    })
   })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as { port: number }
   return {
-    url: `http://127.0.0.1:${server.port}/v1/delta/chat/completions`,
+    url: `http://127.0.0.1:${port}/v1/delta/chat/completions`,
     count: () => requests,
-    stop: () => void server.stop(true),
+    [Symbol.dispose]() {
+      for (const socket of sockets) socket.destroy()
+      server.close()
+    },
   }
 }
 
-/** Run one turn with the core watchdog and assembler, against `url`. */
-async function runTurn(url: string, idleMs = 1200) {
+interface TurnOptions {
+  idleMs?: number
+  hardMs?: number
+  signal?: AbortSignal
+  /** Run one attempt, with no retry loop. */
+  once?: boolean
+}
+
+/** Run one turn with the core watchdog, assembler and retry loop, against `url`. */
+async function runTurn(url: string, opts: TurnOptions = {}) {
   process.env.MINIMAL_AGENT_ENDPOINT = url
   const client = new NetworkClient({ primary: new FetchTransport() })
   const req: CanonicalRequest = {
     modelId: "delta-model",
     messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
   }
-  let phaseCtl: { markHeadersReceived: () => void; markBodyActivity: () => void } | undefined
-  const makeStream = (signal: AbortSignal) =>
-    genericEndpointAdapter.run({ ...req, signal }, MODEL, {
-      auth: { kind: "custom", headers: {} },
-      sessionId: SID,
-      networkClient: {
-        request: (input: Parameters<NetworkClient["request"]>[0]) =>
-          client.request({
-            ...input,
-            lifecycle: {
-              onResponse: () => phaseCtl?.markHeadersReceived(),
-              onBodyChunk: () => phaseCtl?.markBodyActivity(),
-            },
-          }),
-      } as unknown as NetworkClient,
-    } as never)
-  const events = withStreamWatchdog(makeStream, {
-    streamIdleTimeoutMs: idleMs,
-    headersWaitBodyTimeoutMs: 2000,
-    postStopGraceMs: 100,
-    attemptHardTimeoutMs: 20_000,
-    onBindPhaseControl: (c) => {
-      phaseCtl = c
-    },
-  })
-  const stream = assembleStreamedResponse(events)
+  const attempt = () => {
+    let phaseCtl: { markHeadersReceived: () => void; markBodyActivity: () => void } | undefined
+    const makeStream = (signal: AbortSignal) =>
+      genericEndpointAdapter.run({ ...req, signal }, MODEL, {
+        auth: { kind: "custom", headers: {} },
+        sessionId: SID,
+        networkClient: {
+          request: (input: Parameters<NetworkClient["request"]>[0]) =>
+            client.request({
+              ...input,
+              lifecycle: {
+                onResponse: () => phaseCtl?.markHeadersReceived(),
+                onBodyChunk: () => phaseCtl?.markBodyActivity(),
+              },
+            }),
+        } as unknown as NetworkClient,
+      } as never)
+    return assembleStreamedResponse(
+      withStreamWatchdog(makeStream, {
+        streamIdleTimeoutMs: opts.idleMs ?? 8000,
+        attemptHardTimeoutMs: opts.hardMs ?? 20_000,
+        signal: opts.signal,
+        onBindPhaseControl: (c) => {
+          phaseCtl = c
+        },
+      }),
+    )
+  }
+  const startedAt = Date.now()
+  const stream = opts.once ? attempt() : withRetry(attempt, { signal: opts.signal })
   try {
     let step = await stream.next()
     while (!step.done) step = await stream.next()
-    return { response: step.value }
+    return { response: step.value, ms: Date.now() - startedAt }
   } catch (err) {
-    return { error: err as Error & { streamErrorType?: string } }
+    return { error: err as Error & { streamErrorType?: string }, ms: Date.now() - startedAt }
   }
 }
 
@@ -187,50 +207,157 @@ function classified(err: unknown): ClassifiedError {
   return c
 }
 
+const COMPLETE = { text: "hi", stopReason: "end_turn", stopDetails: null }
+
 describe("005: a complete reply on a connection that stays open", () => {
   it("closes after delta.done and sends one request", async () => {
-    const srv = openServer(replyFrames({ hold: false }))
-    try {
-      const { response, error } = await runTurn(srv.url)
-      expect(error).toBeUndefined()
-      expect(response).toMatchObject({ text: "hi", stopReason: "end_turn" })
-      expect(srv.count()).toBe(1)
-      expect(getDeltaSession(SID)?.serverPrefixHash).toBe("h1")
-    } finally {
-      srv.stop()
-    }
-  }, 10_000)
+    using srv = await serve([TEXT, STOP, DONE, DELTA_DONE])
+    const { response, error } = await runTurn(srv.url)
+    expect(error).toBeUndefined()
+    expect(response).toMatchObject(COMPLETE)
+    expect(srv.count()).toBe(1)
+    expect(getDeltaSession(SID)?.serverPrefixHash).toBe("h1")
+  })
 
-  it("closes after finish_reason when the proxy holds delta.done and keeps the reply", async () => {
-    const srv = openServer(replyFrames({ hold: true }))
-    try {
-      const { response, error } = await runTurn(srv.url, 8000)
-      expect(error).toBeUndefined()
-      expect(response).toMatchObject({ text: "hi", stopReason: "end_turn" })
+  for (const [name, steps] of [
+    ["finish_reason", [TEXT, STOP]],
+    ["finish_reason and [DONE]", [TEXT, STOP, DONE]],
+  ] as const) {
+    it(`keeps the reply when the proxy holds delta.done after ${name}`, async () => {
+      speed = 10
+      using srv = await serve([...steps])
+      const { response } = await runTurn(srv.url)
+      expect(response).toMatchObject(COMPLETE)
       expect(srv.count()).toBe(1)
       // No delta.done: nothing is committed, the next turn is a full resend.
       expect(getDeltaSession(SID)?.dirty).toBe(true)
-    } finally {
-      srv.stop()
-    }
-  }, 10_000)
+    })
+  }
 
-  it("still fails and retries a stream cut before its end event", async () => {
-    const srv = openServer(replyFrames({ hold: true }).slice(0, 2), true)
-    try {
-      const { response, error } = await runTurn(srv.url, 8000)
-      expect(response).toBeUndefined()
-      expect(error).toBeDefined()
-      const c = classified(error)
-      expect(c.errorClass).toBe("transient")
-      const decision = decideNext(
-        { aborted: false, streaks: { maxTokens: 0, interrupted: 0 }, recoveriesTried: [] },
-        { kind: "error", error: c },
-      )
-      expect(decision.kind).toBe("retry")
-      expect(c.cause).not.toBe(TERMINAL_LESS_TAG)
-    } finally {
-      srv.stop()
-    }
-  }, 10_000)
+  for (const at of [600, 3500]) {
+    it(`waits for a delta.done at ${at} ms and keeps the session clean`, async () => {
+      speed = 4
+      using srv = await serve([TEXT, STOP, DONE, at / speed, DELTA_DONE])
+      const { response } = await runTurn(srv.url)
+      expect(response).toMatchObject(COMPLETE)
+      expect(srv.count()).toBe(1)
+      expect(getDeltaSession(SID)).toMatchObject({ dirty: false, serverPrefixHash: "h1" })
+    })
+  }
+
+  it("uses one total grace: a late [DONE] does not start it again", async () => {
+    speed = 4
+    using srv = await serve([TEXT, STOP, 600, DONE])
+    const { response, ms } = await runTurn(srv.url)
+    expect(response).toMatchObject(COMPLETE)
+    expect(ms).toBeLessThan(600 + DELTA_DONE_GRACE_MS / speed - 100)
+  })
+
+  it("ends after about 250 ms for a server that is not the proxy", async () => {
+    using srv = await serve([TEXT, STOP, DONE], { proxy: false })
+    const { response, ms } = await runTurn(srv.url)
+    expect(response).toMatchObject(COMPLETE)
+    expect(srv.count()).toBe(1)
+    expect(ms).toBeGreaterThanOrEqual(200)
+    expect(ms).toBeLessThan(1500)
+  })
+
+  it("counts a usage chunk that comes late in the grace", async () => {
+    speed = 10
+    using srv = await serve([TEXT, STOP, 150, USAGE])
+    const { response } = await runTurn(srv.url)
+    expect(response).toMatchObject(COMPLETE)
+    expect(response?.usage).toMatchObject({ input_tokens: 7, output_tokens: 3 })
+  })
+})
+
+describe("005: a fault in the grace", () => {
+  it("a reset after finish_reason keeps the reply", async () => {
+    using srv = await serve([TEXT, STOP, DONE, 200, RESET])
+    const { response, error } = await runTurn(srv.url)
+    expect(error).toBeUndefined()
+    expect(response).toMatchObject(COMPLETE)
+    expect(srv.count()).toBe(1)
+    expect(getDeltaSession(SID)?.dirty).toBe(true)
+  })
+
+  it("a reset after [DONE] with no finish_reason keeps the text", async () => {
+    using srv = await serve([TEXT, DONE, 200, RESET])
+    const { response, error } = await runTurn(srv.url)
+    expect(error).toBeUndefined()
+    // Core keeps the text and continues the turn. It does not send it again.
+    expect(response).toMatchObject({
+      text: "hi",
+      stopDetails: { type: "stream_closed_without_terminal" },
+    })
+    expect(srv.count()).toBe(1)
+  })
+
+  // The watchdog checks its limits each second, so the grace is 1.6 s here.
+  for (const [name, limits] of [
+    ["attempt (wrap-up)", { hardMs: 900 }],
+    ["idle", { idleMs: 900 }],
+  ] as const) {
+    it(`the ${name} limit keeps the reply`, async () => {
+      speed = 2.5
+      using srv = await serve([TEXT, STOP, DONE])
+      const { response, error, ms } = await runTurn(srv.url, limits)
+      expect(error).toBeUndefined()
+      expect(response).toMatchObject(COMPLETE)
+      expect(srv.count()).toBe(1)
+      expect(ms).toBeGreaterThan(1100)
+    })
+  }
+
+  it("a user abort is still an abort", async () => {
+    using srv = await serve([TEXT, STOP, DONE])
+    const { response, error, ms } = await runTurn(srv.url, { signal: AbortSignal.timeout(300) })
+    expect(response).toBeUndefined()
+    expect(error?.name).toBe("AbortError")
+    expect(classifyError(error)).toBeUndefined()
+    expect(ms).toBeLessThan(2000)
+    expect(srv.count()).toBe(1)
+  })
+
+  for (const encoding of [null, "gzip"]) {
+    it(`a cancel that never settles does not hold the reply (${encoding})`, async () => {
+      let cancelled = false
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => c.enqueue(new TextEncoder().encode(TEXT + STOP + DONE + DELTA_DONE)),
+        cancel: () => {
+          cancelled = true
+          return new Promise<void>(() => {})
+        },
+      })
+      const read = async () => {
+        for await (const _ of parseDeltaSse(body, encoding, () => {})) void _
+        return "ended"
+      }
+      expect(await Promise.race([read(), Bun.sleep(1000).then(() => "held")])).toBe("ended")
+      expect(cancelled).toBe(true)
+    })
+  }
+})
+
+describe("005: a reply cut before its end", () => {
+  it("still fails as transient", async () => {
+    using srv = await serve([TEXT, 50, RESET])
+    const { response, error } = await runTurn(srv.url, { once: true })
+    expect(response).toBeUndefined()
+    const c = classified(error)
+    expect(c.errorClass).toBe("transient")
+    const decision = decideNext(
+      { aborted: false, streaks: { maxTokens: 0, interrupted: 0 }, recoveriesTried: [] },
+      { kind: "error", error: c },
+    )
+    expect(decision.kind).toBe("retry")
+    expect(c.cause).not.toBe(TERMINAL_LESS_TAG)
+  })
+
+  it("is sent again", async () => {
+    using srv = await serve([TEXT, 50, RESET])
+    const { response } = await runTurn(srv.url)
+    expect(response).toMatchObject(COMPLETE)
+    expect(srv.count()).toBe(2)
+  })
 })

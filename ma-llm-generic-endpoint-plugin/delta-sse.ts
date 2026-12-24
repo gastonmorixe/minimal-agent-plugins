@@ -1,18 +1,19 @@
 /**
  * SSE reader for the delta-proxy stream.
  *
- * Reads until the trailing `delta.done` frame (sent after `data: [DONE]`),
- * or until a grace deadline passes when the provider keeps the socket open
- * (todo 005), while chat chunks are forwarded to the OpenAI translator.
+ * Reads until the trailing `delta.done` frame (sent after `data: [DONE]`), or
+ * until one grace after the reply is complete (todo 005). Chat chunks go to the
+ * OpenAI translator.
  *
  * @module llm/providers/generic-endpoint/delta-sse
  */
 
+import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import type { OpenAIChatChunk } from "@minimal-agent/core/plugin-api/llm/openai-chat"
 import { assertDecodableEncoding } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import type { DeltaDone } from "./delta-codec.ts"
-import { deltaFrameError } from "./delta-errors.ts"
+import { deltaFrameError, TERMINAL_LESS_TAG } from "./delta-errors.ts"
 
 const MAX_SSE_BUFFER_LENGTH = 5 * 1024 * 1024
 const GZIP_MAGIC_0 = 0x1f
@@ -21,6 +22,16 @@ const PLAINTEXT_ENCODINGS: ReadonlySet<string> = new Set(["", "identity"])
 
 function looksGzipped(chunk: Uint8Array): boolean {
   return chunk.length >= 2 && chunk[0] === GZIP_MAGIC_0 && chunk[1] === GZIP_MAGIC_1
+}
+
+/**
+ * Cancel a reader and do not wait: a cancel that never settles must not hold a
+ * complete reply. The lock goes when the cancel settles.
+ */
+function cancelAndRelease(reader: ReadableStreamDefaultReader<Uint8Array>, reason?: unknown): void {
+  const release = () => reader.releaseLock()
+  // Cancel while the reader is attached. The upstream can be gone already.
+  void reader.cancel(reason).then(release, release)
 }
 
 function replayStream(
@@ -43,12 +54,8 @@ function replayStream(
       }
       if (value !== undefined) controller.enqueue(value)
     },
-    async cancel(reason) {
-      try {
-        await rest.cancel(reason)
-      } finally {
-        rest.releaseLock()
-      }
+    cancel(reason) {
+      cancelAndRelease(rest, reason)
     },
   })
 }
@@ -97,11 +104,7 @@ async function openPlaintextReader(
       return replayStream(head, source).getReader()
     }
   } catch (err) {
-    try {
-      await source.cancel(err)
-    } finally {
-      source.releaseLock()
-    }
+    cancelAndRelease(source, err)
     throw err
   }
 }
@@ -132,38 +135,179 @@ function parseDeltaSseLine(
   return parsed as OpenAIChatChunk
 }
 
+function isDoneLine(rawLine: string): boolean {
+  const line = rawLine.trim()
+  return line.startsWith("data:") && line.slice(5).trim() === "[DONE]"
+}
+
 /**
- * How long the delta parser waits after `data: [DONE]` for the trailing
- * `delta.done` frame. The proxy sends `[DONE]` and then commits the turn (up to
- * its 3 s disk wait) before it sends `delta.done`, so this must be longer than
- * 3 s: a shorter grace loses `delta.done` and the next turn sends the full
- * history (todo 005 review B). It stays below the stream idle timeout.
+ * The longest wait for `delta.done` after the reply is complete. The proxy
+ * commits the turn (up to its 3 s disk wait) before it sends `delta.done`. A
+ * shorter grace loses it, and the next turn sends the full history. It must
+ * stay below the post-stop grace of the core watchdog (10 s).
  */
 export const DELTA_DONE_GRACE_MS = 4000
 
-/**
- * How long the delta parser waits after a `finish_reason` chunk for the rest
- * of the reply (`[DONE]`, `delta.done`). A provider that sends `finish_reason`
- * and then keeps the socket open, with no `[DONE]`, would otherwise hold the
- * turn until the stream watchdog fires and the request is sent again
- * (todo 005 review B). Same length as {@link DELTA_DONE_GRACE_MS}: the proxy
- * can still be committing.
- */
-export const DELTA_FINISH_GRACE_MS = DELTA_DONE_GRACE_MS
+/** The same wait for a server that is not the delta proxy: it sends no `delta.done`. */
+export const FOREIGN_DONE_GRACE_MS = 250
 
 /**
- * Parse a delta-proxy SSE stream, capturing the trailing `delta.done` after
- * `[DONE]`.
+ * How long after `finish_reason` a reply waits for `[DONE]` before it counts as
+ * ended. Short: until the codec sends `message_stop`, the watchdog limits are on.
+ */
+const SETTLE_MS = 50
+
+/**
+ * Yielded one time by {@link readDeltaSse}: the reply is complete, and only
+ * `delta.done` or a late usage chunk can follow.
+ */
+export const REPLY_END: unique symbol = Symbol("delta reply end")
+
+/** Options of {@link readDeltaSse}. */
+export interface DeltaSseOptions {
+  /** Total wait after the reply is complete. Default {@link DELTA_DONE_GRACE_MS}. */
+  graceMs?: number
+  /** A signal that aborts after `ms`. Tests inject a fast one. */
+  timeout?: (ms: number) => AbortSignal
+}
+
+/**
+ * True when the host stopped the request. The watchdog gives a plain abort for
+ * a user stop and for its own limits, so the reason cannot separate those two.
+ * But after `message_stop` its limits are off, and its only own abort is the
+ * typed post-stop close. A `TimeoutError` is a time limit, never a user.
+ */
+export function isUserAbort(signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false
+  const reason = signal.reason as { kind?: unknown; name?: unknown } | null | undefined
+  return reason?.kind !== "post_stop_close" && reason?.name !== "TimeoutError"
+}
+
+/** The error event of an answer with no `finish_reason` and no `delta.done`. */
+export function terminalLessError(): CanonicalEvent {
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: TERMINAL_LESS_TAG,
+    cause: new Error("Delta proxy stream closed with no finish_reason and no delta.done"),
+  }
+}
+
+/** A stream of one value. */
+export async function* one<T>(value: T): AsyncIterable<T> {
+  yield value
+}
+
+/** Resolve with `value` when `signal` aborts. */
+function whenAborted<T>(signal: AbortSignal, value: T): Promise<T> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(value)
+    signal.addEventListener("abort", () => resolve(value), { once: true })
+  })
+}
+
+function assertBufferLimit(buffer: string): void {
+  if (buffer.length <= MAX_SSE_BUFFER_LENGTH) return
+  throw new Error(
+    `stream_error: SSE line exceeded maximum length of ${MAX_SSE_BUFFER_LENGTH} bytes`,
+  )
+}
+
+/**
+ * Read a delta-proxy SSE stream. Yields the chat chunks, and {@link REPLY_END}
+ * at `[DONE]` or a short time after `finish_reason`.
  *
- * Enforces identity/gzip encoding, handles chunk boundaries and `\r\n` / `\n`,
- * skips `[DONE]` without stopping early, invokes `onDeltaDone` for `delta.done`
- * frames, throws on an `error` frame, and yields all other frames as OpenAI Chat
- * chunks.
- *
- * The stream ends at `delta.done`; after `[DONE]` without one it ends after
- * {@link DELTA_DONE_GRACE_MS}, and after a `finish_reason` chunk without them
- * it ends after {@link DELTA_FINISH_GRACE_MS}. In both cases it cancels the
- * wire from our side when it stops early (todo 005).
+ * The reply is complete at the first `finish_reason` or `[DONE]`. From there
+ * one grace runs, and nothing extends it. The stream ends at `delta.done`, at
+ * EOF, or when the grace ends. A failed read or an `error` frame is then also
+ * the end, not an error. Before that point both throw.
+ */
+export async function* readDeltaSse(
+  body: ReadableStream<Uint8Array>,
+  contentEncoding: string | null | undefined,
+  onDeltaDone: (done: DeltaDone) => void,
+  opts: DeltaSseOptions = {},
+): AsyncGenerator<OpenAIChatChunk | typeof REPLY_END, void, undefined> {
+  assertDecodableEncoding(contentEncoding)
+  const reader = await openPlaintextReader(body, contentEncoding)
+  const graceMs = opts.graceMs ?? DELTA_DONE_GRACE_MS
+  // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
+  const timeout = opts.timeout ?? ((ms: number) => AbortSignal.timeout(ms))
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let eof = false
+  let last = false
+  let endSent = false
+  // One read stays pending across the settle timer, so no bytes are lost.
+  let pending: ReturnType<typeof reader.read> | undefined
+  // Set when the reply is complete.
+  let grace: Promise<"grace"> | undefined
+  let settle: Promise<"settle"> | undefined
+  const onDone = (done: DeltaDone) => {
+    last = true
+    onDeltaDone(done)
+  }
+
+  try {
+    while (!last) {
+      pending ??= reader.read()
+      const out = await Promise.race([
+        pending,
+        ...(grace ? [grace] : []),
+        ...(settle && !endSent ? [settle] : []),
+      ])
+      if (out === "grace") break
+      if (out === "settle") {
+        endSent = true
+        yield REPLY_END
+        continue
+      }
+      pending = undefined
+      if (out.done) {
+        eof = true
+        break
+      }
+      buffer += decoder.decode(out.value, { stream: true })
+      assertBufferLimit(buffer)
+      let newlineIndex = buffer.indexOf("\n")
+      while (newlineIndex >= 0 && !last) {
+        const rawLine = buffer.slice(0, newlineIndex)
+        buffer = buffer.slice(newlineIndex + 1)
+        newlineIndex = buffer.indexOf("\n")
+        if (isDoneLine(rawLine)) {
+          grace ??= whenAborted(timeout(graceMs), "grace")
+          if (!endSent) {
+            endSent = true
+            yield REPLY_END
+          }
+          continue
+        }
+        const chunk = parseDeltaSseLine(rawLine, onDone)
+        if (chunk === undefined) continue
+        yield chunk
+        if (chunk.choices?.[0]?.finish_reason && !grace) {
+          grace = whenAborted(timeout(graceMs), "grace")
+          if (SETTLE_MS < graceMs) settle = whenAborted(timeout(SETTLE_MS), "settle")
+        }
+      }
+    }
+    if (!last) {
+      buffer += decoder.decode()
+      assertBufferLimit(buffer)
+      const chunk = parseDeltaSseLine(buffer, onDone)
+      if (chunk !== undefined) yield chunk
+    }
+  } catch (err) {
+    if (!grace) throw err
+  } finally {
+    if (eof) reader.releaseLock()
+    else cancelAndRelease(reader)
+  }
+}
+
+/**
+ * The chat chunks of {@link readDeltaSse}, without the {@link REPLY_END} mark.
  */
 export async function* parseDeltaSse(
   body: ReadableStream<Uint8Array>,
@@ -171,113 +315,7 @@ export async function* parseDeltaSse(
   onDeltaDone: (done: DeltaDone) => void,
   graceMs: number = DELTA_DONE_GRACE_MS,
 ): AsyncIterable<OpenAIChatChunk> {
-  assertDecodableEncoding(contentEncoding)
-  const reader = await openPlaintextReader(body, contentEncoding)
-  const decoder = new TextDecoder()
-  let buffer = ""
-  let eof = false
-  // Set after the first `[DONE]` or `finish_reason`: reads stop at this time
-  // if `delta.done` has not arrived. `delta.done` extends it to the catch-up
-  // after a `[DONE]` that came before it.
-  let deadline = 0
-  let finishDeadline = 0
-  let doneSeen = false
-  let finished = false
-  const now = () => Date.now()
-  const extend = () => {
-    const t = now()
-    if (deadline === 0 && finishDeadline === 0) {
-      deadline = t + graceMs
-    } else if (doneSeen && deadline < t + graceMs) {
-      // `[DONE]` came before `delta.done`: wait the full commit grace again.
-      deadline = t + graceMs
-    }
-  }
-
-  try {
-    while (true) {
-      let result: { done: boolean; value?: Uint8Array }
-      const end = Math.max(deadline, finishDeadline)
-      if (end > 0) {
-        const left = end - now()
-        if (left <= 0) break
-        // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
-        const timer = AbortSignal.timeout(left)
-        const wait = new Promise<{ done: true; value?: undefined }>((resolve) => {
-          const stop = () => resolve({ done: true })
-          if (timer.aborted) return stop()
-          timer.addEventListener("abort", stop, { once: true })
-        })
-        result = await Promise.race([reader.read(), wait])
-        if (result.done && timer.aborted) break
-      } else {
-        result = await reader.read()
-      }
-      const { done, value } = result
-      if (done) {
-        eof = true
-        break
-      }
-      buffer += decoder.decode(value, { stream: true })
-      if (buffer.length > MAX_SSE_BUFFER_LENGTH) {
-        throw new Error(
-          `stream_error: SSE line exceeded maximum length of ${MAX_SSE_BUFFER_LENGTH} bytes`,
-        )
-      }
-      let newlineIndex = buffer.indexOf("\n")
-      while (newlineIndex >= 0) {
-        const rawLine = buffer.slice(0, newlineIndex)
-        buffer = buffer.slice(newlineIndex + 1)
-        const data = rawLine.trim()
-        if (data.startsWith("data:") && data.slice(5).trim() === "[DONE]") {
-          doneSeen = true
-          extend()
-        }
-        let seen: DeltaDone | undefined
-        const chunk = parseDeltaSseLine(rawLine, (done) => {
-          seen = done
-          onDeltaDone(done)
-        })
-        if (chunk !== undefined) {
-          yield chunk
-          const fr = chunk.choices?.[0]?.finish_reason
-          if (fr != null && fr !== "") {
-            // The reply is complete; the proxy still sends `[DONE]` and then
-            // `delta.done` after its commit. Do not wait for EOF if they never
-            // come.
-            if (deadline === 0 && finishDeadline === 0)
-              finishDeadline = now() + DELTA_FINISH_GRACE_MS
-          }
-        }
-        if (seen !== undefined) {
-          // `delta.done` is the last frame of the reply: stop here.
-          finished = true
-          break
-        }
-        newlineIndex = buffer.indexOf("\n")
-      }
-      if (finished) break
-    }
-    if (!finished) {
-      buffer += decoder.decode()
-      if (buffer.length > MAX_SSE_BUFFER_LENGTH) {
-        throw new Error(
-          `stream_error: SSE line exceeded maximum length of ${MAX_SSE_BUFFER_LENGTH} bytes`,
-        )
-      }
-      if (buffer.length > 0) {
-        const chunk = parseDeltaSseLine(buffer, onDeltaDone)
-        if (chunk !== undefined) yield chunk
-      }
-    }
-  } finally {
-    if (!eof) {
-      try {
-        await reader.cancel()
-      } catch {
-        // The upstream is already gone.
-      }
-    }
-    reader.releaseLock()
+  for await (const frame of readDeltaSse(body, contentEncoding, onDeltaDone, { graceMs })) {
+    if (frame !== REPLY_END) yield frame
   }
 }

@@ -132,6 +132,7 @@ export const waferAdapter: ProviderAdapter = {
     // footer displays per-session token totals and estimated cost.
     for await (const ev of translateOpenAIChatStream(
       parseSse<OpenAIChatChunk>(response.body, {
+        signal: req.signal,
         stopAfter: chatReplyComplete,
         stopGraceMs: CHAT_REPLY_GRACE_MS,
         usageGraceMs: CHAT_USAGE_GRACE_MS,

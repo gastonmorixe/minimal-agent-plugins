@@ -172,6 +172,7 @@ export const grokAdapter: ProviderAdapter = {
       if (!response.body) throw new Error("Grok Chat API: empty response body for stream")
       for await (const ev of translateOpenAIChatStream(
         parseSse<OpenAIChatChunk>(response.body, {
+          signal: req.signal,
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
           usageGraceMs: CHAT_USAGE_GRACE_MS,
@@ -226,6 +227,7 @@ export const grokAdapter: ProviderAdapter = {
       if (!response.body) throw new Error("Grok Responses API: empty response body for stream")
       for await (const ev of translateOpenAIResponsesStream(
         parseSse<OpenAIResponsesEvent>(response.body, {
+          signal: req.signal,
           stopAfter: responsesReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
         }),

@@ -160,6 +160,7 @@ export const openaiAdapter: ProviderAdapter &
       }
       yield* translateOpenAIChatStream(
         parseSse<OpenAIChatChunk>(response.body, {
+          signal: req.signal,
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
           usageGraceMs: CHAT_USAGE_GRACE_MS,
@@ -225,6 +226,7 @@ export const openaiAdapter: ProviderAdapter &
       yield* stripCitationMarkers(
         translateOpenAIResponsesStream(
           parseSse<OpenAIResponsesEvent>(response.body, {
+            signal: req.signal,
             stopAfter: responsesReplyComplete,
             stopGraceMs: CHAT_REPLY_GRACE_MS,
           }),

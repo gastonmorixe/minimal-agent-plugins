@@ -36,6 +36,7 @@ import {
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import {
+  anthropicReplyComplete,
   CHAT_REPLY_GRACE_MS,
   CHAT_USAGE_GRACE_MS,
   chatHasUsage,
@@ -386,6 +387,7 @@ export const opencodeAdapter: ProviderAdapter &
       events = translateOpenAIChatStream(
         parseSse<OpenAIChatChunk>(response.body, {
           contentEncoding,
+          signal: req.signal,
           stopAfter: chatReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
           usageGraceMs: CHAT_USAGE_GRACE_MS,
@@ -399,12 +401,17 @@ export const opencodeAdapter: ProviderAdapter &
       )
     else if (model.surfaceId === "anthropic-messages")
       events = translateAnthropicStream(
-        parseSse<AnthropicStreamEvent>(response.body, { contentEncoding }),
+        parseSse<AnthropicStreamEvent>(response.body, {
+          contentEncoding,
+          signal: req.signal,
+          stopAfter: anthropicReplyComplete,
+        }),
       )
     else
       events = translateOpenAIResponsesStream(
         parseSse<OpenAIResponsesEvent>(response.body, {
           contentEncoding,
+          signal: req.signal,
           stopAfter: responsesReplyComplete,
           stopGraceMs: CHAT_REPLY_GRACE_MS,
         }),

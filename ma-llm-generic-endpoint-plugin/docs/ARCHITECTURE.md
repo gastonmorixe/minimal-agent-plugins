@@ -7,7 +7,7 @@ Source of truth files:
 1. `adapter.ts` (`bootstrapGenericEndpoint`, `genericEndpointAdapter`, `registerGenericEndpointAdHocModel`, `probeGenericEndpointModel`, `genericEndpointEstimator`)
 2. `models-probe.ts` (`modelsEndpointFor`, `buildModelsProbeHeaders`, `extractModelLimits`, `fetchGenericEndpointModelLimits`)
 3. `delta-codec.ts` (`RetryableSurfaceCodec`, `openAIChatDeltaCodec`, `DELTA_DEFAULT_CAPABILITIES`, `validateDeltaRequest`, `DeltaSessionState`, `buildDeltaEnvelope`, `commitDeltaTurn`, `markDeltaDirty`)
-4. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, EOF `delta.done` capture)
+4. `delta-sse.ts` (`parseDeltaSse`, gzip magic sniff, CRLF/LF framing, `delta.done` capture)
 5. `delta-errors.ts` (`deltaFrameError`)
 6. `input-formats.ts` (`GENERIC_IMAGE_MIME_TYPES`, `genericImageOnlyCaps`, `genericMediaLimits`)
 7. `config.ts` (`readGenericEndpointConfig`, `normalizeEndpoint`)
@@ -46,8 +46,8 @@ Source of truth files:
                                                 v
   ┌──────────────────────────────────────────────────────────────────────────────────────────┐
   │ handedToStream = true -> openAIChatDeltaCodec.translateStream  [delta-codec.ts]          │
-  │   parseDeltaSse(body, contentEncoding, onDeltaDone)  [delta-sse.ts]                      │
-  │   2-byte gzip magic sniff (0x1f 0x8b), CRLF/LF framing, ends at delta.done or a grace   │
+  │   readDeltaSse(body, contentEncoding, onDeltaDone, opts)  [delta-sse.ts]                 │
+  │   2-byte gzip magic sniff (0x1f 0x8b), CRLF/LF framing, ends at delta.done or a grace    │
   └──────────────────────────────────────────────────────────────────────────────────────────┘
                                                 │
                        ┌────────────────────────┴────────────────────────┐
@@ -246,19 +246,19 @@ The codec puts a core error class on each failure. Core decides on the repeat. T
 | EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`. |
 | EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                      |
 
-The SSE `error` rows apply before a `finish_reason`. After a `finish_reason` the reply is complete: an error frame or a transport error ends the stream, the codec keeps the reply, commits no prefix and leaves the session `dirty`, so the next turn is a full resend. An abort of `req.signal` (user or watchdog) still throws.
+The SSE `error` rows apply before the reply is complete. The reply is complete at the first `finish_reason` or `[DONE]`. After that, an error frame, a transport error or a watchdog limit ends the stream: the codec keeps the reply, commits no prefix and leaves the session `dirty`, so the next turn is a full resend. A user abort of `req.signal` still throws. `[DONE]` with no `finish_reason` and no `delta.done` gives the `EOF` rows of the table.
 
 An SSE `error` frame arrives after the provider ran, so each repeat can be a billed call. A stream with only one of `finish_reason` and `delta.done` is complete: a plain passthrough sends no `delta.done`, and some upstreams send no `finish_reason`.
 
-## Streaming SSE Reader (`parseDeltaSse` in `delta-sse.ts`)
+## Streaming SSE Reader (`readDeltaSse` in `delta-sse.ts`)
 
-Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta proxy appends its `delta.done` frame after `data: [DONE]`, so `delta-sse.ts` implements a dedicated EOF reader:
+Standard OpenAI SSE parsers stop reading when they see `data: [DONE]`. The delta proxy appends its `delta.done` frame after `data: [DONE]`, so `delta-sse.ts` implements a dedicated reader:
 
 1. **Encoding enforcement and 2-byte gzip magic sniff:** Calls core's `assertDecodableEncoding(contentEncoding)` first. For empty or `identity` encoding, reads `body.getReader()` directly. For `gzip`, `openPlaintextReader` buffers initial chunks until at least 2 bytes arrive (handling a 1-byte first chunk), then checks for the gzip magic header `0x1f 0x8b` (`looksGzipped`):
    a. If magic matches, wraps buffered bytes and the remaining reader in `replayStream(head, source)` and pipes through `DecompressionStream("gzip")`.
    b. If magic does not match (for example when the HTTP transport already decoded gzip), replays the raw plaintext bytes without double-inflating.
-   c. If reading fails during sniffing, cancels `source` and releases its lock before rethrowing.
+   c. If reading fails during sniffing, starts the cancel of `source` and rethrows.
 2. **CRLF/LF line framing and buffer cap:** Decodes chunks with `TextDecoder({ stream: true })`, enforces `MAX_SSE_BUFFER_LENGTH` (5 MiB, throwing `stream_error` on overflow), splits on `\n`, strips optional trailing `\r`, and processes lines starting with `data:`. Flushes any remaining decoder bytes and parses a final unterminated line at EOF.
 3. **Skipping `[DONE]` to capture `delta.done`:** Empty payloads and `[DONE]` are ignored without breaking the read loop. JSON objects with `type === "delta.done"` invoke `onDeltaDone(done)` and are not yielded downstream. An object with a non-null `error` throws `deltaFrameError` (the codec drops it after a `finish_reason`). All other parsed JSON objects yield as `OpenAIChatChunk` into `observedChunks()` and `translateOpenAIChatStream`. Malformed JSON lines are skipped.
-4. **Early-exit cancellation:** Tracks `let eof = false`, set only when `reader.read()` returns `{ done: true }`. In `finally`, if `!eof` (consumer break, abort, or error), calls `await reader.cancel()` (which propagates to the underlying stream through `replayStream.cancel`) and always calls `reader.releaseLock()`.
+4. **Grace and cancellation:** When the reply is complete, one grace starts, and nothing extends it: `DELTA_DONE_GRACE_MS` (4 s) when the response has the `x-delta-proxy` header, else `FOREIGN_DONE_GRACE_MS` (250 ms). The reader yields `REPLY_END` at `[DONE]`, or 50 ms after `finish_reason`. The codec then sends `message_stop` before the wait for `delta.done`, so the idle and attempt limits of the core watchdog are off. If the reader stops before EOF, it starts `reader.cancel()` and does not wait for it. The lock goes when the cancel settles.
 5. **Commit vs dirty transition:** In `openAIChatDeltaCodec.translateStream`, `observedChunks()` accumulates `streamedText` and `streamedToolCalls` while forwarding chunks to `translateOpenAIChatStream`. When the stream completes on a non-fork turn with a captured `delta.done`, `commitDeltaTurn` persists the new prefix hash, prefix length, fingerprints, assistant expectations, uploaded media hashes, and checkpoint. If `delta.done` never arrived or the stream threw or aborted early, `finally` calls `markDeltaDirty(sessionId)` and deletes the `pendingTurns` entry.

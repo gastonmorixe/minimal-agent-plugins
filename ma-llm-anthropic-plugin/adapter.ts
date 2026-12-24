@@ -28,7 +28,7 @@ import type {
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 import type { UtilityModelRecommendation } from "@minimal-agent/core/plugin-api/types/plugin"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import { anthropicReplyComplete, parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { fetchAnthropicAccountPlan } from "./account-plan.ts"
 import {
@@ -959,7 +959,10 @@ export const anthropicAdapter: ProviderAdapter & {
     // Change it into the same event sequence, then use the same translator.
     const wireEvents = isJsonMessageResponse(req.stream, response.headers)
       ? asEventStream(messageToStreamEvents(await response.json<AnthropicMessageWire>()))
-      : parseSse<AnthropicStreamEvent>(response.body)
+      : parseSse<AnthropicStreamEvent>(response.body, {
+          signal: req.signal,
+          stopAfter: anthropicReplyComplete,
+        })
     for await (const ev of translateAnthropicStream(wireEvents)) {
       chain?.observe(ev)
       yield ev
