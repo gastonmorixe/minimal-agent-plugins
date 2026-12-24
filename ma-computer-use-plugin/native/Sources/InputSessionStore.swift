@@ -28,10 +28,17 @@ final class HeldButton: @unchecked Sendable {
     private let lock = NSLock()
     private var held: Held?
     private var closed = false
+    private var onRelease: () -> Void = {}
 
     /// - makeUp: makes the up event of a button, or nil when macOS makes none.
     init(makeUp: @escaping (CGMouseButton) -> PostUp?) {
         self.makeUp = makeUp
+    }
+
+    /// Set the hook that runs after each up, on the thread of the release and
+    /// with the lock of this object. It must not call this object.
+    func setOnRelease(_ hook: @escaping () -> Void) {
+        lock.withLock { onRelease = hook }
     }
 
     /// True while `owner` holds a button. With no `owner`: while anyone does.
@@ -70,6 +77,7 @@ final class HeldButton: @unchecked Sendable {
             guard let current = held, current.owner == owner else { return false }
             held = nil
             current.postUp(point ?? current.point)
+            onRelease()
             return true
         }
     }
@@ -86,12 +94,52 @@ final class HeldButton: @unchecked Sendable {
     }
 }
 
+// MARK: - Focus moves
+
+/// The time of the last action that can move the keyboard focus. There is one
+/// for the whole helper, not one for each session: a click of one call can move
+/// the focus for a `type` of the next call, also in a different session.
+///
+/// Each input request counts, also after an error, because an error does not
+/// prove that the app got nothing:
+/// 1. `mouse`: down, up, each click, a double click, drag, move and scroll. A
+///    move or a scroll seldom moves the focus, but some apps focus on hover.
+/// 2. `key` and `keypress`: Tab, Return, a shortcut and each other key.
+/// 3. `type`: the full text, and each Return or Tab in it.
+/// 4. The Accessibility writes: `perform` (AXPress and each other action),
+///    `setValue`, `activate`, and the activation of a target.
+/// 5. The up of a held button that a stop, a timer or a shutdown posts.
+/// 6. The open of a System Settings pane by `perms`.
+/// The other routes only read.
+final class FocusMoves: @unchecked Sendable {
+    private let clock: () -> TimeInterval
+    private let lock = NSLock()
+    private var last: TimeInterval?
+
+    /// - clock: monotonic seconds.
+    init(clock: @escaping () -> TimeInterval) { self.clock = clock }
+
+    /// Call it after the action.
+    func note() {
+        let now = clock()
+        lock.withLock { last = max(last ?? now, now) }
+    }
+
+    /// The seconds since the last action, or infinity when there was none.
+    func age() -> TimeInterval {
+        let now = clock()
+        return lock.withLock { last.map { now - $0 } ?? .infinity }
+    }
+}
+
 // MARK: - Calls
 
 /// The permit to post input for one request. Do not keep it after the request.
 final class InputCall {
     /// The owner for `HeldButton`.
     let owner: String
+    /// Shared by all calls of the helper.
+    let focusMoves: FocusMoves
     private let session: HumanActivitySession
     private let clientGone: () -> Bool
     private let held: HeldButton
@@ -99,9 +147,10 @@ final class InputCall {
     /// The first stop of this request.
     private(set) var stopped: InputStop?
 
-    fileprivate init(owner: String, session: HumanActivitySession, held: HeldButton,
+    fileprivate init(owner: String, session: HumanActivitySession, held: HeldButton, focusMoves: FocusMoves,
                      clientGone: @escaping () -> Bool, timeLeft: @escaping () -> TimeInterval) {
         self.owner = owner
+        self.focusMoves = focusMoves
         self.session = session
         self.held = held
         self.clientGone = clientGone
@@ -163,6 +212,8 @@ final class InputSessionStore: @unchecked Sendable {
     /// The maximum time that `shutDown()` waits for the input that runs.
     static let shutdownWait: TimeInterval = 0.2
 
+    /// The clock of the last focus move, for all sessions of this store.
+    let focusMoves: FocusMoves
     private let monitor: HumanActivityMonitor
     private let held: HeldButton
     private let clock: () -> TimeInterval
@@ -183,6 +234,8 @@ final class InputSessionStore: @unchecked Sendable {
         self.held = held
         self.clock = clock
         self.schedule = schedule
+        focusMoves = FocusMoves(clock: clock)
+        held.setOnRelease { [focusMoves] in focusMoves.note() }
         // The hook runs on the tap thread. The release can wait for a post, so
         // it runs on the timer queue.
         monitor.setOnActivity { schedule(0) { held.releaseAny() } }
@@ -299,13 +352,17 @@ final class InputSessionStore: @unchecked Sendable {
 
     private func makeCall(owner: String, session: HumanActivitySession,
                           clientGone: @escaping () -> Bool, endsAt: TimeInterval) -> InputCall {
-        InputCall(owner: owner, session: session, held: held, clientGone: clientGone,
+        InputCall(owner: owner, session: session, held: held, focusMoves: focusMoves, clientGone: clientGone,
                   timeLeft: { [clock] in endsAt - clock() })
     }
 
     private func run<T>(_ call: InputCall, _ body: (InputCall) -> T) -> T {
         bodies.enter()
-        defer { bodies.leave() }
+        // Each input request can move the focus, also one that failed.
+        defer {
+            focusMoves.note()
+            bodies.leave()
+        }
         return body(call)
     }
 

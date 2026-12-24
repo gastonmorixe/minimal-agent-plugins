@@ -228,6 +228,10 @@ enum SecureField {
     /// which must prove that the target has the key focus. On a Mac where the
     /// system-wide read always fails, `type` and `key` with a target still get
     /// 409 `focus_unreadable`. A call with no target works, with the warning.
+    ///
+    /// Known limit 3: a text has a check only each 25 characters after the first
+    /// 500 ms (`InputService.focusCheckInterval`). So up to 25 characters can go
+    /// to a new front app before the next check finds it.
     struct FocusReader {
         let systemWide: () -> FocusAnswer
         let frontPid: () -> pid_t?

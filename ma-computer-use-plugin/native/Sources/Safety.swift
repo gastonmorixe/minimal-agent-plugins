@@ -77,7 +77,12 @@ final class Safety {
             "status": status,
         ]
         record["body"] = SecureField.logBody(body)
-        guard let data = try? JSONSerialization.data(withJSONObject: record) else { return }
+        // A request can hold -1e999, which parses to -infinity. The direct write
+        // raises an Objective-C exception for it, and `try?` does not catch it.
+        let data = JSONSerialization.isValidJSONObject(record)
+            ? try? JSONSerialization.data(withJSONObject: record)
+            : Json.encode(record)
+        guard let data else { return }
         let line = data + Data("\n".utf8)
         let dir = (actionLogPath as NSString).deletingLastPathComponent
         try? Paths.makePrivateDir(dir, owned: Paths.ownsDir(dir))

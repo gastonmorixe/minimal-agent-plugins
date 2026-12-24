@@ -106,7 +106,7 @@ struct InputEffects {
         frontFocus: { AXService.focusedAnswer(ofApp: $0) },
         point: { Router.pointError($0, $1) },
         post: { request, call in InputEffects.post(request, call) },
-        typeCharacter: { InputService.typeCharacter($0, call: $1) },
+        typeCharacter: { InputService.typeCharacter($0, call: $1, out: .live) },
         pause: { usleep(useconds_t($0 * 1_000_000)) },
         setValue: { AXService.setValue(handle: $0, value: $1, checkpoint: $2) },
         perform: { AXService.perform(handle: $0, action: $1, checkpoint: $2) })
@@ -115,7 +115,7 @@ struct InputEffects {
         switch request {
         case .move(let p): return InputService.move(to: p, call: call)
         case let .click(p, button, clicks):
-            return InputService.click(at: p, button: button, clicks: clicks, call: call)
+            return InputService.click(at: p, button: button, clicks: clicks, call: call, out: .live)
         case let .down(p, button): return InputService.mouseDown(at: p, button: button, call: call)
         case .up(let p): return InputService.mouseUp(at: p, call: call)
         case let .drag(from, to, button, steps):
@@ -123,7 +123,7 @@ struct InputEffects {
         case let .scroll(dy, dx, p):
             return InputService.scroll(dyLines: dy, dxLines: dx, at: p, call: call)
         case let .key(code, flags, holdMs):
-            return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call)
+            return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call, out: .live)
         // `runInput` types a text with `typeCharacter`. The others post no event.
         case .type, .activate, .setValue, .perform: return InputService.Outcome()
         }
@@ -354,7 +354,13 @@ extension Router {
         }
         func warned(_ json: [String: Any]) -> [String: Any] { focusUnknown ? withFocusWarning(json) : json }
 
-        if request.goesToKeyFocus, let refused = focusRefusal() { return (refused, 0) }
+        if request.goesToKeyFocus {
+            // An action before this one, also of another call or session, can still
+            // move the focus. The activation of the target is such an action.
+            if target != nil { call.focusMoves.note() }
+            guard InputService.waitForFocus(call: call, pause: effects.pause) else { return stopped }
+            if let refused = focusRefusal() { return (refused, 0) }
+        }
         if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
 
         var typed: Int?
@@ -362,7 +368,8 @@ extension Router {
         if case .type(let text) = request {
             let count = text.count
             let seconds = Double(call.charactersThatFit()) * InputCall.secondsPerCharacter
-            let fits = InputService.charactersThatFit(text, seconds: seconds)
+            let watch = max(0, InputService.focusWatch - call.focusMoves.age())
+            let fits = InputService.charactersThatFit(text, seconds: seconds, watch: watch)
             if count > fits { return (textTooLong(fits: fits), 0) }
             typed = count
             var refused: Reply?

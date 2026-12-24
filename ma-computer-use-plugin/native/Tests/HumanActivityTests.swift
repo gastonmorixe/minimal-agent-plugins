@@ -10,6 +10,19 @@ import Foundation
 #error("Build the tests with -D HUMAN_ACTIVITY_NO_TAP")
 #endif
 
+// Stand-ins for the parts of the helper that Safety.swift and Paths.swift name.
+// The real files need the Accessibility and window APIs, which this binary must not have.
+enum SecureField {
+    static func logBody(_ body: [String: Any]) -> [String: Any] { body }
+}
+enum Bridge {
+    static let defaultTimeout: TimeInterval = 10
+}
+enum Geometry {
+    static func onDisplay(_ p: CGPoint, displays: [CGRect]) -> Bool { displays.contains { $0.contains(p) } }
+}
+func activeDisplayBounds() -> [CGRect] { [] }
+
 private final class FakeTap: HumanTap {
     static let lock = NSLock()
     static var running = 0
@@ -100,9 +113,8 @@ private final class Rig {
         },
         clock: { [unowned self] in now },
         sleep: { [unowned self] in now += $0; onSleep() },
-        secureInputActive: { [unowned self] in
-            if mainHop, !Thread.isMainThread { return DispatchQueue.main.sync { secure } }
-            return secure
+        secureInputActive: { [unowned self] limit in
+            mainHop ? onMain(limit: limit) { self.secure } : secure
         },
         userSessionActive: { [unowned self] in userActive },
         inputHeld: { [unowned self] in inputHeld })
@@ -169,6 +181,7 @@ enum HumanActivityTests {
         if args.count == 3, args[1] == "--peer" { exit(peerServer(path: args[2])) }
         if args.count == 3, args[1] == "--quit" { quitProbe(args[2]) }
         if args.count == 2, args[1] == "--json" { jsonProbe() }
+        if args.count == 3, args[1] == "--log" { logProbe(args[2]) }
         classifier()
         policy()
         sessions()
@@ -191,8 +204,11 @@ enum HumanActivityTests {
         humanEventThenTapDisabledYieldsToHuman()
         humanEventThenTapExitYieldsToHuman()
         mainThreadShutdown()
+        busyMainThread()
+        focusMoves()
         quits()
         json()
+        actionLog()
         print("\(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }
@@ -334,7 +350,7 @@ enum HumanActivityTests {
         FakeTap.maxRunning = 0
         FakeTap.starts = 0
         let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
-                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { false },
+                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
                                      userSessionActive: { true }, inputHeld: { false })
         let lock = NSLock()
         var bad = 0
@@ -691,7 +707,7 @@ enum HumanActivityTests {
                                          let t = FakeTap($0, $1)
                                          raceLock.withLock { tap = t }
                                          return t
-                                     }, secureInputActive: { false },
+                                     }, secureInputActive: { _ in false },
                                      userSessionActive: { true }, inputHeld: { false })
         var inBody = false
         let b = HeldButton { _ in
@@ -1049,6 +1065,83 @@ enum HumanActivityTests {
         r.advance(0)
     }
 
+    /// N2: a busy main thread, with no shutdown. The limit is a stop.
+    static func busyMainThread() {
+        let r = Rig()
+        let key = HeldKey(r)
+        runMain { key.isDown }
+        let start = HumanActivityMonitor.uptime()
+        while !key.isEnded, HumanActivityMonitor.uptime() < start + 2 { usleep(1_000) }
+        check("N2 the key comes up while the main thread is busy", key.isDown && key.isUp && key.isEnded)
+        check("N2 the key is not down longer than the limit", HumanActivityMonitor.uptime() - start < 0.18)
+        r.advance(0)
+
+        // A read that ends late, and one that did not start.
+        for startsInTime in [true, false] {
+            let lock = NSLock()
+            var reads = 0
+            var got: Bool?? = .none
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                let value = onMain(limit: 0.05) { () -> Bool in
+                    lock.withLock { reads += 1 }
+                    usleep(150_000)
+                    return false
+                }
+                lock.withLock { got = .some(value) }
+                done.signal()
+            }
+            if startsInTime { runMain { lock.withLock { reads } == 1 } }
+            done.wait()
+            check("N2 a late read gives no answer, started \(startsInTime)", lock.withLock { got } == .some(nil))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            check("N2 a read that did not start in time never runs, started \(startsInTime)",
+                  lock.withLock { reads } == (startsInTime ? 1 : 0) && lock.withLock { got } == .some(nil))
+        }
+        check("N2 a read on the main thread has no wait", onMain(limit: 0) { 5 } == 5)
+
+        // No answer at the start of a session or of a step.
+        var limits: [TimeInterval] = []
+        var answer: Bool?
+        let monitor = HumanActivityMonitor(
+            policy: QuietPolicy(quietPeriod: 0, maxWait: 0), makeTap: { FakeTap($0, $1) },
+            secureInputActive: { limits.append($0); return answer }, userSessionActive: { true }, inputHeld: { false })
+        let starts = FakeTap.starts
+        if case .failure(.detectorUnavailable) = monitor.begin() {} else { check("N2 begin with no answer", false) }
+        check("N2 no tap starts with no answer", FakeTap.starts == starts && limits == [HumanActivityMonitor.secureReadStartLimit])
+        answer = false
+        if case .success(let s) = monitor.begin() {
+            check("N2 a session with an answer", s.quiet() == ready && s.check() == nil)
+            check("N2 a checkpoint uses the short limit", limits.last == HumanActivityMonitor.secureReadLimit)
+            answer = nil
+            check("N2 a checkpoint with no answer is a stop", s.check() == .detectorUnavailable)
+            answer = false
+            check("N2 the stop stays", s.check() == .detectorUnavailable)
+            s.end()
+        } else { check("N2 a session with an answer", false) }
+    }
+
+    /// N1: one clock for the last focus move of all sessions.
+    static func focusMoves() {
+        let r = Rig()
+        let id = r.openBatch()
+        check("N1 no action yet", r.store.focusMoves.age() == .infinity)
+        _ = r.step(id)
+        check("N1 a step counts", r.store.focusMoves.age() == 0)
+        r.now += 1
+        _ = r.store.read(id: id, clientGone: { false }) {}
+        check("N1 a read does not count", r.store.focusMoves.age() == 1)
+        let other = r.openBatch()
+        _ = r.store.input(id: other, needsSameFocus: false, clientGone: { false }) { call in
+            check("N1 a different session sees the action", call.focusMoves.age() == 1)
+        }
+        r.down(id)
+        r.now += 1
+        r.store.end(id: id)
+        check("N1 a release at the end of a session counts", r.ups.count == 1 && r.store.focusMoves.age() == 0)
+        r.store.end(id: other)
+    }
+
     /// Run this binary again with `arguments`. Gives its output, exit code and time.
     private static func child(_ arguments: [String]) -> (out: String, code: Int32, time: TimeInterval) {
         let process = Process()
@@ -1155,6 +1248,48 @@ enum HumanActivityTests {
         exit(0)
     }
 
+    /// R1: in a child process, because the defect aborts the process. The log
+    /// is a test file next to this binary.
+    static func actionLog() {
+        guard let folder = Bundle.main.executableURL?.deletingLastPathComponent() else { return check("R1 folder", false) }
+        let file = folder.appendingPathComponent("action-log-test-\(getpid()).jsonl")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let r = child(["--log", file.path])
+        check("R1 a log write with -1e999 does not abort the helper [\(r.out)] exit \(r.code)", r.out == "logged" && r.code == 0)
+
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count == 4, lines[3].isEmpty else { return check("R1 one line for each record [\(text)]", false) }
+        let records = lines.prefix(3).map { Json.parseObject(Data($0.utf8)) ?? [:] }
+        for (i, record) in records.enumerated() {
+            check("R1 the keys of record \(i)", Set(record.keys) == ["ts", "route", "status", "body"])
+        }
+        let expected: [String: Any] = ["path": "/a/b", "title": "caf\u{e9} \"x\"\n", "x": 1.5, "n": 3, "on": true]
+        check("R1 a normal record keeps its values", (records[0]["body"] as? NSDictionary)?.isEqual(to: expected) == true)
+        check("R1 a normal record keeps its escapes",
+              lines[0].contains(#""path":"\/a\/b""#) && lines[0].contains("\"title\":\"caf\u{e9} \\\"x\\\"\\n\""))
+        let bad = records[1]["body"] as? [String: Any] ?? [:]
+        check("R1 a number that is not finite becomes null", bad["x"] is NSNull && bad["y"] as? Int == 5
+              && (bad["list"] as? [Any])?.first is NSNull && records[1]["status"] as? Int == 400)
+        check("R1 the next record is in the log", (records[2]["body"] as? [String: Any])?["el"] as? String == "e1")
+    }
+
+    /// The bodies come from the request parser of the helper. It never writes
+    /// the log of the user: it ends when the path is not the test file.
+    static func logProbe(_ path: String) -> Never {
+        setenv("CUD_ACTION_LOG", path, 1)
+        guard Paths.actionLogPath() == path else { print("wrong path"); exit(2) }
+        func log(_ body: String, _ status: Int) {
+            guard let raw = Json.parseObject(Data(body.utf8)) else { print("no body"); exit(2) }
+            Safety.shared.log(route: "mouse", body: raw, status: status)
+        }
+        log(#"{"path":"/a/b","title":"caf\u00e9 \"x\"\n","x":1.5,"n":3,"on":true}"#, 200)
+        log(#"{"x":-1e999,"y":5,"list":[-1e999,1]}"#, 400)
+        log(#"{"el":"e1"}"#, 200)
+        print("logged")
+        exit(0)
+    }
+
     /// A small server for native/Tests/peer-closed.ts. It gets one request on a
     /// test socket, reads `peerClosed` each 10 ms for 1.5 s and then answers.
     static func peerServer(path: String) -> Int32 {
@@ -1197,7 +1332,7 @@ enum HumanActivityTests {
 
     static func speed() {
         let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
-                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { false },
+                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
                                      userSessionActive: { true }, inputHeld: { false })
         guard case .success(let s) = m.begin(), s.quiet() == ready else {
             check("speed setup", false)

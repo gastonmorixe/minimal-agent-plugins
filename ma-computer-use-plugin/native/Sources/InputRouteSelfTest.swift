@@ -36,15 +36,54 @@ private final class RouteRig {
     var frontReads: [pid_t] = []
     /// The characters that the fake Mac got.
     var typedText = ""
+    /// The characters that the fake Mac got while a password field had the focus.
+    var leaked = 0
+    /// macOS makes no key event.
     var typeFails = false
+    /// Each key and click event of the real `InputService` functions.
+    var events: [(event: CGEvent, at: TimeInterval)] = []
+    var onEvent: (CGEvent) -> Void = { _ in }
+    /// The modifier state of the user.
+    var userFlags: CGEventFlags = []
+    /// The waits of `waitForFocus`.
+    var waited: TimeInterval = 0
+    var onPause: () -> Void = {}
+    private var typing: Character?
+    private var logged = false
     /// Runs before each character.
     var onType: () -> Void = {}
     var pointRefused = false
     var softError = false
-    var posted = InputService.Outcome(completed: 1)
     var onActivate: () -> Void = {}
-    var onPost: (InputCall) -> Void = { _ in }
+    /// Runs after an action that posts no event through `out`.
+    var onAction: () -> Void = {}
     var onSleep: () -> Void = {}
+    /// The secure input read. Nil is a read that did not end in time.
+    var secureRead: ((TimeInterval) -> Bool?)?
+
+    /// The events go to `events`, never to the Mac.
+    lazy var out = EventOut(
+        post: { [unowned self] event in
+            let copy = event.copy() ?? event
+            events.append((copy, now))
+            if !logged { log.append("post") }
+            logged = true
+            if let ch = typing {
+                typing = nil
+                typedText.append(ch)
+                if case .element(let kind) = focus(), kind.verdict == .secure { leaked += 1 }
+            }
+            onEvent(copy)
+        },
+        sleep: { [unowned self] in now += TimeInterval($0) / 1_000_000 },
+        key: { [unowned self] code, down in
+            guard !typeFails, let source = EventSuppression.sharedSource else { return nil }
+            let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+            // As a new event while the user holds modifiers.
+            event?.flags = [.maskShift, .maskAlphaShift, .maskCommand]
+            return event
+        },
+        userFlags: { [unowned self] in userFlags })
 
     lazy var held = HeldButton { [unowned self] _ in { _ in self.ups += 1 } }
     lazy var store = InputSessionStore(
@@ -59,7 +98,7 @@ private final class RouteRig {
             },
             clock: { [unowned self] in now },
             sleep: { [unowned self] in now += $0; onSleep() },
-            secureInputActive: { [unowned self] in secure },
+            secureInputActive: { [unowned self] limit in secureRead.map { $0(limit) } ?? secure },
             userSessionActive: { true }, inputHeld: { false }),
         held: held, clock: { [unowned self] in now }, schedule: { _, _ in })
 
@@ -71,7 +110,9 @@ private final class RouteRig {
         activate: { [unowned self] _, _, checkpoint in
             log.append("activate")
             onActivate()
-            return checkpoint() == nil ? outcome : .stopped
+            guard checkpoint() == nil else { return .stopped }
+            onAction()
+            return outcome
         },
         keyFocus: { [unowned self] _ in
             log.append("keyFocus")
@@ -90,21 +131,31 @@ private final class RouteRig {
             log.append("point")
             return pointRefused ? (409, ["code": "point_not_in_window"]) : nil
         },
-        post: { [unowned self] _, call in
-            log.append("post")
-            onPost(call)
-            return posted
+        // The real functions for a key, a click and a character.
+        post: { [unowned self] request, call in
+            switch request {
+            case let .key(code, flags, holdMs):
+                return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call, out: out)
+            case let .click(p, button, clicks):
+                return InputService.click(at: p, button: button, clicks: clicks, call: call, out: out)
+            default:
+                guard call.checkpoint() == nil else { return InputService.Outcome() }
+                log.append("post")
+                onAction()
+                return InputService.Outcome(completed: 1)
+            }
         },
         typeCharacter: { [unowned self] ch, call in
             onType()
-            if typeFails { return .noEvent }
-            guard call.checkpoint() == nil else { return .stopped }
-            if typedText.isEmpty { log.append("post") }
-            typedText.append(ch)
-            now += 0.002
-            return .posted
+            typing = ch
+            defer { typing = nil }
+            return InputService.typeCharacter(ch, call: call, out: out)
         },
-        pause: { [unowned self] in now += $0 },
+        pause: { [unowned self] in
+            now += $0
+            waited += $0
+            onPause()
+        },
         setValue: { [unowned self] _, _, checkpoint in write("setValue", checkpoint) },
         perform: { [unowned self] _, _, checkpoint in write("perform", checkpoint) })
 
@@ -113,11 +164,13 @@ private final class RouteRig {
         // A soft error: `wrap` gives it a 200.
         guard checkpoint() == nil else { return ["error": "input stopped"] }
         log.append(name)
+        onAction()
         return softError ? ["error": "soft"] : ["ok": true]
     }
 
     func send(_ route: String, _ body: [String: Any], limit: TimeInterval = 30,
               gone: @escaping () -> Bool = { false }) -> (status: Int, body: [String: Any]) {
+        logged = false
         let r = route == "inputSession"
             ? Router.handleSession(Body(body), clientGone: gone, store: store, effects: effects)
             : Router.handleInput(route, Body(body), clientGone: gone, endsAt: now + limit, store: store,
@@ -139,6 +192,10 @@ extension SelfTest {
         focusGateChecks()
         typeRecheckChecks()
         secureInputPerEventChecks()
+        focusMoveChecks()
+        focusWaitChecks()
+        realEventChecks()
+        busyMainThreadChecks()
         frontFallbackChecks()
         comboChecks()
         inputStopChecks()
@@ -209,7 +266,8 @@ extension SelfTest {
         func mouse(_ op: String, _ more: [String: Any] = [:]) -> [String: Any] {
             at.merging(["op": op, "pid": 7]) { a, _ in a }.merging(more) { a, _ in a }
         }
-        order("type", ["text": "ab", "pid": 7], ["tap", "activate", "keyFocus", "secureFocus", "post"], "type")
+        order("type", ["text": "ab", "pid": 7],
+              ["tap", "activate", "keyFocus", "secureFocus", "post", "keyFocus", "secureFocus"], "type")
         order("key", ["key": "a", "windowId": 7], ["tap", "activate", "keyFocus", "secureFocus", "post"], "key")
         order("mouse", mouse("click"), ["tap", "activate", "point", "post"], "click")
         order("mouse", mouse("scroll", ["dy": 1]), ["tap", "activate", "point", "post"], "scroll")
@@ -354,21 +412,21 @@ extension SelfTest {
     private static func typeRecheckChecks() {
         let secure = RouteRig.element("AXTextField", .secure)
         let plain = RouteRig.element("AXTextField")
-        /// Types `text`. The focus changes to `next`, `delay` seconds after character `after`.
+        /// Types `text`. The focus changes to `next`, `delay` seconds after the event of character `after`.
         func type(_ text: String, to next: SecureField.FocusAnswer, after: Int, delay: TimeInterval = 0,
                   target: Bool = false) -> (rig: RouteRig, status: Int, body: [String: Any]) {
             let rig = RouteRig()
             var movesAt: TimeInterval?
-            rig.onType = { [unowned rig] in
-                if rig.typedText.count == after - 1 { movesAt = rig.now + 0.002 + delay }
+            rig.onEvent = { [unowned rig] _ in
+                if movesAt == nil, rig.typedText.count == after { movesAt = rig.now + delay }
             }
             rig.focus = { [unowned rig] in movesAt.map { rig.now >= $0 } == true ? next : plain }
             let r = rig.send("type", target ? ["text": text, "pid": 7] : ["text": text])
             return (rig, r.status, r.body)
         }
         for key in ["\t", "\n", "\r\n"] {
-            // 60 ms after the key: a check with no wait would read the old field.
-            for delay in [0, 0.06] {
+            // A check with no wait would read the old field.
+            for delay in [0, 0.03, 0.06, 0.09] {
                 let r = type("anna" + key + "hunter2", to: secure, after: 5, delay: delay)
                 let text = r.body["error"] as? String ?? ""
                 check(r.status == 409 && r.body["code"] as? String == "secure_field" && r.rig.typedText == "anna" + key
@@ -377,10 +435,19 @@ extension SelfTest {
                       "F1 no character goes to a password field after \(key.debugDescription), delay \(delay)")
             }
         }
-        // Known limit: this change comes after the wait. The interval check finds it.
-        let late = type("user\t" + String(repeating: "x", count: 100), to: secure, after: 5, delay: 0.09)
-        check(late.status == 409 && late.rig.typedText.count == 5 + InputService.focusCheckInterval,
-              "F1 a focus change after the wait stops at the next interval check")
+        // After the wait, each character has a check for 500 ms.
+        for key in ["\t", "\n"] {
+            for delay in [0.1, 0.2, 0.4, 0.49] {
+                let r = type("user" + key + String(repeating: "x", count: 400), to: secure, after: 5, delay: delay)
+                check(r.status == 409 && r.body["code"] as? String == "secure_field" && r.rig.leaked == 0
+                      && r.body["completed"] as? Int == r.rig.typedText.count,
+                      "watch: no character goes to a password field \(delay) s after \(key.debugDescription) in a text")
+            }
+        }
+        // Known limit: this change comes after the watch. The interval check finds it.
+        let late = type("user\t" + String(repeating: "x", count: 600), to: secure, after: 5, delay: 0.6)
+        check(late.status == 409 && late.rig.leaked > 0 && late.rig.leaked <= InputService.focusCheckInterval,
+              "F1 a focus change after the watch stops at the next interval check")
         // The page moves the focus with no key.
         let moved = type(String(repeating: "x", count: 200), to: secure, after: 60)
         check(moved.status == 409 && moved.body["completed"] as? Int == 75 && moved.rig.typedText.count == 75,
@@ -445,6 +512,234 @@ extension SelfTest {
             check(ch.count == 1 && InputService.unicodeChunks(for: ch).count == events,
                   "one character of \(ch.utf16.count) UTF-16 units has \(events) events")
         }
+    }
+
+    private static let press: [String: Any] = ["el": "e1", "axAction": "AXPress"]
+
+    /// Each kind of action that can move the focus.
+    private static let focusActions: [(name: String, route: String, body: [String: Any])] = [
+        ("click", "mouse", ["op": "click", "x": 1, "y": 1]),
+        ("double click", "mouse", ["op": "doubleclick", "x": 1, "y": 1]),
+        ("down", "mouse", ["op": "down", "x": 1, "y": 1]),
+        ("up", "mouse", ["op": "up", "x": 1, "y": 1]),
+        ("drag", "mouse", ["op": "drag", "x": 1, "y": 1, "toX": 2, "toY": 2]),
+        ("move", "mouse", ["op": "move", "x": 1, "y": 1]),
+        ("scroll", "mouse", ["op": "scroll", "dy": 1]),
+        ("key tab", "key", ["key": "tab"]),
+        ("key return", "keypress", ["key": "return"]),
+        ("shortcut", "key", ["combo": "cmd+l"]),
+        ("type with a tab", "type", ["text": "x\t"]),
+        ("type with a return", "type", ["text": "x\n"]),
+        ("type", "type", ["text": "x"]),
+        ("AXPress", "perform", press),
+        ("AXShowMenu", "perform", ["el": "e1", "axAction": "AXShowMenu"]),
+        ("setValue", "setValue", ["el": "e1", "value": "a"]),
+        ("activate", "activate", ["pid": 7]),
+    ]
+
+    /// N1: an action moves the focus to a password field after `delay` seconds,
+    /// and the next request is keyboard input.
+    private static func focusMoveChecks() {
+        let secure = RouteRig.element("AXTextField", .secure)
+        let plain = RouteRig.element("AXTextField")
+        /// - sessions: "batch" is one session. "two sessions" and "two calls" have
+        ///   no quiet wait between them, because another session holds the tap.
+        func run(_ action: (name: String, route: String, body: [String: Any]), _ sessions: String, _ delay: TimeInterval,
+                 _ route: String, _ body: [String: Any]) -> (rig: RouteRig, status: Int, body: [String: Any], first: Int) {
+            let rig = RouteRig()
+            var movesAt: TimeInterval?
+            let move = { [unowned rig] in movesAt = rig.now + delay }
+            // The last key down or button up of the action moves the focus.
+            rig.onEvent = { if [.keyDown, .leftMouseUp].contains($0.type) { move() } }
+            rig.onAction = move
+            rig.focus = { [unowned rig] in movesAt.map { rig.now >= $0 } == true ? secure : plain }
+            let a = rig.open()
+            let b = rig.open()
+            func with(_ id: String?, _ body: [String: Any]) -> [String: Any] {
+                id.map { body.merging(["inputSession": $0]) { a, _ in a } } ?? body
+            }
+            // A `down` and an `up` exist only in a batch.
+            let ids: (String?, String?) = sessions == "batch" ? (a, a) : sessions == "two sessions" ? (a, b)
+                : (["down", "up"].contains(action.name) ? a : nil, nil)
+            let one = rig.send(action.route, with(ids.0, action.body))
+            rig.onEvent = { _ in }
+            rig.onAction = {}
+            rig.typedText = ""
+            rig.leaked = 0
+            rig.events = []
+            let two = rig.send(route, with(ids.1, body))
+            return (rig, two.status, two.body, one.status)
+        }
+        for sessions in ["batch", "two sessions", "two calls"] {
+            for action in focusActions {
+                for delay in [0, 0.03, 0.06] {
+                    for (route, body) in [("type", ["text": "hunter2"]), ("key", ["key": "h"])] as [(String, [String: Any])] {
+                        let r = run(action, sessions, delay, route, body)
+                        check(r.first == 200 && r.status == 409 && r.body["code"] as? String == "secure_field"
+                              && r.rig.events.isEmpty,
+                              "N1 \(action.name), then \(route), \(sessions), focus moves after \(delay) s: no input")
+                    }
+                }
+                for delay in [0.1, 0.2, 0.4] {
+                    let r = run(action, sessions, delay, "type", ["text": String(repeating: "x", count: 400)])
+                    check(r.first == 200 && r.status == 409 && r.body["code"] as? String == "secure_field"
+                          && r.rig.leaked == 0 && r.body["completed"] as? Int == r.rig.typedText.count,
+                          "watch: \(action.name), then type, \(sessions), focus moves after \(delay) s: no character in the password field")
+                }
+            }
+        }
+        // The activation of the target of the same request also counts.
+        for delay in [0, 0.03, 0.06, 0.1, 0.2, 0.4] {
+            let rig = RouteRig()
+            var movesAt: TimeInterval?
+            rig.onAction = { [unowned rig] in movesAt = rig.now + delay }
+            rig.focus = { [unowned rig] in movesAt.map { rig.now >= $0 } == true ? secure : plain }
+            let r = rig.send("type", ["text": String(repeating: "x", count: 400), "pid": 7])
+            check(r.status == 409 && rig.leaked == 0 && (delay > 0.08 || rig.typedText.isEmpty),
+                  "N1 the activation of the target, focus moves after \(delay) s")
+        }
+        // The up of a held button, posted by a stop or a timer.
+        let rig = RouteRig()
+        _ = rig.held.press(owner: "x", button: .left, at: .zero) { true }
+        _ = rig.store
+        check(rig.store.focusMoves.age() == .infinity, "N1 no action has no age")
+        rig.held.releaseAny()
+        check(rig.ups == 1 && rig.store.focusMoves.age() == 0, "N1 a release of the button counts")
+    }
+
+    /// N1: the length of the wait, its stops and its time budget.
+    private static func focusWaitChecks() {
+        // No action before it: no wait, and no extra check.
+        for (route, body) in [("type", ["text": "abc"]), ("key", ["key": "a"])] as [(String, [String: Any])] {
+            let rig = RouteRig()
+            check(rig.send(route, body).status == 200 && rig.waited == 0
+                  && rig.log.filter { $0 == "secureFocus" }.count == 1, "N1 \(route) with no action before it does not wait")
+        }
+        /// A batch with a click, `gap` seconds, and then a text.
+        func clicked(_ gap: TimeInterval = 0) -> (RouteRig, String) {
+            let rig = RouteRig()
+            let id = rig.open()
+            _ = rig.send("mouse", ["op": "click", "x": 1, "y": 1, "inputSession": id])
+            rig.now += gap
+            return (rig, id)
+        }
+        for (gap, wait) in [(0, 0.08), (0.05, 0.03), (0.08, 0), (2, 0)] as [(TimeInterval, TimeInterval)] {
+            let (rig, id) = clicked(gap)
+            let r = rig.send("type", ["text": "a", "inputSession": id])
+            check(r.status == 200 && abs(rig.waited - wait) < 0.001, "N1 a wait only for the rest of 80 ms, gap \(gap)")
+        }
+        // Each stop ends the wait after one part.
+        for (name, code) in [("human", "yielded_to_human"), ("client", "client_gone"),
+                             ("shutdown", "human_detector_unavailable"), ("secure input", "secure_input")] {
+            let (rig, id) = clicked()
+            var gone = false
+            rig.onPause = { [unowned rig] in
+                switch name {
+                case "human": rig.tap?.onHuman(.key)
+                case "client": gone = true
+                case "shutdown": rig.store.shutDown()
+                default: rig.secure = true
+                }
+            }
+            rig.events = []
+            let r = rig.send("type", ["text": "a", "inputSession": id], gone: { gone })
+            check(r.body["code"] as? String == code && rig.events.isEmpty && rig.waited <= InputService.settlePart + 0.001,
+                  "N1 the wait stops for: \(name)")
+        }
+        // The budget: the wait uses the time of the call, and the watch is planned.
+        func fits(_ text: String, _ seconds: TimeInterval, _ watch: TimeInterval) -> Int {
+            InputService.charactersThatFit(text, seconds: seconds, watch: watch)
+        }
+        let x = String(repeating: "x", count: 1000)
+        // 60 characters of 7 ms are in a watch of 420 ms.
+        check(fits(x, 0.42, 0.42) == 60 && fits(x, 0.42, 0) == 90, "watch: the budget has a check for each character")
+        let after = clicked()
+        let r = after.0.send("type", ["text": x, "inputSession": after.1], limit: 1.5)
+        check(r.status == 400 && (r.body["error"] as? String)?.contains("only 60 characters") == true,
+              "N1 the wait and the watch are in the time budget: \(r.body["error"] ?? "")")
+        check(InputService.focusSettle >= 0.08 && InputService.focusWatch >= 0.5, "N1 the settle time and the watch")
+    }
+
+    /// The events of the real functions, with a recorder.
+    private static func realEventChecks() {
+        let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn, .maskAlphaShift]
+        func events(_ route: String, _ body: [String: Any], user: CGEventFlags = []) -> [(event: CGEvent, at: TimeInterval)] {
+            let rig = RouteRig()
+            rig.userFlags = user
+            return rig.send(route, body).status == 200 ? rig.events : []
+        }
+        func flags(_ e: CGEvent) -> CGEventFlags { e.flags.intersection(modifiers) }
+        let typed = events("type", ["text": "ab\t"], user: [.maskAlphaShift, .maskShift])
+        check(typed.count == 6 && typed.allSatisfy { flags($0.event).isEmpty }, "S3 typed characters have no modifier flags")
+        check(typed.allSatisfy { $0.event.getIntegerValueField(.eventSourceUserData) == agentEventTag }, "typed characters have the tag")
+        let key = events("key", ["key": "a"], user: .maskAlphaShift)
+        check(key.count == 2 && key.allSatisfy { flags($0.event).isEmpty }, "F10 a posted key has no Caps Lock of the user")
+        let chord = events("key", ["combo": "cmd+shift+a"], user: .maskAlphaShift)
+        check(chord.map { $0.event.type } == [.flagsChanged, .flagsChanged, .keyDown, .keyUp, .flagsChanged, .flagsChanged]
+              && chord.count == 6 && flags(chord[2].event) == [.maskCommand, .maskShift] && flags(chord[5].event) == .maskAlphaShift,
+              "F10 the events of a chord")
+        for (name, pair) in [("key", key), ("typed tab", Array(typed.suffix(2)))] {
+            check(pair.count == 2 && pair[1].at - pair[0].at >= 0.0199, "F11 a \(name) has a gap between down and up")
+        }
+        let rig = RouteRig()
+        let start = rig.now
+        _ = rig.send("mouse", ["op": "click", "x": 1, "y": 1, "clicks": 2])
+        check(rig.events.map { $0.event.type } == [.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp]
+              && rig.now - max(start, rig.events.last?.at ?? .infinity) >= 0.0199, "F6 a wait after the last click")
+        // The live wait and the live focus read.
+        let t = HumanActivityMonitor.uptime()
+        InputEffects.live.pause(0.02)
+        check(HumanActivityMonitor.uptime() - t >= 0.019, "F1 the live wait takes time")
+        for error: AXError in [.cannotComplete, .failure, .apiDisabled, .attributeUnsupported] {
+            if case .failed(let got) = AXService.focusedAnswer(read: { (error, nil) }) {
+                check(got == error, "F2 the live focus read keeps \(axErrorName(error))")
+            } else { check(false, "F2 the live focus read keeps \(axErrorName(error))") }
+        }
+        if case .none = AXService.focusedAnswer(read: { (.noValue, nil) }) { check(true, "F2 the live focus read of noValue") } else {
+            check(false, "F2 the live focus read of noValue")
+        }
+    }
+
+    /// N2: the main thread is busy while a key is down. This function holds the
+    /// main thread, and the input runs on a different one, as in the helper.
+    private static func busyMainThreadChecks() {
+        for (route, body, want) in [
+            ("key", ["combo": "cmd+shift+a", "holdMs": 2000], [0x37, 0x38, 0, 0, 0x38, 0x37]),
+            ("type", ["text": "\tabc"], [0x30, 0x30]),
+        ] as [(String, [String: Any], [Int64])] {
+            let rig = RouteRig()
+            let lock = NSLock()
+            var lateReads = 0
+            var busy = false
+            var downAt = 0.0, upAt = 0.0
+            rig.onEvent = { event in
+                if event.type == .keyDown { busy = true; downAt = HumanActivityMonitor.uptime() }
+                if event.type == .keyUp { upAt = HumanActivityMonitor.uptime() }
+            }
+            rig.secureRead = { limit in
+                busy ? onMain(limit: limit) { lock.withLock { lateReads += 1 }; return false } : false
+            }
+            var reply: (status: Int, body: [String: Any]) = (0, [:])
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                reply = rig.send(route, body)
+                done.signal()
+            }
+            let ended = done.wait(timeout: .now() + 3) == .success
+            check(ended && Thread.isMainThread, "N2 a busy main thread does not block \(route)")
+            guard ended else { continue }
+            let codes = rig.events.map { $0.event.getIntegerValueField(.keyboardEventKeycode) }
+            check(codes == want && [.keyUp, .flagsChanged].contains(rig.events.last?.event.type),
+                  "N2 \(route) releases the key and each modifier at the limit: \(codes)")
+            check(upAt - downAt < 0.18, "N2 \(route) releases the key before the limit of a shutdown")
+            check(reply.status == 503 && reply.body["code"] as? String == "human_detector_unavailable"
+                  && reply.body["completed"] as? Int == 1, "N2 the limit is a stop of \(route), never a permit")
+            // The late block runs now. It reads nothing and changes nothing.
+            CFRunLoopRunInMode(.defaultMode, 0.02, false)
+            check(lock.withLock { lateReads } == 0 && rig.events.count == want.count, "N2 a late block of \(route) does nothing")
+        }
+        check(HumanActivityMonitor.secureReadLimit + Double(InputService.holdPartMs) / 1000 < InputSessionStore.shutdownWait,
+              "N2 the limit is shorter than the wait of a shutdown")
     }
 
     /// The front app gives the focus when the system-wide read cannot complete.
@@ -596,7 +891,6 @@ extension SelfTest {
         check(part.status == 409 && part.body["code"] as? String == "secure_input"
               && part.body["completed"] as? Int == 3, "a stop gives the completed count")
         rig = RouteRig()
-        rig.posted = InputService.Outcome(completed: 0, failure: .noEvent)
         rig.typeFails = true
         check(rig.send("type", ["text": "a"]).status == 500 && rig.send("key", ["key": "a"]).status == 500,
               "no event is an error")

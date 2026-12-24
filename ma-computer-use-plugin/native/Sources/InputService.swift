@@ -1,6 +1,28 @@
 import CoreGraphics
 import Foundation
 
+/// What the keyboard and click functions use of macOS. The self-test gives its
+/// own, so it runs the real functions and posts nothing. Never make `live` a
+/// default argument: a test that forgets it would post real events.
+struct EventOut {
+    var post: (CGEvent) -> Void
+    var sleep: (_ microseconds: useconds_t) -> Void
+    /// Make a key event. Nil when macOS makes none, or with no event source.
+    var key: (_ code: CGKeyCode, _ down: Bool) -> CGEvent?
+    /// The modifier state of the user.
+    var userFlags: () -> CGEventFlags
+
+    static let live = EventOut(
+        post: { $0.post(tap: .cghidEventTap) },
+        sleep: { usleep($0) },
+        key: { code, down in
+            EventSuppression.sharedSource.flatMap {
+                CGEvent(keyboardEventSource: $0, virtualKey: code, keyDown: down)
+            }
+        },
+        userFlags: { CGEventSource.flagsState(.hidSystemState) })
+}
+
 /// Low-level mouse + keyboard synthesis via Quartz Event Services (CGEvent).
 /// This is the "last resort" surface: prefer AX actions when available. All
 /// coordinates are logical points in CG top-left global space (same as AX).
@@ -89,7 +111,8 @@ enum InputService {
         return Outcome(completed: 1)
     }
 
-    static func click(at p: CGPoint, button: CGMouseButton, clicks: Int, call: InputCall) -> Outcome {
+    static func click(at p: CGPoint, button: CGMouseButton, clicks: Int, call: InputCall,
+                      out: EventOut) -> Outcome {
         let type = types(button)
         guard let source = source(),
               let down = mouseEvent(source, type.down, p, button),
@@ -101,11 +124,11 @@ enum InputService {
             down.setIntegerValueField(.mouseEventClickState, value: Int64(state))
             up.setIntegerValueField(.mouseEventClickState, value: Int64(state))
             guard call.checkpoint() == nil else { return Outcome(completed: state - 1) }
-            down.post(tap: tap)
-            up.post(tap: tap)
-            // Also after the last click. The next step of a batch can read the
-            // focus, and the app needs time to move it.
-            usleep(20_000)
+            out.post(down)
+            out.post(up)
+            // Also after the last click, so the app has time for it before the
+            // next step. `waitForFocus` has the longer wait before keyboard input.
+            out.sleep(20_000)
         }
         return Outcome(completed: count)
     }
@@ -200,15 +223,24 @@ enum InputService {
         }
     }
 
-    /// The wait between a Return or a Tab and the next focus check. The app must
-    /// process the key and move the focus first. 80 ms is about 5 frames at
-    /// 60 Hz. Known limit: only the next interval check, or the secure input test
-    /// of each checkpoint, finds a focus change that comes later.
+    /// The shortest time between an action that can move the focus and the next
+    /// focus check (see `FocusMoves` for the actions). The app must process the
+    /// action and move the focus first. 80 ms is about 5 frames at 60 Hz. It is a
+    /// guess about the app, so `focusWatch` comes after it.
     static let focusSettle: TimeInterval = 0.08
 
-    /// The number of characters between two focus checks when no key moves the
-    /// focus. An app or a page can move it by itself.
+    /// For this time after such an action, there is a focus check before each
+    /// character. It finds a focus that moves late, before the next character.
+    static let focusWatch: TimeInterval = 0.5
+
+    /// The number of characters between two focus checks after `focusWatch`. An
+    /// app or a page can move the focus by itself. Known limit: up to this number
+    /// of characters can go to the new field, also when a different app came to
+    /// the front. Only the secure input test of each checkpoint is faster.
     static let focusCheckInterval = 25
+
+    /// The longest part of the wait in `waitForFocus` between two checkpoints.
+    static let settlePart: TimeInterval = 0.02
 
     /// The time in ms between a key down and its key up with no `holdMs`, also
     /// for a Return or a Tab in a text. Events with no gap drop in apps that
@@ -219,6 +251,24 @@ enum InputService {
     /// budget, not a measured value.
     static let focusCheckTime: TimeInterval = 0.02
 
+    /// The same for one check in `focusWatch`. A check took 0.5 ms (median), and
+    /// 39 ms maximum for a first read. A slower app gives fewer checks, not a
+    /// longer watch, so the watch adds `focusWatch` maximum for each action.
+    static let watchCheckTime: TimeInterval = 0.003
+
+    /// Wait until `focusSettle` is over since the last action that can move the
+    /// focus. With no such action there is no wait. False after a stop: the user,
+    /// the client, secure input and a shutdown all end the wait.
+    static func waitForFocus(call: InputCall, pause: (TimeInterval) -> Void) -> Bool {
+        while true {
+            let left = focusSettle - call.focusMoves.age()
+            // The small part is for the rounding of the sum.
+            guard left > 0.000_001 else { return true }
+            pause(min(left, settlePart))
+            guard call.checkpoint() == nil else { return false }
+        }
+    }
+
     /// What `typeString` does between two characters.
     enum TypeStep: Equatable {
         case next
@@ -226,18 +276,24 @@ enum InputService {
         case settleThenCheck
     }
 
-    /// The step after `ch`. There is no check after the last character.
-    static func typeStep(after ch: Character, sinceCheck: Int, more: Bool) -> TypeStep {
+    /// The step after `ch`. There is no check after the last character: the next
+    /// request starts with `waitForFocus` and a check.
+    /// - watching: the last action that can move the focus is not older than
+    ///   `focusWatch`.
+    static func typeStep(after ch: Character, sinceCheck: Int, more: Bool, watching: Bool) -> TypeStep {
         guard more else { return .next }
         if controlKeyCode(for: ch) != nil { return .settleThenCheck }
-        return sinceCheck >= focusCheckInterval ? .check : .next
+        return watching || sinceCheck >= focusCheckInterval ? .check : .next
     }
 
     /// The number of characters at the start of `text` that `typeString` can type
     /// in `seconds`, with the waits and the focus checks.
-    static func charactersThatFit(_ text: String, seconds: TimeInterval) -> Int {
+    /// - watch: the part of `focusWatch` that remains before the first character.
+    static func charactersThatFit(_ text: String, seconds: TimeInterval, watch: TimeInterval = 0) -> Int {
         let count = text.count
         var used: TimeInterval = 0
+        /// The value of `used` at the end of the watch.
+        var watchEnd = watch
         var typed = 0
         var sinceCheck = 0
         for ch in text {
@@ -247,10 +303,13 @@ enum InputService {
             if used > seconds + 0.000_001 { return typed }
             typed += 1
             sinceCheck += 1
-            switch typeStep(after: ch, sinceCheck: sinceCheck, more: typed < count) {
+            let watching = used < watchEnd
+            switch typeStep(after: ch, sinceCheck: sinceCheck, more: typed < count, watching: watching) {
             case .next: continue
-            case .check: used += focusCheckTime
-            case .settleThenCheck: used += focusSettle + focusCheckTime
+            case .check: used += watching ? watchCheckTime : focusCheckTime
+            case .settleThenCheck:
+                watchEnd = used + focusWatch
+                used += focusSettle + focusCheckTime
             }
             sinceCheck = 0
         }
@@ -260,6 +319,8 @@ enum InputService {
     /// The result of one typed character.
     enum CharacterResult {
         case posted
+        /// The character does not count. One of more than 20 UTF-16 units has two
+        /// or more events, so its first part is possibly typed.
         case stopped
         case noEvent
     }
@@ -282,9 +343,13 @@ enum InputService {
             }
             typed += 1
             sinceCheck += 1
-            let step = typeStep(after: ch, sinceCheck: sinceCheck, more: typed < count)
+            let step = typeStep(after: ch, sinceCheck: sinceCheck, more: typed < count,
+                                watching: call.focusMoves.age() < focusWatch)
             if step == .next { continue }
-            if step == .settleThenCheck { pause(focusSettle) }
+            if step == .settleThenCheck {
+                call.focusMoves.note()
+                guard waitForFocus(call: call, pause: pause) else { return Outcome(completed: typed) }
+            }
             // First, so an active user wins over a focus that the user moved.
             guard call.checkpoint() == nil, focusAllows() else { return Outcome(completed: typed) }
             sinceCheck = 0
@@ -294,19 +359,15 @@ enum InputService {
 
     /// Post one character of a text. `keyPress` posts a Return or a Tab, with a
     /// gap between the down and the up.
-    static func typeCharacter(_ ch: Character, call: InputCall) -> CharacterResult {
+    static func typeCharacter(_ ch: Character, call: InputCall, out: EventOut) -> CharacterResult {
         if let keyCode = controlKeyCode(for: ch) {
-            let pressed = keyPress(code: keyCode, flags: [], holdMs: 0, call: call)
+            let pressed = keyPress(code: keyCode, flags: [], holdMs: 0, call: call, out: out)
             if pressed.failure != nil { return .noEvent }
             return pressed.completed == 1 ? .posted : .stopped
         }
-        guard let source = source() else { return .noEvent }
         var pairs: [(CGEvent, CGEvent)] = []
         for chunk in unicodeChunks(for: String(ch)) {
-            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                return .noEvent
-            }
+            guard let down = out.key(0, true), let up = out.key(0, false) else { return .noEvent }
             down.flags = []
             up.flags = []
             down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
@@ -315,10 +376,10 @@ enum InputService {
         }
         for (down, up) in pairs {
             guard call.checkpoint() == nil else { return .stopped }
-            down.post(tap: tap)
-            up.post(tap: tap)
+            out.post(down)
+            out.post(up)
         }
-        usleep(2_000)
+        out.sleep(2_000)
         return .posted
     }
 
@@ -373,7 +434,7 @@ enum InputService {
     }
 
     private static func buildModifierEvents(
-        _ source: CGEventSource,
+        _ out: EventOut,
         mods: CGEventFlags,
         preserved: CGEventFlags
     ) -> (down: [CGEvent], up: [CGEvent])? {
@@ -381,9 +442,7 @@ enum InputService {
         var downs: [CGEvent] = []
         downs.reserveCapacity(seq.down.count)
         for step in seq.down {
-            guard let e = CGEvent(keyboardEventSource: source, virtualKey: step.keyCode, keyDown: true) else {
-                return nil
-            }
+            guard let e = out.key(step.keyCode, true) else { return nil }
             e.type = .flagsChanged
             e.flags = step.flags
             downs.append(e)
@@ -391,9 +450,7 @@ enum InputService {
         var ups: [CGEvent] = []
         ups.reserveCapacity(seq.up.count)
         for step in seq.up {
-            guard let e = CGEvent(keyboardEventSource: source, virtualKey: step.keyCode, keyDown: false) else {
-                return nil
-            }
+            guard let e = out.key(step.keyCode, false) else { return nil }
             e.type = .flagsChanged
             e.flags = step.flags
             ups.append(e)
@@ -407,14 +464,13 @@ enum InputService {
 
     /// Press one key. After the down, each path posts the key up and the
     /// modifiers up, so `completed` is then 1, also after a stop.
-    static func keyPress(code: CGKeyCode, flags: CGEventFlags, holdMs: Int, call: InputCall) -> Outcome {
+    static func keyPress(code: CGKeyCode, flags: CGEventFlags, holdMs: Int, call: InputCall,
+                         out: EventOut) -> Outcome {
         let mods = flags.intersection(modifierMask)
-        let (keyFlags, preserved) = keyPressFlags(flags, userState: CGEventSource.flagsState(.hidSystemState))
+        let (keyFlags, preserved) = keyPressFlags(flags, userState: out.userFlags())
         // All events first: a missing release must not leave a key down.
-        guard let source = source(),
-              let modEvents = buildModifierEvents(source, mods: mods, preserved: preserved),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else {
+        guard let modEvents = buildModifierEvents(out, mods: mods, preserved: preserved),
+              let down = out.key(code, true), let up = out.key(code, false) else {
             return Outcome(failure: .noEvent)
         }
         // Always set them: a new event from the hardware state table can start
@@ -427,7 +483,7 @@ enum InputService {
         defer {
             if pressedModifiers > 0 {
                 for modifiersUp in modifierUps.suffix(pressedModifiers) {
-                    modifiersUp.post(tap: tap)
+                    out.post(modifiersUp)
                 }
             }
         }
@@ -435,22 +491,22 @@ enum InputService {
         // small pause so the modifier state settles before the key event.
         for modDown in modEvents.down {
             guard call.checkpoint() == nil else { return Outcome() }
-            modDown.post(tap: tap)
+            out.post(modDown)
             pressedModifiers += 1
         }
-        if pressedModifiers > 0 { usleep(5_000) }
+        if pressedModifiers > 0 { out.sleep(5_000) }
         guard call.checkpoint() == nil else { return Outcome() }
-        down.post(tap: tap)
+        out.post(down)
         // A small gap so keyDown and keyUp are distinct events. Back-to-back
         // events with no gap drop in apps that debounce.
         var left = holdMs > 0 ? min(holdMs, 5000) : keyGapMs
         while left > 0 {
             let part = min(left, holdPartMs)
-            usleep(useconds_t(part * 1000))
+            out.sleep(useconds_t(part * 1000))
             left -= part
             if call.checkpoint() != nil { break }
         }
-        up.post(tap: tap)
+        out.post(up)
         return Outcome(completed: 1)
     }
 }

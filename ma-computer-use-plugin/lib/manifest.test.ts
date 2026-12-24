@@ -53,6 +53,8 @@ describe("the Computer manifest", () => {
 
   test("the text has the facts that the model must have", () => {
     expect(text("action")).not.toContain("Start with")
+    expect(text("action")).toContain("- `targets`: display and window ids.")
+    expect(text("action")).toContain("- `snapshot`: the tree with element ids.")
     for (const field of ["el", "windowId", "pid", "x", "y", "toX", "toY"])
       expect(text("sequence")).toContain(`\`${field}\``)
     expect(text("sequence")).toContain("center[0]")
@@ -60,6 +62,11 @@ describe("the Computer manifest", () => {
     expect(text("el")).toContain("`stale:true` or the code `stale_element`")
     for (const action of ["activate", "snapshot", "find", "wait", "screenshot", "mouse", "type"])
       expect(text("windowId")).toContain(`\`${action}\``)
+    expect(text("text")).toContain("A tab pushes `tab`, and a new line pushes `return`")
+    expect(text("text")).toContain("give an error: the user must type passwords")
+    expect(text("text")).toContain("`focusUnknown:true`")
+    expect(text("text")).toContain("with no `secure_input` can get up to 25 characters")
+    expect(text("combo")).toContain("For an unknown modifier, the tool gives an error")
     expect(props.includeMenuBar).toBeUndefined()
     expect(props.format?.enum).toEqual(["path", "base64"])
     expect(tool.description).toContain("The tool has no sandbox.")

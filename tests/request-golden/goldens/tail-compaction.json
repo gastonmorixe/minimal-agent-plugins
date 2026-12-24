@@ -556,7 +556,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.",
+                "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `targets`: display and window ids.\n- `snapshot`: the tree with element ids.\n- `activate`: move an app to the front for input.\n- `focused`: the element with the keyboard input.",
                 "enum": [
                   "ping",
                   "perms",
@@ -603,7 +603,7 @@
                 "type": "number"
               },
               "combo": {
-                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`.",
+                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers are `cmd` (`command`), `shift`, `alt` (`option`), `ctrl` (`control`) and `fn`. For an unknown modifier, the tool gives an error and pushes no key.",
                 "type": "string"
               },
               "cursor": {
@@ -695,7 +695,7 @@
                 "type": "string"
               },
               "modifiers": {
-                "description": "For `key`: the modifiers to hold, `cmd`, `shift`, `alt`, `ctrl` or `fn`.",
+                "description": "For `key`: the modifiers to hold, as in `combo`.",
                 "items": {
                   "type": "string"
                 },
@@ -762,7 +762,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. A password field gives `[redacted]`, and the tool does not type into it: the user must type passwords. For `text_too_long_for_time`, no text was typed: send it in parts.",
+                "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. A tab pushes `tab`, and a new line pushes `return`, which can send a message or a `<form>`. A password field gives `[redacted]`, and `type` and `key` into it give an error: the user must type passwords. `focusUnknown:true`: no password field check was possible. If a page moves the keyboard input, a password field with no `secure_input` can get up to 25 characters. `text_too_long_for_time`: no text was typed: send it in parts.",
                 "type": "string"
               },
               "timeoutMs": {

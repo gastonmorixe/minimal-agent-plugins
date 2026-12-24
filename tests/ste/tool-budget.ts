@@ -88,7 +88,7 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  * 2026-12-23 Computer P0-3 (`wait`, `batch`, `sequence`, `stopOnError`, `for`,
  * `timeoutMs`, `pollMs`, `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
  */
-export const TOOL_BLOCK_WORDS = 7709
+export const TOOL_BLOCK_WORDS = 7761
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -118,7 +118,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   CloudPush: 65,
   CloudStatus: 58,
   CompactContext: 162,
-  Computer: 911,
+  Computer: 963,
   DiffViewerShowDiff: 111,
   Edit: 24,
   Fetch: 439,
@@ -465,6 +465,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "Computer P0-3: add `wait` and `batch` actions (`sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`), the ref rules of a batch, and a `windowId` text that names each action that uses it (819 to 911)",
   },
+  {
+    tool: "Computer",
+    from: 647,
+    to: 963,
+    date: "2026-12-24",
+    reason:
+      "safety facts that the model must know: the password field rule, the Return and Tab effect of `type`, the `focusUnknown` warning and the 25-character limit for a field with no secure input, and the error for an unknown modifier (911 to 963, after a cut of repeated text)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -553,6 +561,13 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-12-23",
     reason:
       "Computer P0-3: Computer 819 to 911 (+92 words for `wait`, `batch`, `sequence`, `stopOnError`, `for`, `timeoutMs`, `pollMs`, `windowId`). See the RAISES row",
+  },
+  {
+    from: 6842,
+    to: 7761,
+    date: "2026-12-24",
+    reason:
+      "Computer 911 to 963 (+52 words: the password field rule, the Return and Tab effect of `type`, the `focusUnknown` warning, the 25-character limit, and the unknown modifier error). See the RAISES row",
   },
 ]
 

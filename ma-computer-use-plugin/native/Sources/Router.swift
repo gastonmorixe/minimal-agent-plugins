@@ -138,7 +138,10 @@ enum Router {
                                    clientGone: @escaping () -> Bool,
                                    endsAt: TimeInterval) -> (status: Int, json: Any) {
         if route == "perms" {
-            let r = Permissions.handle(prompt: body.bool("prompt") ?? false, pane: body.string("pane"))
+            let prompt = body.bool("prompt") ?? false
+            let r = Permissions.handle(prompt: prompt, pane: body.string("pane"))
+            // System Settings can come to the front.
+            if prompt { InputSessionStore.shared.focusMoves.note() }
             return (200, r)
         }
 

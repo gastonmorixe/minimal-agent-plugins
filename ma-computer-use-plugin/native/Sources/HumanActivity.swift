@@ -245,7 +245,8 @@ final class HumanActivityMonitor: @unchecked Sendable {
     private let makeTap: TapFactory
     fileprivate let clock: () -> TimeInterval
     private let sleep: (TimeInterval) -> Void
-    fileprivate let secureInputActive: () -> Bool
+    /// Reads secure input. Nil when the read did not end in the time limit.
+    fileprivate let secureInputActive: (_ limit: TimeInterval) -> Bool?
     /// False for a locked screen or a switched user.
     fileprivate let userSessionActive: () -> Bool
     /// True while a button or a modifier (not Caps Lock) is down.
@@ -265,7 +266,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
     init(policy: QuietPolicy = QuietPolicy(), makeTap: @escaping TapFactory,
          clock: @escaping () -> TimeInterval = HumanActivityMonitor.uptime,
          sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
-         secureInputActive: @escaping () -> Bool,
+         secureInputActive: @escaping (_ limit: TimeInterval) -> Bool?,
          userSessionActive: @escaping () -> Bool,
          inputHeld: @escaping () -> Bool) {
         self.policy = policy
@@ -276,6 +277,14 @@ final class HumanActivityMonitor: @unchecked Sendable {
         self.userSessionActive = userSessionActive
         self.inputHeld = inputHeld
     }
+
+    /// The longest wait for the secure input read before an event. A key can be
+    /// down in this wait, and then its release waits too. So keep it below
+    /// `InputSessionStore.shutdownWait`.
+    static let secureReadLimit: TimeInterval = 0.1
+    /// The same at the start of a session or a step. The agent holds no key then,
+    /// so a main thread that is busy for a short time does not stop the call.
+    static let secureReadStartLimit: TimeInterval = 1
 
     /// Monotonic seconds.
     static func uptime() -> TimeInterval {
@@ -293,7 +302,11 @@ final class HumanActivityMonitor: @unchecked Sendable {
     /// failure, send no input. Call `end()` on the session in a `defer`.
     /// It reads secure input first, so no tap starts while secure input is on.
     func begin() -> Result<HumanActivitySession, InputStop> {
-        if secureInputActive() { return .failure(.secureInput) }
+        switch secureInputActive(Self.secureReadStartLimit) {
+        case true?: return .failure(.secureInput)
+        case nil: return .failure(.detectorUnavailable)
+        case false?: break
+        }
         if !userSessionActive() { return .failure(.detectorUnavailable) }
         lifecycle.lock()
         defer { lifecycle.unlock() }
@@ -504,17 +517,21 @@ final class HumanActivitySession: @unchecked Sendable {
 
     /// The first stops of each check. The secure input check can wait for the
     /// main thread, and a shutdown can keep that thread busy. So read the
-    /// shutdown flag first: a caller that holds a key can then release it.
-    private func firstStop(clientGone: () -> Bool) -> InputStop? {
+    /// shutdown flag first: a caller that holds a key can then release it. A read
+    /// that does not end in `limit` is a stop, never "secure input is off".
+    private func firstStop(limit: TimeInterval, clientGone: () -> Bool) -> InputStop? {
         if clientGone() { return stop(.clientGone) }
         if let stop = monitor.state.withLockUnchecked({ brokenStop($0) }) { return stop }
-        if monitor.secureInputActive() { return stop(.secureInput) }
-        return nil
+        switch monitor.secureInputActive(limit) {
+        case false?: return nil
+        case true?: return stop(.secureInput)
+        case nil: return stop(.detectorUnavailable)
+        }
     }
 
     /// The stops that do not come from a human event.
     fileprivate func environmentStop(clientGone: () -> Bool) -> InputStop? {
-        if let stop = firstStop(clientGone: clientGone) { return stop }
+        if let stop = firstStop(limit: HumanActivityMonitor.secureReadStartLimit, clientGone: clientGone) { return stop }
         if !monitor.userSessionActive() { return stop(.detectorUnavailable) }
         return nil
     }
@@ -535,7 +552,7 @@ final class HumanActivitySession: @unchecked Sendable {
     /// Call immediately before each event that the agent posts. Nil means
     /// continue. The human check is last, so it is the nearest to the post.
     func checkpoint(clientGone: () -> Bool) -> InputStop? {
-        if let stop = firstStop(clientGone: clientGone) { return stop }
+        if let stop = firstStop(limit: HumanActivityMonitor.secureReadLimit, clientGone: clientGone) { return stop }
         if sightCheckDue() {
             // First, so a session that stopped does not wait for a tap that starts.
             if let stop = humanStop() { return stop }
@@ -576,6 +593,41 @@ final class HumanActivitySession: @unchecked Sendable {
     }
 }
 
+// MARK: - Main thread read
+
+/// Run `read` on the main thread and wait `limit` seconds maximum. Nil means
+/// that the main thread did not run it in time. The block owns its box, so a
+/// late result goes to that box only, and nobody reads it. A block that did not
+/// start before the limit does nothing.
+func onMain<T>(limit: TimeInterval, _ read: @escaping () -> T) -> T? {
+    if Thread.isMainThread { return read() }
+    let box = MainReadBox<T>()
+    DispatchQueue.main.async { box.run(read) }
+    return box.take(limit)
+}
+
+private final class MainReadBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchSemaphore(value: 0)
+    private var value: T?
+    private var expired = false
+
+    func run(_ read: () -> T) {
+        if lock.withLock({ expired }) { return }
+        let result = read()
+        lock.withLock { value = result }
+        done.signal()
+    }
+
+    func take(_ limit: TimeInterval) -> T? {
+        let inTime = done.wait(timeout: .now() + limit) == .success
+        return lock.withLock {
+            expired = true
+            return inTime ? value : nil
+        }
+    }
+}
+
 // MARK: - Live event tap
 
 #if !HUMAN_ACTIVITY_NO_TAP
@@ -584,7 +636,7 @@ extension HumanActivityMonitor {
     static let shared = HumanActivityMonitor(
         makeTap: { EventTapRunner(onHuman: $0, onExit: $1) },
         // CarbonEventsCore.h:3056-3057 marks IsSecureEventInputEnabled() not thread safe.
-        secureInputActive: { onMainSync { IsSecureEventInputEnabled() } },
+        secureInputActive: { limit in onMain(limit: limit) { IsSecureEventInputEnabled() } },
         userSessionActive: { liveUserSessionActive() },
         inputHeld: { liveInputHeld() })
 }

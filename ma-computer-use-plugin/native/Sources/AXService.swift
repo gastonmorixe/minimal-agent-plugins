@@ -356,8 +356,11 @@ enum AXService {
     }
 
     /// Read the element with the keyboard focus, for `SecureField.keyboardGate`.
-    static func focusedAnswer() -> SecureField.FocusAnswer {
-        let (err, ref) = AXUIElementCreateSystemWide().rawRead(kAXFocusedUIElementAttribute as String)
+    /// - read: the system-wide read. The self-test gives its own.
+    static func focusedAnswer(read: () -> (AXError, CFTypeRef?) = {
+        AXUIElementCreateSystemWide().rawRead(kAXFocusedUIElementAttribute as String)
+    }) -> SecureField.FocusAnswer {
+        let (err, ref) = read()
         return focusAnswer(err, ref) { timed($0).secureKind() }
     }
 

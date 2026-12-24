@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests of the human-input detector (HumanActivity.swift and
-# InputSessionStore.swift) with a fake tap. The build flag removes all event tap
+# InputSessionStore.swift) with a fake tap, and of the action log write
+# (Safety.swift) with a test file. The build flag removes all event tap
 # code, and the script checks the symbols before it runs the binary.
 # It needs `bun` for the last check.
 #
@@ -16,7 +17,8 @@ bin="$out/human-activity-tests"
 swiftc -O -parse-as-library -D HUMAN_ACTIVITY_NO_TAP -target "$(uname -m)-apple-macos14" \
   -module-cache-path "$out/module-cache" -module-name HumanActivityTests \
   "$here/Sources/HumanActivity.swift" "$here/Sources/InputSessionStore.swift" \
-  "$here/Sources/Json.swift" "$here/Tests/HumanActivityTests.swift" -o "$bin"
+  "$here/Sources/Json.swift" "$here/Sources/Safety.swift" "$here/Sources/Paths.swift" \
+  "$here/Tests/HumanActivityTests.swift" -o "$bin"
 
 symbols="$(nm -u "$bin")"
 if grep -E 'CGEventTap|CGEventPost|CGEventCreate|CGEventSource|ListenEventAccess|CGSession|SecureEventInput|CGWindow|AXUI' <<<"$symbols"; then

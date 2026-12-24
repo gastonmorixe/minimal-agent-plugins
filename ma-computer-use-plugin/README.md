@@ -115,23 +115,34 @@ it has no `targets` route or no human-input detector. Then the handler:
 
 1. Sends `SIGTERM` to the pid that the ping gave. It never kills another pid, pid 1
    or its own pid.
-2. Waits up to 2 s until the socket stops answering.
+2. Waits up to 2 s until that process ends.
 3. Starts the new helper and pings it again.
 
 A ping with no answer in 2 s (the helper is busy with a long request) gives the
 error "the computer-use helper is busy with another request, try again". The
-handler does not kill it and does not start a second helper. A spawn lock
+handler stops such a helper and starts a new one only when no other live session and
+no other active call uses it. A spawn lock
 (`<socket>.spawn.lock`) lets one caller at a time stop or start a helper. When a
 helper that this handler started is old itself, later calls give the same error
 and do not stop it again.
 
-If the kill fails, or the old helper does not stop in 2 s, the tool gives an error
-that tells the user to quit the `ComputerUseHelper` process. Increase both numbers
+If the old helper does not stop in 2 s, the handler sends `SIGKILL`. But when another
+live session uses the old helper, the handler does not send it, and the error names the
+pids of those sessions. This limit is only for the replacement of an old helper.
+`cud stop`, `cud restart` and the recovery after a screenshot timeout can send
+`SIGKILL` also when another live session uses the helper.
+
+The recovery after a failed call does not stop the helper while another call of the same
+session is active. The agent then gets the text "The helper is busy with another call of
+this session".
+
+If the old helper cannot be stopped, the error tells the user to quit the
+`ComputerUseHelper` process. Increase both numbers
 together when a route or a field changes in a way that an old helper cannot serve.
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `6`), and the handler uses these rules in this sequence:
+`lib/client.ts`, now `7`), and the handler uses these rules in this sequence:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
 2. A higher `protocol`: keep the helper. A client never stops a newer helper.
@@ -212,12 +223,86 @@ This controls the real machine, unsandboxed. Built-in guardrails (defaults on):
   redacted. Shortcuts with Command or Control and named keys such as `return` stay.
 - **Human input** - the helper stops its input when you use the keyboard or the mouse
   (`yielded_to_human`). See "When the user is active" below.
-- **Password fields** - three results show one:
+- **Password fields** - these results show one, or show that the check failed:
   - `[redacted]`: the value of a password field. The tool never gives the real value.
   - `unreadable: true`: the helper could not check the element, so it hides its texts.
-  - `secure_field`: the error code of a `setValue` on such a field. The user must type it.
-- **Secure input** - typing into a password field is blocked by macOS. The tool
-  reports a warning instead of failing silently.
+  - `secure_field`: the error code of `setValue` on such a field, and of `type`, `key`
+    and `keypress` when it has the focus. The user must type the password. This code also
+    comes when the helper cannot check the element.
+  - `focus_unreadable`: the helper could not read the focus, so it refuses `type`, `key`
+    and `keypress`.
+  - `front_app_changed`: a different app came to the front, so the helper stopped the
+    input. See "When macOS does not give the focus" below.
+  - `focusUnknown: true`, with the text in `focusWarning`: the helper permitted input, but
+    it could not check for a password field. A refusal or a stop can also have these two
+    fields, when an earlier check of the same call permitted input in this way.
+- **Secure input** - when an app turns on secure input, the helper stops with
+  `secure_input`. See "Keyboard input and password fields" below for the limits.
+
+### Keyboard input and password fields
+
+In the `text` of `type`, a newline presses Return and a tab presses Tab. So a newline
+can send a message or submit a form. A combo with an unknown modifier, for example
+`cmd+shfit+q`, is an error, and the helper posts no key.
+
+The helper checks the focused field at these times:
+
+1. Before the first character or key. If an action came before it, the helper first
+   waits until 80 ms are over since that action, so the app can move the focus.
+2. In a text, 80 ms after each Return or Tab, when more text follows.
+3. In a text, before each character in the first 500 ms after such an action, Return or
+   Tab.
+4. In a text, after each 25 characters with no other check.
+
+An action here is each input that can move the focus: `mouse`, `key`, `type`, `perform`,
+`setValue`, `activate` and the activation of a target. It also counts when it was in a
+different call or a different session. With no such action in the last 80 ms, there is no
+wait. The wait uses the time of the call, and it stops when the user is active.
+
+The helper also reads secure input before each typed character and each key. So a field
+that turns on secure input stops the text at the next character. If the helper cannot
+read secure input in 100 ms, it releases the key and the modifiers and stops with
+`human_detector_unavailable`.
+
+Known limits, for a password field that does not turn on secure input:
+
+1. Up to 25 characters can go to it when the focus moves more than 500 ms after the last
+   action, when a page moves the focus by itself, or when the front app changes.
+2. In the first 500 ms, one character can go to it, when the focus moves between the
+   check and the character. An app that is slow to report its new focus can get more.
+
+`completed` counts characters as a person sees them: an emoji family is 1, and a Return
+and a line feed together (`\r\n`) are 1. A character of more than 20 UTF-16 units has two
+or more events. A stop between them can leave a part of it in the field, and `completed`
+does not count that character.
+
+When a `type` gets no answer, no count comes back. The error then says that part of the
+text can already be typed: read the field, and send only the text that is missing.
+
+Some apps with weak Accessibility support can now refuse `type` and `key`, because the
+helper cannot read their focus. The helper permits some input with `focusUnknown`, for
+example when an app gives no focused element, or only a container such as a web area.
+
+### When macOS does not give the focus
+
+On some Macs, macOS cannot give the focused element of the system (`cannotComplete`).
+Then the helper reads the focused element of the front app:
+
+1. A normal field: the helper permits the input, always with `focusUnknown`.
+2. A password field: `secure_field`.
+3. No element, or an error: `focus_unreadable`.
+4. The front app changed after the start of the call: `front_app_changed`. In a text, the
+   helper finds this at the next focus check, so the new app can get up to 25 characters.
+
+Known limits:
+
+1. A panel of a different app, for example Spotlight, can hold the keyboard input while
+   the front app stays the same. Then the helper reads the wrong app. Secure input is the
+   only guard there, and only when the app of the panel turns it on.
+2. With a target (`bundleId`, `pid`, `windowId` or `el`), `type` and `key` still give
+   `focus_unreadable` on such a Mac, because the helper cannot prove that the target gets
+   the keys.
+3. The offline tests use a simulated failure. No test ran on a Mac with this problem.
 
 ### When the user is active
 
@@ -225,13 +310,13 @@ Before the first input of a call, the helper waits for 2 s with no input of the 
 It gives up after 5 s maximum. Then it checks again immediately before each event. A
 `batch` waits one time only, for all its steps.
 
-| Code                         | Status | Cause                                                         |
-| ---------------------------- | -----: | ------------------------------------------------------------- |
-| `yielded_to_human`           |    409 | The user is, or was, active                                   |
-| `secure_input`               |    409 | A password field, or Secure Keyboard Entry in a terminal      |
-| `session_expired`            |    409 | The session of the batch ended (3 s idle, or 35 s total)      |
-| `permission_denied_403`      |    403 | No Input Monitoring grant                                     |
-| `human_detector_unavailable` |    503 | The helper cannot watch for the user, or the screen is locked |
+| Code                         | Status | Cause                                                    |
+| ---------------------------- | -----: | -------------------------------------------------------- |
+| `yielded_to_human`           |    409 | The user is, or was, active                              |
+| `secure_input`               |    409 | A password field, or Secure Keyboard Entry in a terminal |
+| `session_expired`            |    409 | The session of the batch ended (3 s idle, or 35 s total) |
+| `permission_denied_403`      |    403 | No Input Monitoring grant                                |
+| `human_detector_unavailable` |    503 | No watch for the user, a busy helper, or a locked screen |
 
 Each of these codes stops a `batch`, also with `stopOnError: false`.
 

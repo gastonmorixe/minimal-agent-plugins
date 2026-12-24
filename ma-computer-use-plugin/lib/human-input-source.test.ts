@@ -30,7 +30,7 @@ describe("each event that the agent posts", () => {
   test("a post has a checkpoint before it, or is a release", () => {
     let posts = 0
     input.forEach((line, i) => {
-      const name = /(\w+)\.post\(tap: tap\)/.exec(line)?.[1]
+      const name = (/(\w+)\.post\(tap: tap\)/.exec(line) ?? /^out\.post\((\w+)\)/.exec(line))?.[1]
       if (name === undefined) return
       posts += 1
       if (name === "up" || name === "modifiersUp" || name === "modUp") return
@@ -49,7 +49,7 @@ describe("each event that the agent posts", () => {
 
   test("a release has no checkpoint between it and its down", () => {
     const code = input.join("\n")
-    const pairs = code.match(/down\.post\(tap: tap\)\nup\.post\(tap: tap\)/g) ?? []
+    const pairs = code.match(/out\.post\(down\)\nout\.post\(up\)/g) ?? []
     expect(pairs).toHaveLength(2)
   })
 
@@ -72,6 +72,40 @@ describe("each event that the agent posts", () => {
   })
 })
 
+describe("the live effects", () => {
+  test("use the real wait, focus read and event output", () => {
+    const routes = lines("InputRoutes.swift").join("\n")
+    expect(routes).toContain("pause: { usleep(useconds_t($0 * 1_000_000)) },")
+    expect(routes).toContain("secureFocus: { AXService.focusedAnswer() },")
+    expect(routes).toContain("InputService.typeCharacter($0, call: $1, out: .live)")
+    expect(routes.match(/out: \.live\)/g)).toHaveLength(3)
+    const input = lines("InputService.swift").join("\n")
+    expect(input).toContain("post: { $0.post(tap: .cghidEventTap) },")
+    expect(input).toContain("sleep: { usleep($0) },")
+    // A test that forgets its recorder must not compile, or it posts real events.
+    expect(input).not.toContain("EventOut = ")
+  })
+
+  test("the secure input read has a time limit and no default", () => {
+    expect(lines("HumanActivity.swift").join("\n")).toContain(
+      "secureInputActive: { limit in onMain(limit: limit) { IsSecureEventInputEnabled() } },",
+    )
+  })
+})
+
+describe("a walk of the tree", () => {
+  test("stops before the client does, and when the app does not answer", () => {
+    const ax = lines("AXService.swift").join("\n")
+    const end = "let walkEnd = walkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())"
+    expect(ax.split(end)).toHaveLength(3)
+    expect(
+      ax.split("stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd"),
+    ).toHaveLength(3)
+    expect(ax.split("stuck = stuck || appIsStuck(role: kind.role,")).toHaveLength(3)
+    expect(ax).toContain("AXUIElementSetMessagingTimeout(el, messagingTimeout)\nreturn el")
+  })
+})
+
 describe("a held button", () => {
   test("a click does not release it", () => {
     const code = lines("InputService.swift").join("\n")
@@ -81,7 +115,7 @@ describe("a held button", () => {
     )
     const guard = click.indexOf("if HeldButton.shared.isHeld()")
     expect(guard).toBeGreaterThan(0)
-    expect(guard).toBeLessThan(click.indexOf(".post(tap: tap)"))
+    expect(guard).toBeLessThan(click.indexOf("out.post("))
   })
 })
 

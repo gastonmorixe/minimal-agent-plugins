@@ -6,6 +6,63 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+The `Computer` changes below are tested offline only. No live input test ran.
+
+### Security
+
+- `13:02:41 -0500` **`Computer` refuses keys when a password field has the focus**
+  (`ma-computer-use-plugin`). `type`, `key` and `keypress` fail with
+  `secure_field` when a password field has the focus, and with
+  `focus_unreadable` when the helper cannot read the focus. The user must type
+  the password. `focusUnknown: true` in a result, a refusal or a stop means that
+  the helper permitted input but could not check for a password field, and
+  `focusWarning` has the text. The helper checks the focused field at the start,
+  80 ms after each Return or Tab in a text, and each 25 characters. After an
+  action that can move the focus, for example a click, a Tab or `AXPress`, also in
+  a different call, `type` and `key` wait until 80 ms are over before the first
+  check. For 500 ms after such an action, there is a check before each character.
+  The helper reads secure input before each typed character, so a field that turns
+  on secure input stops the text at the next character. Known limits for a
+  password field that does not turn on secure input: up to 25 characters can go to
+  it if the focus moves later than 500 ms after the action, if a page moves the
+  focus by itself, or if the front app changes. In the 500 ms, one character can
+  go to it, and more if the app is slow to report its new focus.
+- `13:02:41 -0500` **`Computer` reads the front app when macOS does not give the
+  focus** (`ma-computer-use-plugin`). When macOS cannot give the focused element of
+  the system (`cannotComplete`), the helper reads the focused element of the front
+  app. A normal field permits the input, always with `focusUnknown`. If the front
+  app changes during a text, the input stops with `front_app_changed`. Known
+  limits: a panel of a different app, for example Spotlight, can hold the keyboard
+  input, and then the helper reads the wrong app. With a target, `type` and `key`
+  still give `focus_unreadable` on such a Mac.
+
+### Changed
+
+- `13:02:41 -0500` **`Computer` can refuse keys in some apps**
+  (`ma-computer-use-plugin`). Some apps with weak Accessibility support can now
+  refuse `type` and `key`, because the helper cannot read their focus. The
+  helper version is now 7, so an older helper is replaced: from source, run
+  `bun run bin/cud.ts build`.
+
+### Fixed
+
+- `13:02:41 -0500` **`Computer` combos, shutdown and user input**
+  (`ma-computer-use-plugin`). A combo with an unknown modifier, for example
+  `cmd+shfit+q`, is an error, and no key is posted. Before, the helper ignored
+  the unknown part. A SIGTERM no longer causes a stall of about 200 ms, which
+  occurred when an input step waited for the main thread. When the tool replaces
+  an old helper, it sends no SIGKILL while another live session uses that helper.
+  `cud stop`, `cud restart` and the recovery after a screenshot timeout can still
+  send it. The recovery does not stop the helper while another call of the same
+  session is active, and the agent sees "The helper is busy with another call of
+  this session". After a `type` with no answer, the error says that part of the
+  text can already be typed. A number that is not finite in a request, for example
+  `-1e999`, no longer aborts the helper when it writes the action log. When the
+  main thread of the helper is busy, a key of the agent does not stay down: after
+  100 ms the helper releases it and stops the input. All input events use one shared event source with no local event
+  suppression, so the events of the agent do not block the keyboard and mouse of
+  the user.
+
 ## [0.1.2] - 2026-12-24
 
 The `Computer` input changes in this version are tested offline only. No live input test ran.
