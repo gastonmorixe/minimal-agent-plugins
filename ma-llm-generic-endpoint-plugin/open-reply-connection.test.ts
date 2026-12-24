@@ -229,7 +229,7 @@ describe("005: a complete reply on a connection that stays open", () => {
       const { response } = await runTurn(srv.url)
       expect(response).toMatchObject(COMPLETE)
       expect(srv.count()).toBe(1)
-      // No delta.done: nothing is committed, the next turn is a full resend.
+      // No delta.done: nothing is committed.
       expect(getDeltaSession(SID)?.dirty).toBe(true)
     })
   }
