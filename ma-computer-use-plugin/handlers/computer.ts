@@ -39,6 +39,9 @@ import {
   ABSENT,
   binaryIdentityOf,
   binaryKeyOf,
+  busyError,
+  canRestart,
+  type EnsureResult,
   ensureDaemon,
   HELPER_PROTOCOL,
   HELPER_VERSION,
@@ -53,8 +56,11 @@ import {
   RELEASE_HINT,
   REQUEST_TIMEOUT_MS,
   readDaemonLockPid,
+  readsOnly,
   type SocketFetch,
   stopPidWithEscalation,
+  TIMEOUT,
+  useRunning,
   waitWithAbort,
 } from "../lib/client.ts"
 import {
@@ -62,9 +68,11 @@ import {
   type ExtractResult,
   extractHelper,
   isCompiledHost,
+  isEmbeddedHelper,
 } from "../lib/embedded-helper.ts"
+import { goodStamp } from "../lib/helper-stamp.ts"
 import { END_SESSION_TIMEOUT_MS } from "../lib/input-session.ts"
-import { isSourceCheckout, missingHelperText, REBUILD_HINT } from "../lib/missing-helper.ts"
+import { buildHint, isSourceCheckout, missingHelperText } from "../lib/missing-helper.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
 import {
   type DraftResult,
@@ -77,7 +85,7 @@ import {
   sealResult,
   summarize,
 } from "../lib/render.ts"
-import { isMutatingRequest, type Route, validateToolInput } from "../lib/routes.ts"
+import { isMutatingRequest, isReadCall, type Route, validateToolInput } from "../lib/routes.ts"
 import { acquireLockWait, SpawnLockBusyError } from "../lib/spawn-lock.ts"
 import type {
   PluginLogger,
@@ -260,6 +268,20 @@ export function spawnDaemon(
   }
 }
 
+/**
+ * True when the helper binary `bin` is proven good for this client: it is
+ * embedded with this plugin code, or it has a good stamp.
+ */
+function isDiskGood(
+  packageDir: string,
+  bin: string,
+  env: Record<string, string | undefined>,
+): boolean {
+  if (isEmbeddedHelper(packageDir, env)) return true
+  const need = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION }
+  return goodStamp(bin, need) !== undefined
+}
+
 /** Injectable lease hooks for tests. */
 export interface LeaseHooks {
   touch?: (sock: string) => void
@@ -277,6 +299,8 @@ export interface HandlerDeps {
    * build text (review H2). Default: `isCompiledHost`.
    */
   compiledHost?: () => boolean
+  /** Override the check that the binary on the disk is good. Default: {@link isDiskGood}. */
+  diskGood?: () => boolean
   /** Override environment for dynamic path resolution in tests. Default: `process.env`. */
   env?: Record<string, string | undefined>
   /** Override boot-sweep guard for tests. Default: no lease of another process, and no active call in this one. */
@@ -303,6 +327,8 @@ export interface RecoverDeps {
   probe?: () => Promise<ProbeResult>
   spawnDaemon?: (bin: string) => void
   extract?: (packageDir: string, deps?: ExtractDeps) => ExtractResult
+  /** Override the check that the binary on the disk is good. Default: {@link isDiskGood}. */
+  diskGood?: () => boolean
   env?: Record<string, string | undefined>
   lockPath?: string
   lockTimeoutMs?: number
@@ -526,48 +552,62 @@ async function runCall(
   // clone of the plugins repo (with native/Sources) is the package dir (H2).
   const source = !(deps.compiledHost ?? isCompiledHost)() && isSourceCheckout(ctx.packageDir)
 
-  // If the helper is missing, give a precise instruction instead of a generic
-  // "unreachable" (auto-spawn would silently fail). This check comes BEFORE
-  // ensure, so a missing helper never kills the helper on the socket (H3).
+  const hint = source ? buildHint(ctx.packageDir, env.CUD_HELPER) : undefined
+  const oldBinaryHint = hint ?? RELEASE_HINT
   const bin = got.path
-  if (!deps.socketFetch && !existsSync(bin)) {
-    return {
-      kind: "tool_result",
-      content: missingHelperText(bin, source),
-      is_error: true,
-      displayHeader: red(source ? "helper not built" : "helper not included"),
-    }
-  }
 
   // The lock wait of ensure() alone can be longer than the tool timeout, so
   // the budget also stops it.
   const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(deadline - now())))
   const ensureSignal = ctx.abort ? AbortSignal.any([ctx.abort, budgetSignal]) : budgetSignal
   let observedFromProbe = false
-  const up = await ensure({
-    sock,
-    lockPath: lockFile,
-    probe: async () => {
-      const p = await probePing(rawFetch, PING_TIMEOUT_MS, ensureSignal)
-      if (p.kind === "answer" && typeof p.info.pid === "number") {
-        observedFromProbe = true
-        lastObservedPidBySock.set(sock, p.info.pid)
+  const probe = async (): Promise<ProbeResult> => {
+    const p = await probePing(rawFetch, PING_TIMEOUT_MS, ensureSignal)
+    if (p.kind === "answer" && typeof p.info.pid === "number") {
+      observedFromProbe = true
+      lastObservedPidBySock.set(sock, p.info.pid)
+    }
+    return p
+  }
+
+  let up: EnsureResult
+  if (!deps.socketFetch && !existsSync(bin)) {
+    // Nothing can start a helper, so never stop the one on the socket (H3). Use
+    // it when it can serve. An abort throws here, and the check below gives it.
+    const running = await probe().catch(() => TIMEOUT)
+    if (running.kind === "absent") {
+      return {
+        kind: "tool_result",
+        content: missingHelperText(bin, hint),
+        is_error: true,
+        displayHeader: red(source ? "helper not built" : "helper not included"),
       }
-      return p
-    },
-    spawn: () => doSpawn(bin),
-    logPath: daemonLog,
-    binary: binaryIdentityOf(bin),
-    binaryKey: binaryKeyOf(bin),
-    oldBinaryHint: source ? REBUILD_HINT : RELEASE_HINT,
-    signal: ensureSignal,
-    // A lease names a process, not a call. The lease of this process stays
-    // while it is idle, so only a call that uses the helper now stops a sweep.
-    canBootSweep:
-      deps.canBootSweep ?? (() => !activeCallsBySock.has(sock) && otherLivePids(sock).length === 0),
-    otherLivePids: () => otherLivePids(sock),
-    readDaemonPid: deps.readDaemonPid ?? (() => readDaemonLockPid(sock)),
-  })
+    }
+    up =
+      running.kind === "answer"
+        ? useRunning(running.info, { oldBinaryHint })
+        : busyError({ logPath: daemonLog })
+  } else {
+    up = await ensure({
+      sock,
+      lockPath: lockFile,
+      probe,
+      spawn: () => doSpawn(bin),
+      logPath: daemonLog,
+      binary: binaryIdentityOf(bin),
+      binaryKey: binaryKeyOf(bin),
+      diskGood: deps.diskGood ?? (() => isDiskGood(ctx.packageDir, bin, env)),
+      oldBinaryHint,
+      signal: ensureSignal,
+      // A lease names a process, not a call. The lease of this process stays
+      // while it is idle, so only a call that uses the helper now stops a sweep.
+      canBootSweep:
+        deps.canBootSweep ??
+        (() => !activeCallsBySock.has(sock) && otherLivePids(sock).length === 0),
+      otherLivePids: () => otherLivePids(sock),
+      readDaemonPid: deps.readDaemonPid ?? (() => readDaemonLockPid(sock)),
+    })
+  }
 
   if (ctx.abort?.aborted) {
     return abortedResult(ctx.abort, sock, trigger)
@@ -576,7 +616,9 @@ async function runCall(
     return budgetResult(budgetMs)
   }
 
-  if (!up.ok) {
+  // An older helper gets only calls that read. A batch is checked as one call
+  // here, so no part of a batch with an input step runs.
+  if (!up.ok && !(up.reads && isReadCall(v.route, v.body))) {
     const infraError =
       up.header === "helper busy"
         ? "helper_timeout"
@@ -606,7 +648,7 @@ async function runCall(
   /** True while the last request is a `type` that got no answer. */
   let typeOpen = false
   /** The transport of all requests after ensure(): the budget and the replay mark (H-03). */
-  const socketFetch: SocketFetch = async (route, body, opts) => {
+  const trackedFetch: SocketFetch = async (route, body, opts) => {
     if (ctx.abort?.aborted) throw new Error("canceled before the request")
     const left = Math.floor(deadline - now())
     if (left <= 0) throw new Error(`the time limit of this call (${budgetMs / 1000} s) is used`)
@@ -620,6 +662,8 @@ async function runCall(
     typeOpen = false
     return res
   }
+  // The second guard for an older helper: also a request that the check above missed.
+  const socketFetch = up.ok ? trackedFetch : readsOnly(trackedFetch, up.error)
 
   /**
    * End the input session of a batch. It uses `rawFetch` with no abort signal,
@@ -800,7 +844,8 @@ async function runCall(
  *
  * Acquires `<sock>.spawn.lock`, stops a wedged daemon cleanly (`SIGTERM`, wait,
  * then `SIGKILL`) while respecting multi-session leases and the other active
- * calls of this process, respawns a fresh daemon, and verifies `/ping`.
+ * calls of this process, respawns a fresh daemon, and verifies `/ping`. A daemon
+ * that answers the ping is stopped only when {@link canRestart} permits it.
  */
 export async function recoverWithDeps(
   ctx: ToolRecoveryContext,
@@ -892,6 +937,14 @@ export async function recoverWithDeps(
       current.kind === "answer" && typeof current.info.pid === "number"
         ? current.info.pid
         : readPid()
+
+    const diskGood = deps.diskGood ?? (() => isDiskGood(ctx.packageDir, bin, env))
+    if (current.kind === "answer" && !canRestart(current.info, binary, diskGood)) {
+      return {
+        recovered: false,
+        detail: `refused to stop daemon (pid ${targetPid ?? "unknown"}): it answers, and the helper binary on the disk is not proven to be as good`,
+      }
+    }
 
     if (targetPid !== undefined) {
       // Each call ends by its own time limit, so a stuck helper stays recoverable.

@@ -85,6 +85,7 @@ function world(answer: PingInfo | null, spawned: PingInfo) {
     stopTimeoutMs: 500,
     killTimeoutMs: 100,
     binary: BIN,
+    diskGood: () => true,
     oldBinaries: new Set(),
   }
   return { state, deps }
@@ -219,10 +220,11 @@ describe("M3: ensureDaemon compares the binary identity", () => {
     expect(state.spawns).toBe(2)
   })
 
-  test("with no binary to compare (the file cannot be read), only the protocol counts", async () => {
+  test("with no binary to compare (the file cannot be read), an older helper is refused, not stopped", async () => {
     const { state, deps } = world(helper(111), helper(222))
     delete deps.binary
-    expect(await ensureDaemon(deps)).toEqual({ ok: true })
+    deps.diskGood = () => false
+    expect(await ensureDaemon(deps)).toMatchObject({ ok: false, header: "old helper" })
     expect(state.kills).toEqual([])
     expect(state.spawns).toBe(0)
   })
@@ -316,9 +318,10 @@ describe("M3 and N1: judgePing, one test for each rule", () => {
     }
   })
 
-  test("with no binary to compare, only the protocol counts", () => {
-    expect(judgePing({ protocol: 2 }, 2)).toBe("ok")
-    expect(judgePing({ protocol: 2, helperVersion: 0 }, 2, undefined, V)).toBe("ok")
+  test("with no binary to compare, the version still counts", () => {
+    expect(judgePing({ protocol: 2 }, 2)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: V - 1 }, 2, undefined, V)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: V, binary: BIN }, 2, undefined, V)).toBe("ok")
   })
 
   test("the default version is HELPER_VERSION", () => {

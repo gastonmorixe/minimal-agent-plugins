@@ -46,6 +46,18 @@ The `Computer` changes below are tested offline only. No live input test ran.
 
 ### Fixed
 
+- **A pull no longer makes `Computer` stop a helper that it cannot replace**
+  (`ma-computer-use-plugin`). Before, a newer client stopped the older helper and
+  then started the old binary from the disk, so all sessions lost their helper.
+  `cud build` now writes a stamp next to the binary. The client, the recovery and
+  `cud restart` stop a helper that answers only when the stamp shows that the
+  binary is new enough. The recovery and `cud restart` can also restart a helper of
+  the correct version that runs the file on the disk. `cud restart --force` skips the check.
+  Without a good binary, an older helper of the same protocol serves reads, and all input
+  is refused before it is sent. The error gives the agent one command,
+  `cud build --if-needed`. This command is safe to repeat. It gives exit code 0 for a
+  good or a new binary, 3 for no Swift compiler, and 1 for another failure. A
+  helper that does not answer can still be stopped.
 - `13:02:41 -0500` **`Computer` combos, shutdown and user input**
   (`ma-computer-use-plugin`). A combo with an unknown modifier, for example
   `cmd+shfit+q`, is an error, and no key is posted. Before, the helper ignored

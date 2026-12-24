@@ -30,15 +30,17 @@ import {
   type EnsureDeps,
   ensureDaemon,
   HELPER_PROTOCOL,
+  HELPER_VERSION,
   HelperTimeoutError,
   type PingInfo,
   type ProbeResult,
   probePing,
+  RELEASE_HINT,
   type SocketFetch,
   TIMEOUT,
 } from "./client.ts"
 import { embeddedHelperFor, extractHelper, HELPER_KEY, isCompiledHost } from "./embedded-helper.ts"
-import { GRANT_HINT, missingHelperText, REBUILD_HINT } from "./missing-helper.ts"
+import { buildHint, GRANT_HINT, missingHelperText } from "./missing-helper.ts"
 import { isLockStale, tryAcquireLock } from "./spawn-lock.ts"
 import type { TUIContext } from "./types.ts"
 
@@ -58,9 +60,13 @@ function world(answer: ProbeResult) {
     probe: async () => state.answer,
     spawn: () => {
       state.spawns++
-      state.answer = { kind: "answer", info: { protocol: HELPER_PROTOCOL, pid: 222 } }
+      state.answer = {
+        kind: "answer",
+        info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 222 },
+      }
       state.alive = true
     },
+    diskGood: () => true,
     kill: (pid) => {
       state.kills.push(pid)
       state.answer = ABSENT
@@ -140,7 +146,9 @@ describe("H1: spawn lock", () => {
       lockPath,
       socketExists: () => true,
       probe: async () =>
-        Date.now() >= upAt ? { kind: "answer", info: { protocol: HELPER_PROTOCOL } } : ABSENT,
+        Date.now() >= upAt
+          ? { kind: "answer", info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION } }
+          : ABSENT,
       spawn: () => {
         spawns++
         upAt = Date.now() + 60
@@ -214,7 +222,7 @@ describe("H3 / M2: an old spawned helper is not killed again", () => {
     }
     deps.binaryKey = "/pkg/native/build/ComputerUseHelper:10:1"
     deps.oldBinaries = new Set()
-    deps.oldBinaryHint = REBUILD_HINT
+    deps.oldBinaryHint = buildHint("/pkg")
     const r1 = await ensureDaemon(deps)
     const r2 = await ensureDaemon(deps)
     expect(state.kills).toEqual([111])
@@ -224,7 +232,7 @@ describe("H3 / M2: an old spawned helper is not killed again", () => {
       if (r.ok) continue
       expect(r.header).toBe("old helper")
       expect(r.error).toContain("The helper binary is older than the plugin.")
-      expect(r.error).toEndWith(REBUILD_HINT)
+      expect(r.error).toEndWith(buildHint("/pkg"))
     }
   })
 
@@ -262,8 +270,7 @@ describe("H3 / M2: an old spawned helper is not killed again", () => {
       expect(calls).toEqual([])
       expect(r.kind).toBe("tool_result")
       if (r.kind !== "tool_result") return
-      expect(r.content).toBe(missingHelperText(join(pkg, HELPER_KEY), true))
-      expect(r.content).toContain("bun run bin/cud.ts build")
+      expect(r.content).toBe(missingHelperText(join(pkg, HELPER_KEY), buildHint(pkg)))
     } finally {
       if (saved !== undefined) process.env.CUD_HELPER = saved
     }
@@ -295,7 +302,7 @@ describe("H2 / M2: a compiled host never gets the dev text", () => {
     const r = await runWithDeps(ctx(pkg), deps)
     expect(r.kind).toBe("tool_result")
     if (r.kind !== "tool_result") return
-    expect(r.content).toBe(missingHelperText(join(pkg, HELPER_KEY), false))
+    expect(r.content).toBe(missingHelperText(join(pkg, HELPER_KEY), undefined))
     expect(r.displayHeader).toContain("helper not included")
     for (const word of ["bun", "cud.ts", "swiftc"]) expect(r.content).not.toContain(word)
   })
@@ -313,7 +320,9 @@ describe("H2 / M2: a compiled host never gets the dev text", () => {
         return { ok: true }
       },
     })
-    expect(seen.hint).toBe("Install a release where the two agree.")
+    expect(seen.hint).toBe(RELEASE_HINT)
+    expect(RELEASE_HINT).toStartWith("Do not send this call again.")
+    for (const word of ["bun", "cud", "swiftc"]) expect(RELEASE_HINT).not.toContain(word)
   })
 
   test("a user-tier disk copy uses the helper of the embedded package of the same name", async () => {

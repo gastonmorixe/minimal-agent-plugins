@@ -244,6 +244,23 @@ describe("runWithDeps: real embedded table", () => {
     })
   })
 
+  test("the embedded helper is good with no stamp, and another file from CUD_HELPER is not", async () => {
+    await withEmbedded(true, async (packageDir) => {
+      const seen: Array<boolean | undefined> = []
+      const deps: HandlerDeps = {
+        ensure: async (d) => {
+          seen.push(d.diskGood?.())
+          return { ok: false, header: "stop", error: "stop" }
+        },
+      }
+      await runWithDeps(ctx(packageDir), deps)
+      const other = join(packageDir, "..", "other-helper")
+      writeFileSync(other, HELPER_BYTES)
+      await runWithDeps(ctx(packageDir), { ...deps, env: { ...process.env, CUD_HELPER: other } })
+      expect(seen).toEqual([true, false])
+    })
+  })
+
   test("no helper key: nothing is written and the compiled-CLI text is given", async () => {
     await withEmbedded(false, async (packageDir) => {
       const { order, deps } = fakes()
@@ -254,7 +271,7 @@ describe("runWithDeps: real embedded table", () => {
       expect(r.kind).toBe("tool_result")
       if (r.kind !== "tool_result") return
       expect(r.is_error).toBe(true)
-      expect(r.content).toBe(missingHelperText(bin, false))
+      expect(r.content).toBe(missingHelperText(bin, undefined))
       expect(r.displayHeader).toContain("helper not included")
     })
   })

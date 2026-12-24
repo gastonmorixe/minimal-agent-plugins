@@ -380,6 +380,7 @@ describe("Item 2.2: timeout detection, recover(), and dispose() lease lifecycle"
     const res = await recoverWithDeps(makeRecoveryCtx("capture_timeout"), {
       env,
       extract: () => ({ ok: true, path: "/bin/helper" }),
+      diskGood: () => true,
       probe: async () =>
         spawned > 0
           ? {
@@ -659,7 +660,9 @@ describe("Item 2.5: dynamic env paths, spawnDaemon error handler, manifest.json,
 
   test("bin/cud.ts uses atomic temp build rename, ping timeout, spawnLockPath, and no global pkill", () => {
     const cudSrc = readFileSync(join(import.meta.dir, "..", "bin", "cud.ts"), "utf8")
-    expect(cudSrc).toContain("renameSync(tmpBin, BUILD_BIN)")
+    expect(cudSrc).toContain("await buildHelper({")
+    const buildSrc = readFileSync(join(import.meta.dir, "build-helper.ts"), "utf8")
+    expect(buildSrc).toContain("renameSync(tmpBin, bin)")
     expect(cudSrc).toContain("AbortSignal.timeout(PING_TIMEOUT_MS)")
     expect(cudSrc).toContain("spawnLockPath()")
     expect(cudSrc).toContain("stopScopedDaemon(sock, { pingPid })")
@@ -775,6 +778,7 @@ describe("T3, T4, and T6 hardening regressions", () => {
     const res = await recoverWithDeps(makeRecoveryCtx("capture_timeout"), {
       env,
       extract: () => ({ ok: true, path: "/bin/helper" }),
+      diskGood: () => true,
       readDaemonPid: () => undefined,
       probe: async () => ({
         kind: "answer",

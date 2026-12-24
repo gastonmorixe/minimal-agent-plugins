@@ -263,8 +263,11 @@ describe("F4: no SIGKILL for an old helper that another live session uses", () =
       socketExists: () => true,
       probe: async () => ({
         kind: "answer",
-        info: spawned ? { protocol: HELPER_PROTOCOL, pid: 7002 } : { protocol: 1, pid: 7001 },
+        info: spawned
+          ? { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 7002 }
+          : { protocol: 1, pid: 7001 },
       }),
+      diskGood: () => true,
       kill: (_pid, signal) => {
         signals.push(signal)
         if (signal === "SIGKILL") alive = false

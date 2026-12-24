@@ -18,6 +18,7 @@ import {
   type EnsureDeps,
   ensureDaemon,
   HELPER_PROTOCOL,
+  HELPER_VERSION,
   isCurrent,
   type PingInfo,
   type ProbeResult,
@@ -46,9 +47,10 @@ function world(initial: PingInfo | null) {
     probe: async () => toProbe(state.answer),
     spawn: () => {
       state.spawns++
-      state.answer = { protocol: HELPER_PROTOCOL, pid: 222 }
+      state.answer = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 222 }
       state.alive = true
     },
+    diskGood: () => true,
     kill: (pid, signal) => {
       state.kills.push({ pid, signal })
       state.answer = null
@@ -94,7 +96,11 @@ describe("parsePing and isCurrent", () => {
 
 describe("ensureDaemon: protocol handshake", () => {
   test("a current daemon is kept: no kill, no spawn", async () => {
-    const { state, deps } = world({ protocol: HELPER_PROTOCOL, pid: 111 })
+    const { state, deps } = world({
+      protocol: HELPER_PROTOCOL,
+      helperVersion: HELPER_VERSION,
+      pid: 111,
+    })
     expect(await ensureDaemon(deps)).toEqual({ ok: true })
     expect(state.kills).toEqual([])
     expect(state.spawns).toBe(0)
@@ -174,7 +180,7 @@ describe("ensureDaemon: protocol handshake", () => {
     deps.spawn = () => {
       state.spawns++
       state.alive = true
-      state.answer = { protocol: HELPER_PROTOCOL, pid: 222 }
+      state.answer = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 222 }
     }
     expect(await ensureDaemon(deps)).toEqual({ ok: true })
     expect(state.spawns).toBe(1)

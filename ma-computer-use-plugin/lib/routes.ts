@@ -66,6 +66,43 @@ export function isMutatingRequest(route: string, body?: Record<string, unknown>)
   return MUTATING_ROUTES.has(route)
 }
 
+/**
+ * The daemon routes that only read. An older helper gets no other route. It is a
+ * list of permitted routes, so a new route is refused until someone adds it.
+ */
+const READ_ROUTES: ReadonlySet<string> = new Set<Route>([
+  "ping",
+  "perms",
+  "apps",
+  "windows",
+  "snapshot",
+  "find",
+  "elementAtPoint",
+  "focused",
+  "describe",
+  "getValue",
+  "screenshot",
+  "targets",
+])
+
+/**
+ * True when a daemon request only reads. `perms` with a prompt is not a read: it
+ * shows system dialogs and opens System Settings.
+ */
+export function isReadRequest(route: string, body?: Record<string, unknown>): boolean {
+  if (!READ_ROUTES.has(route)) return false
+  return route !== "perms" || body?.prompt === undefined || body.prompt === false
+}
+
+/** True when a full tool call only reads: a `wait`, or a `batch` where each step only reads. */
+export function isReadCall(route: string, body: Record<string, unknown>): boolean {
+  if (route === "wait") return true
+  if (route !== "batch") return isReadRequest(route, body)
+  return (body.sequence as Record<string, unknown>[]).every(
+    (step) => step.action !== "batch" && isReadCall(String(step.action), step),
+  )
+}
+
 export interface ValidatedInput {
   route: Route
   body: Record<string, unknown>

@@ -38,6 +38,20 @@ export function isCompiledHost(): boolean {
   return hasEmbeddedPlugins() || isStandaloneExecutable()
 }
 
+/**
+ * True when the helper at `bin` comes from the same embedded package as this
+ * plugin code. The two are from one build, so the helper is good with no stamp.
+ *
+ * @param packageDir - The plugin folder (`ctx.packageDir`).
+ * @param env - The environment. With `CUD_HELPER`, the helper is another file.
+ */
+export function isEmbeddedHelper(
+  packageDir: string,
+  env: Record<string, string | undefined>,
+): boolean {
+  return !env.CUD_HELPER && pluginPackageFor(packageDir).kind === "embedded"
+}
+
 /** The result of {@link extractHelper}. It never throws. */
 export type ExtractResult = { ok: true; path: string } | { ok: false; error: string }
 

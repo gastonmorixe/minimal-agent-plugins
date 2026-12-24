@@ -15,6 +15,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { readProcessStartTimeMs } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
 import { daemonLockPathFor, logPath } from "./paths.ts"
+import { isReadRequest } from "./routes.ts"
 import { acquireLockWait, pidAlive, SpawnLockBusyError, SpawnLockFileError } from "./spawn-lock.ts"
 import type { PingTelemetry } from "./types.ts"
 
@@ -297,6 +298,17 @@ export async function stopPidWithEscalation(
     : { stopped: true }
 }
 
+/**
+ * A transport for an older helper. It sends only reads. Each other request, also
+ * one with a route that it does not know, throws `refusal` and sends nothing.
+ */
+export function readsOnly(socketFetch: SocketFetch, refusal: string): SocketFetch {
+  return async (route, body, opts) => {
+    if (!isReadRequest(route, body)) throw new Error(refusal)
+    return socketFetch(route, body, opts)
+  }
+}
+
 /** The part of `fetch` that the transport uses. A test injects a fake. */
 export type FetchImpl = (url: string, init: RequestInit & { unix: string }) => Promise<Response>
 
@@ -374,11 +386,15 @@ export const HELPER_PROTOCOL = 3
  * `helperVersion`). {@link judgePing} replaces a helper with a lower number
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
- *
- * It alone cannot refuse an old helper: {@link judgePing} ignores it when it
- * cannot read the binary. {@link HELPER_PROTOCOL} does that.
  */
 export const HELPER_VERSION = 7
+
+/**
+ * The oldest helper version that can serve reads to this client while it has the
+ * protocol of this client. Version 6 is the first one that hides the value of a
+ * password field. Increase it when a new version corrects a leak in a read.
+ */
+export const MIN_READ_VERSION = 6
 
 /** The time limit for an old helper to stop after SIGTERM. */
 export const STOP_TIMEOUT_MS = 2_000
@@ -514,9 +530,9 @@ export type PingVerdict = "ok" | "protocol" | "old-version" | "other-build"
  * default socket, so an mtime rule made two sessions stop the helper of the
  * other on each call.
  *
- * With no `binary` to compare (the file cannot be read), only the protocol
- * counts (rules a and b). A spawn of a file that cannot be read can fail, so
- * do not stop a running helper for it.
+ * With no `binary` to compare (the file cannot be read), rule f does not apply.
+ * The result tells only if the helper can serve. {@link EnsureDeps.diskGood}
+ * tells if it can be stopped.
  *
  * @param info - The ping info.
  * @param need - The protocol that this client speaks.
@@ -531,13 +547,37 @@ export function judgePing(
 ): PingVerdict {
   if (!isCurrent(info, need)) return "protocol"
   if ((info.protocol ?? 0) > need) return "ok"
-  if (binary === undefined) return "ok"
   const running = info.helperVersion ?? 0
   if (running < version) return "old-version"
   if (running > version) return "ok"
   const file = info.binary
-  if (file === undefined || file.path !== binary.path) return "ok"
+  if (file === undefined || file.path !== binary?.path) return "ok"
   return sameBinary(file, binary) ? "ok" : "other-build"
+}
+
+/**
+ * True when a restart (`recover`, `cud restart`) can stop a helper that answers
+ * the ping, because the binary on the disk gives a helper that is not worse:
+ *
+ * 1. The helper can serve this client, and it runs the file on the disk.
+ * 2. Or the disk is good, and the helper is not newer than this client.
+ *
+ * @param info - The ping of the helper.
+ * @param binary - The file on the disk.
+ * @param diskGood - True when that file is good ({@link EnsureDeps.diskGood}).
+ */
+export function canRestart(
+  info: PingInfo,
+  binary: BinaryIdentity | undefined,
+  diskGood: () => boolean,
+): boolean {
+  const sameFile =
+    binary !== undefined && info.binary !== undefined && sameBinary(info.binary, binary)
+  if (sameFile && judgePing(info, HELPER_PROTOCOL, binary) === "ok") return true
+  const newer =
+    (info.protocol ?? 0) > HELPER_PROTOCOL ||
+    (isCurrent(info) && (info.helperVersion ?? 0) > HELPER_VERSION)
+  return !newer && diskGood()
 }
 
 /** `<path> (<size> bytes, mtime <mtime>)`, for an error. */
@@ -591,8 +631,11 @@ export async function probePing(
   return info === null ? ABSENT : { kind: "answer", info }
 }
 
-/** The result of {@link ensureDaemon}. */
-export type EnsureResult = { ok: true } | { ok: false; header: string; error: string }
+/**
+ * The result of {@link ensureDaemon}. With `reads`, an older helper runs that can
+ * serve reads. It must get no input: `error` is the text that refuses it.
+ */
+export type EnsureResult = { ok: true } | { ok: false; header: string; error: string; reads?: true }
 
 /**
  * Keys of helper binaries that started an old helper in this process (review
@@ -638,11 +681,16 @@ export interface EnsureDeps {
   lockStaleMs?: number
   /**
    * The identity of the helper binary that `spawn` starts (reviews M3 and
-   * N1). A current helper with a lower `helperVersion`, or the same version
-   * at this path with another size or mtime, is stopped and replaced
-   * ({@link judgePing}). Unset: only the protocol counts.
+   * N1). A current helper of the same version at this path with another size
+   * or mtime is another build ({@link judgePing}). Unset: no such compare.
    */
   binary?: BinaryIdentity
+  /**
+   * True when the binary that `spawn` starts is proven good for this client
+   * (lib/helper-stamp.ts). A helper that answers is stopped only then. Default:
+   * false, so a caller that does not set it cannot stop such a helper.
+   */
+  diskGood?: () => boolean
   /** The helper version that `spawn` starts. Default {@link HELPER_VERSION}. */
   helperVersion?: number
   /**
@@ -676,7 +724,8 @@ export interface EnsureDeps {
 }
 
 /** The default last sentence of an "old binary" error. */
-export const RELEASE_HINT = "Install a release where the two agree."
+export const RELEASE_HINT =
+  "Do not send this call again. Ask the user to install a release where the helper and the plugin agree."
 
 /** The protocol text of a ping, for an error. */
 function protocolText(info: PingInfo): string {
@@ -718,10 +767,10 @@ function oldHelperText(
   deps: EnsureDeps,
   need: number,
 ): string {
-  if (verdict === "protocol" || deps.binary === undefined) {
+  if (verdict === "protocol") {
     return `an old computer-use helper (${protocolText(info)}, this plugin needs protocol ${need}) holds the socket ${deps.sock}`
   }
-  if (verdict === "old-version" || info.binary === undefined) {
+  if (verdict === "old-version" || info.binary === undefined || deps.binary === undefined) {
     return `an older computer-use helper (${versionText(info)}, this plugin ships helperVersion ${shipped(deps)}) holds the socket ${deps.sock}`
   }
   return `a computer-use helper from another build (it runs ${describeBinary(info.binary)}, this plugin starts ${describeBinary(deps.binary)}) holds the socket ${deps.sock}`
@@ -798,7 +847,7 @@ function logText(deps: EnsureDeps): string {
 }
 
 /** The error for a helper that holds the socket but did not answer the ping in time. */
-function busyError(deps: EnsureDeps): EnsureResult {
+export function busyError(deps: Pick<EnsureDeps, "logPath">): EnsureResult {
   const log =
     deps.logPath === undefined ? "" : ` If it repeats, check the helper log: ${deps.logPath}`
   return {
@@ -830,6 +879,7 @@ function mismatchError(verdict: PingVerdict, info: PingInfo, deps: EnsureDeps): 
       ok: false,
       header,
       error: `the computer-use helper answers with ${versionText(info)}, but this plugin ships helperVersion ${shipped(deps)}. The helper binary is older than the plugin. ${deps.oldBinaryHint ?? RELEASE_HINT}`,
+      ...(canRead(verdict, info) ? { reads: true } : {}),
     }
   }
   const expected = deps.binary === undefined ? "" : `, expected ${describeBinary(deps.binary)}`
@@ -850,6 +900,41 @@ function cannotServeError(
   return verdict === "protocol"
     ? oldBinaryError(info, deps, need)
     : mismatchError(verdict, info, deps)
+}
+
+/** True when an older helper can serve reads: the same protocol, and {@link MIN_READ_VERSION}. */
+function canRead(verdict: PingVerdict, info: PingInfo): boolean {
+  return verdict === "old-version" && (info.helperVersion ?? 0) >= MIN_READ_VERSION
+}
+
+/**
+ * Use a helper that answers, with no stop and no start.
+ *
+ * @returns `ok` when it can serve. `other-build` also can: it has the correct
+ *   version. Else the error that tells how to get the new helper.
+ */
+export function useRunning(
+  info: PingInfo,
+  deps: Pick<EnsureDeps, "binary" | "protocol" | "helperVersion" | "oldBinaryHint">,
+): EnsureResult {
+  const need = deps.protocol ?? HELPER_PROTOCOL
+  const version = deps.helperVersion ?? HELPER_VERSION
+  const verdict = judgePing(info, need, deps.binary, version)
+  if (verdict === "ok" || verdict === "other-build") return { ok: true }
+  const mismatch =
+    verdict === "protocol"
+      ? `The running helper has ${protocolText(info)}, and this plugin needs protocol ${need}.`
+      : `The running helper is version ${info.helperVersion ?? "unknown"}, and this plugin needs version ${version}.`
+  const reads = canRead(verdict, info)
+  const left = reads
+    ? "The helper was not stopped. Other sessions can still use it, and calls that only read still work."
+    : "The helper was not stopped, and other sessions can still use it."
+  return {
+    ok: false,
+    header: "old helper",
+    error: `this call did nothing. ${mismatch} ${left}\n${deps.oldBinaryHint ?? RELEASE_HINT}`,
+    ...(reads ? { reads: true } : {}),
+  }
 }
 
 /** The key of one binary version for the H3 memory: path, size, mtime. */
@@ -906,6 +991,8 @@ async function ensureFrom(
   if (state.kind === "answer") {
     const verdict = judgePing(state.info, need, deps.binary, shipped(deps))
     if (verdict === "ok") return { ok: true }
+    // It works for other sessions. Do not stop it for a binary that is possibly old too.
+    if (deps.diskGood?.() !== true) return useRunning(state.info, deps)
     // H3 and M3: this binary started a helper that could not serve before. A
     // kill and a new spawn give the same helper again, so stop here.
     if (key !== undefined && oldBinaries.has(key)) {
@@ -955,7 +1042,9 @@ async function ensureFrom(
  * spawn lock (`<sock>.spawn.lock`, fail-closed) and ping again, because
  * another caller can have started a helper meanwhile. An old helper (an old
  * protocol, a lower `helperVersion`, or a rebuild at the same path) is stopped
- * with SIGTERM to the pid of its ping, then a new helper starts.
+ * with SIGTERM to the pid of its ping, then a new helper starts. But when the
+ * binary on the disk is not proven good (`diskGood`), it is not stopped, and
+ * {@link useRunning} gives the result.
  * With no answer, spawn, then ping again up to `attempts` times. The lock is
  * released on every path. Pure control flow with injected effects.
  *
@@ -975,8 +1064,10 @@ export async function ensureDaemon(deps: EnsureDeps): Promise<EnsureResult> {
   } catch {
     return deps.signal?.aborted ? canceledError() : busyError(deps)
   }
-  if (first.kind === "answer" && judgePing(first.info, need, deps.binary, shipped(deps)) === "ok") {
-    return { ok: true }
+  if (first.kind === "answer") {
+    if (judgePing(first.info, need, deps.binary, shipped(deps)) === "ok") return { ok: true }
+    // The helper stays, so there is no need for the lock.
+    if (deps.diskGood?.() !== true) return useRunning(first.info, deps)
   }
   if (first.kind === "timeout" && (!deps.canBootSweep || !deps.readDaemonPid)) {
     return busyError(deps)

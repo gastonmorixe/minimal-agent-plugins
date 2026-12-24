@@ -22,6 +22,7 @@ import {
   ensureDaemon,
   type FetchImpl,
   HELPER_PROTOCOL,
+  HELPER_VERSION,
   HelperTimeoutError,
   isExpectedDaemonPid,
   makeBunSocketFetch,
@@ -166,8 +167,12 @@ describe("T2 & T5: PID reuse guard, waitWithAbort, and stopOldDaemon escalation"
         probeCalls += 1
         if (probeCalls === 1) return { kind: "answer", info: { protocol: 1, pid: 7001 } }
         if (spawned === 0) throw new Error("transient socket error")
-        return { kind: "answer", info: { protocol: HELPER_PROTOCOL, pid: 7002 } }
+        return {
+          kind: "answer",
+          info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 7002 },
+        }
       },
+      diskGood: () => true,
       kill: (pid, signal) => {
         signals.push({ pid, signal })
         if (signal === "SIGKILL") alive = false

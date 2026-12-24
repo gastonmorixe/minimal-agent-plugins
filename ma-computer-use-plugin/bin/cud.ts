@@ -2,11 +2,13 @@
 /**
  * Control CLI for the ComputerUseHelper daemon (one Swift Mach-O binary).
  *
- *   cud build           compile native/build/ComputerUseHelper atomically with swiftc, run --selftest
+ *   cud build           compile native/build/ComputerUseHelper atomically with swiftc, run --selftest, write its stamp
+ *   cud build --if-needed   the same, but do nothing when the binary is good and the sources did not change
  *   cud notarize        legacy, opt-in: Release .app + Developer ID sign + notarize
  *   cud start           launch the helper binary as a detached daemon
  *   cud stop            terminate the daemon scoped to the active socket
- *   cud restart         stop + start under the spawn lock (needed after a permission grant)
+ *   cud restart         stop + start under the spawn lock (needed after a permission grant). It does not stop
+ *                       a helper that answers when the binary is not proven good. --force skips this check
  *   cud status          report running + ping the socket
  *   cud logs [N]        tail the daemon log
  *   cud perms           print permission status (runs the binary --check)
@@ -14,10 +16,10 @@
  *   cud disable         set the kill switch (daemon refuses mutating actions)
  *   cud enable          clear the kill switch
  *
- * Mirrors ma-chrome-cdp-plugin/bin/cdpd.ts. `build` uses plain `swiftc`, writes
- * to a temp file in `native/build/`, signs and self-tests it, then atomically
- * renames into `ComputerUseHelper` so a running Mach-O is never overwritten in
- * place. `start`, `stop`, and `restart` coordinate strictly on
+ * Mirrors ma-chrome-cdp-plugin/bin/cdpd.ts. `build` (lib/build-helper.ts) uses
+ * plain `swiftc`, writes to a temp file in `native/build/`, signs and self-tests
+ * it, then atomically renames into `ComputerUseHelper` so a running Mach-O is
+ * never overwritten in place. `start`, `stop`, and `restart` coordinate strictly on
  * `<sock>.spawn.lock` and target only the PID owning `SOCK` (never global
  * `pkill -x ComputerUseHelper`).
  *
@@ -25,27 +27,21 @@
  */
 
 import { spawn, spawnSync } from "node:child_process"
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
-import { dirname, join } from "node:path"
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { buildHelper } from "../lib/build-helper.ts"
 import {
   binaryIdentityOf,
+  canRestart,
   HELPER_PROTOCOL,
   HELPER_VERSION,
   judgePing,
   PING_TIMEOUT_MS,
   parsePing,
 } from "../lib/client.ts"
+import { goodStamp } from "../lib/helper-stamp.ts"
 import {
   disabledFlagPath,
   helperApp,
@@ -75,87 +71,6 @@ function signingEnv(): NodeJS.ProcessEnv {
 }
 
 const APP = helperApp(PACKAGE_DIR)
-/** Output of `cud build`: one Mach-O file. */
-const BUILD_BIN = join(NATIVE_DIR, "build", "ComputerUseHelper")
-
-/** The `swiftc` target arch for this machine. */
-function swiftArch(): string {
-  return process.arch === "x64" ? "x86_64" : "arm64"
-}
-
-/** Every `.swift` file in native/Sources, sorted, as full paths. */
-function swiftSources(): string[] {
-  const dir = join(NATIVE_DIR, "Sources")
-  return readdirSync(dir)
-    .filter((f) => f.endsWith(".swift"))
-    .sort()
-    .map((f) => join(dir, f))
-}
-
-function removeIfPresent(path: string): void {
-  try {
-    rmSync(path, { force: true })
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * Compile the helper with plain `swiftc` into a temporary file in
- * `native/build/`, optionally sign it, run `--selftest`, and atomically
- * `renameSync` into `ComputerUseHelper` so a running Mach-O binary is never
- * overwritten in place.
- */
-function build(): void {
-  const buildDir = join(NATIVE_DIR, "build")
-  mkdirSync(buildDir, { recursive: true })
-  const tmpBin = join(buildDir, `.ComputerUseHelper.tmp.${process.pid}.${Date.now()}`)
-  const sources = swiftSources()
-  const target = `${swiftArch()}-apple-macos14`
-  console.log(`Compiling ${sources.length} Swift files (swiftc, ${target})...`)
-
-  const cc = spawnSync(
-    "swiftc",
-    ["-O", "-target", target, "-module-name", "ComputerUseHelper", ...sources, "-o", tmpBin],
-    { cwd: NATIVE_DIR, stdio: "inherit" },
-  )
-  if (cc.status !== 0) {
-    removeIfPresent(tmpBin)
-    console.error("swiftc failed")
-    process.exit(cc.status ?? 1)
-  }
-
-  const identity = process.env.MA_CU_SIGN_IDENTITY ?? ""
-  if (identity !== "") {
-    console.log(`Signing with MA_CU_SIGN_IDENTITY: ${identity}`)
-    const sign = spawnSync(
-      "codesign",
-      ["--force", "--options", "runtime", "--sign", identity, tmpBin],
-      { stdio: "inherit" },
-    )
-    if (sign.status !== 0) {
-      removeIfPresent(tmpBin)
-      console.error("codesign failed")
-      process.exit(sign.status ?? 1)
-    }
-  } else {
-    console.log("No MA_CU_SIGN_IDENTITY: keeping the linker ad-hoc signature.")
-  }
-
-  console.log("Running --selftest...")
-  const st = spawnSync(tmpBin, ["--selftest"], { stdio: "inherit" })
-  if (st.status !== 0) {
-    removeIfPresent(tmpBin)
-    console.error("selftest failed")
-    process.exit(st.status ?? 1)
-  }
-
-  renameSync(tmpBin, BUILD_BIN)
-
-  console.log(`\nBuilt: ${BUILD_BIN}`)
-  spawnSync("codesign", ["-dv", "--verbose=2", BUILD_BIN], { stdio: "inherit" })
-  spawnSync("codesign", ["-d", "-r-", BUILD_BIN], { stdio: "inherit" })
-}
 
 /** Ping the daemon at `sock` with a bounded timeout so `cud status` never hangs. */
 async function ping(sock: string): Promise<Record<string, unknown> | null> {
@@ -266,8 +181,12 @@ const bin = helperBinary(PACKAGE_DIR)
 
 switch (cmd) {
   case "build": {
-    build()
-    break
+    process.exit(
+      await buildHelper({
+        packageDir: PACKAGE_DIR,
+        ifNeeded: process.argv.includes("--if-needed"),
+      }),
+    )
   }
   case "notarize": {
     // Legacy and opt-in: `build` does not use it. It needs xcodegen + xcodebuild,
@@ -325,7 +244,9 @@ switch (cmd) {
           console.log("already running")
           return 0
         }
-        console.error(`running helper is outdated (${verdict ?? "invalid ping"}). Run: cud restart`)
+        console.error(
+          `running helper is outdated (${verdict ?? "invalid ping"}). Run: cud build --if-needed, then cud restart`,
+        )
         return 1
       }
       if (!startDaemon(bin, logFile)) return 1
@@ -360,6 +281,20 @@ switch (cmd) {
   }
   case "restart": {
     const code = await withSpawnLock(async () => {
+      const body = await ping(sock)
+      const running = body === null ? null : parsePing({ status: 200, body })
+      const need = { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION }
+      if (
+        running !== null &&
+        !process.argv.includes("--force") &&
+        !canRestart(running, binaryIdentityOf(bin), () => goodStamp(bin, need) !== undefined)
+      ) {
+        console.error(
+          `The helper (pid ${running.pid ?? "unknown"}) was not stopped: it answers, and ${bin} is not proven to be as good.\n` +
+            "Run `cud build --if-needed`, then `cud restart`. `cud restart --force` skips this check.",
+        )
+        return 1
+      }
       const stopRes = await stopScopedDaemon(sock, { pingPid })
       if (stopRes.kind === "failed") {
         console.error(`failed to stop existing daemon: ${stopRes.detail}`)
@@ -442,7 +377,7 @@ switch (cmd) {
   }
   default:
     console.log(
-      "usage: cud {build|notarize|start|stop|restart|status|logs [N]|perms|prompt|disable|enable}\n" +
+      "usage: cud {build [--if-needed]|notarize|start|stop|restart [--force]|status|logs [N]|perms|prompt|disable|enable}\n" +
         "  build     swiftc -> native/build/ComputerUseHelper (atomic rename, ad-hoc sign unless MA_CU_SIGN_IDENTITY is set)\n" +
         "  notarize  legacy, opt-in: Release .app + Developer ID + notarytool",
     )

@@ -85,6 +85,7 @@ function depsOf(sock: ReturnType<typeof socket>, client: Client): EnsureDeps {
     attempts: 3,
     stopTimeoutMs: 500,
     binary: client.binary,
+    diskGood: () => true,
     protocol: client.protocol,
     helperVersion: client.helperVersion,
     oldBinaries: new Set(),

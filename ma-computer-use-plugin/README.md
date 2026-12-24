@@ -88,11 +88,12 @@ ln -s "$PWD" <project>/.agents/minimal-agent/plugins/ma-computer-use-plugin
 
 | command              | what                                                                            |
 | -------------------- | ------------------------------------------------------------------------------- |
-| `build`              | `swiftc` → `native/build/ComputerUseHelper` (ad-hoc), then `--selftest`         |
+| `build`              | `swiftc` → `native/build/ComputerUseHelper` (ad-hoc), `--selftest`, stamp       |
+| `build --if-needed`  | the same, but only when the binary is not good or the sources changed           |
 | `notarize`           | legacy, opt-in: Release `.app` + Developer ID sign + notarytool submit + staple |
 | `start`              | launch the helper binary as a detached daemon                                   |
 | `stop`               | terminate the daemon                                                            |
-| `restart`            | stop + start (needed after a permission grant)                                  |
+| `restart [--force]`  | stop + start (needed after a permission grant), see "After a pull"              |
 | `status`             | running? + ping the socket (shows version, protocol + perms)                    |
 | `logs [N]`           | tail the daemon log                                                             |
 | `perms`              | print permission status (runs the binary `--check`)                             |
@@ -111,7 +112,8 @@ have to call `start`. You still must `build` and grant permissions once.
 `ping` gives `protocol` (`Router.protocolVersion` in Swift, `HELPER_PROTOCOL` in
 `lib/client.ts`, now `3`). An old helper (an older build, for example the legacy
 `.app`) can still hold the socket. Its ping gives no `protocol` or a lower one, and
-it has no `targets` route or no human-input detector. Then the handler:
+it has no `targets` route or no human-input detector. When the binary on the disk is
+good (see "After a pull" below), the handler:
 
 1. Sends `SIGTERM` to the pid that the ping gave. It never kills another pid, pid 1
    or its own pid.
@@ -142,7 +144,8 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `7`), and the handler uses these rules in this sequence:
+`lib/client.ts`, now `7`), and the handler uses these rules in this sequence. Each
+stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
 2. A higher `protocol`: keep the helper. A client never stops a newer helper.
@@ -155,6 +158,44 @@ All checkouts and the compiled CLI share one socket. So `ping` also gives
 The handler does not compare the mtime of two paths. The mtime is the time of the
 build or of the extract, not the age of the code. Increase both `helperVersion`
 numbers together on each change to the helper code that clients must get.
+
+### After a pull
+
+A pull can bring a newer client, but it does not build the helper. So `cud build` writes
+`native/build/ComputerUseHelper.stamp.json`, with the hash of the binary, the hash of the
+Swift sources and the two versions. The binary is **good** when the stamp has the hash of
+the file on the disk, and no version is lower than the client needs. A helper that is
+embedded in the same compiled CLI as this plugin is also good.
+
+| Helper that answers the ping      | Good binary | No good binary                            |
+| --------------------------------- | ----------- | ----------------------------------------- |
+| Correct or newer version          | used        | used                                      |
+| Correct version, the file changed | replaced    | used                                      |
+| Older version, the same protocol  | replaced    | not stopped: reads work, input is refused |
+| Older protocol                    | replaced    | not stopped: all calls are refused        |
+
+1. A refused call sends nothing to the helper. One input step refuses the full `batch`.
+   `perms` with `prompt: true` is also refused. Reads need version 6 or newer.
+2. The error gives the agent the full command, `cud build --if-needed`. After it, the next
+   `Computer` call replaces the helper.
+3. A helper that does not answer the ping can be stopped also with no good binary, with the
+   limits above.
+4. The recovery after a failed call and `cud restart` stop a helper that answers only when
+   the binary is good, or when the helper has the correct version and runs that same file.
+   They do not stop a newer helper. `cud restart --force` skips this check. `cud stop` has no such check.
+5. A binary from before the stamp works as before. It needs one `cud build --if-needed`
+   before the client can replace an older helper with it.
+
+`cud build --if-needed` is safe to repeat, also from two sessions at once, and it asks no
+question. It does not stop or start the helper.
+
+| Exit code | Meaning                                                         |
+| --------: | --------------------------------------------------------------- |
+|         0 | The binary is good, or the build made a good one                |
+|         3 | No Swift compiler: install the Command Line Tools               |
+|         1 | Another failure, with the cause on stderr. The old binary stays |
+
+The stamp prevents mistakes. It is not a security control.
 
 ## Tool usage (`Computer`)
 
@@ -387,7 +428,7 @@ The fastlane equivalent is `cd native && fastlane mac notarize`.
 manifest.json            # declares the Computer tool
 handlers/computer.ts     # tool handler (thin unix-socket client)
 bin/cud.ts               # control CLI + auto-spawn
-lib/{client,embedded-helper,missing-helper,paths,render,routes,spawn-lock,style,types}.ts
+lib/{build-helper,client,embedded-helper,helper-stamp,missing-helper,paths,render,routes,spawn-lock,style,types}.ts
 ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 native/
   Sources/*.swift        # the daemon (build compiles these with swiftc)
