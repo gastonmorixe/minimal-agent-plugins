@@ -39,7 +39,11 @@ import type {
   ProviderSetupContext,
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { waferApiKeyAuth } from "./auth.ts"
 import { waferMediaLimits } from "./input-formats.ts"
@@ -124,7 +128,12 @@ export const waferAdapter: ProviderAdapter = {
     }
     // Accumulate usage from the stream's terminal message_delta event so the
     // footer displays per-session token totals and estimated cost.
-    for await (const ev of translateOpenAIChatStream(parseSse<OpenAIChatChunk>(response.body))) {
+    for await (const ev of translateOpenAIChatStream(
+      parseSse<OpenAIChatChunk>(response.body, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: CHAT_REPLY_GRACE_MS,
+      }),
+    )) {
       if (isEvent(ev, "message_delta")) {
         accumulateWaferUsage(ev.usage)
       }

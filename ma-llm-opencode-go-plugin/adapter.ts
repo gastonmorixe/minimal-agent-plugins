@@ -35,7 +35,11 @@ import {
 } from "@minimal-agent/core/plugin-api/llm/openai-chat"
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { opencodeApiKeyAuth } from "./auth.ts"
 import { CAPS_OPENCODE_CHAT_FALLBACK } from "./capabilities.ts"
@@ -377,7 +381,11 @@ export const opencodeAdapter: ProviderAdapter &
     let events: AsyncIterable<CanonicalEvent>
     if (model.surfaceId === "openai-chat-completions")
       events = translateOpenAIChatStream(
-        parseSse<OpenAIChatChunk>(response.body, { contentEncoding }),
+        parseSse<OpenAIChatChunk>(response.body, {
+          contentEncoding,
+          stopAfter: chatReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
       )
     else if (model.surfaceId === "anthropic-messages")
       events = translateAnthropicStream(

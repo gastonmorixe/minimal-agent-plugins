@@ -9,7 +9,11 @@
 
 import { classifyUpstreamError, tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
 import type { SurfaceCodec } from "@minimal-agent/core/plugin-api/llm/surface-codec"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { CAPS_GPT_4O_CHAT } from "./capabilities.ts"
 import { buildOpenAIChatBody } from "./chat/request-body.ts"
@@ -48,7 +52,12 @@ export const openAIChatCompletionsCodec: SurfaceCodec = {
     }
   },
   async *translateStream({ body }) {
-    yield* translateOpenAIChatStream(parseSse<OpenAIChatChunk>(body))
+    yield* translateOpenAIChatStream(
+      parseSse<OpenAIChatChunk>(body, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: CHAT_REPLY_GRACE_MS,
+      }),
+    )
   },
   classifyError(status, body) {
     const upstreamCode = parseOpenAIErrorCode(body)

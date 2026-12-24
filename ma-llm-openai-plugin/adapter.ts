@@ -33,7 +33,11 @@ import type {
   ProviderSetupContext,
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { openAIApiKeyAuth, openAIOAuthLogin } from "./auth.ts"
 import { buildOpenAIChatBody } from "./chat/request-body.ts"
@@ -151,7 +155,12 @@ export const openaiAdapter: ProviderAdapter &
       if (!response.body) {
         throw new Error("OpenAI Chat API: empty response body for stream")
       }
-      yield* translateOpenAIChatStream(parseSse<OpenAIChatChunk>(response.body))
+      yield* translateOpenAIChatStream(
+        parseSse<OpenAIChatChunk>(response.body, {
+          stopAfter: chatReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
+      )
       return
     }
 

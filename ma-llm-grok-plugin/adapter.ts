@@ -31,7 +31,11 @@ import {
 } from "@minimal-agent/core/plugin-api/llm/openai-chat"
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { grokApiKeyAuth } from "./auth.ts"
 import { buildGrokHeaders } from "./headers.ts"
@@ -163,7 +167,12 @@ export const grokAdapter: ProviderAdapter = {
       setGrokRateLimits(response.headers)
       maybeRefreshOAuthBilling(auth, networkClient)
       if (!response.body) throw new Error("Grok Chat API: empty response body for stream")
-      for await (const ev of translateOpenAIChatStream(parseSse<OpenAIChatChunk>(response.body))) {
+      for await (const ev of translateOpenAIChatStream(
+        parseSse<OpenAIChatChunk>(response.body, {
+          stopAfter: chatReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
+      )) {
         if (isEvent(ev, "message_delta")) accumulateGrokUsage(ev.usage)
         yield ev
       }

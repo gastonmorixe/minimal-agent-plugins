@@ -42,6 +42,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `19:49:34-0500` **A complete reply on a connection the provider kept open is no longer retried (todo 005).** The plain chat stream (`parseSse` in core) now stops a short grace after `finish_reason` and cancels the wire; the delta stream (`parseDeltaSse` in this plugin) ends at `delta.done`, or after a short grace from `[DONE]`. Before, both waited for EOF, the stream watchdog fired `stream_idle`, and the request was sent again (the provider can bill it twice). A stream cut before its end event still fails and is retried. Every plain-chat provider passes the stop condition (`chatReplyComplete`).
+
 - `13:10:23 -0500` **Claude 5.6 self-heal** (`ma-llm-anthropic-plugin`). On the
   400 "thinking block is bound to a different conversation", the adapter sends
   again one time with `thinking.block_binding.prefix_mismatch_behavior:

@@ -31,7 +31,11 @@ import {
 } from "@minimal-agent/core/plugin-api/llm/openai-chat"
 import type { RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { metaApiKeyAuth, museOAuthLogin } from "./auth.ts"
 import { metaMediaLimits } from "./input-formats.ts"
@@ -169,7 +173,12 @@ export const metaAdapter: ProviderAdapter &
       if (!response.body) {
         throw new Error("Meta Model API: empty response body for stream")
       }
-      for await (const ev of translateOpenAIChatStream(parseSse<OpenAIChatChunk>(response.body))) {
+      for await (const ev of translateOpenAIChatStream(
+        parseSse<OpenAIChatChunk>(response.body, {
+          stopAfter: chatReplyComplete,
+          stopGraceMs: CHAT_REPLY_GRACE_MS,
+        }),
+      )) {
         if (isEvent(ev, "message_delta")) {
           accumulateMetaUsage(ev.usage)
         }

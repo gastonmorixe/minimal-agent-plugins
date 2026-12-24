@@ -25,7 +25,11 @@ import {
 import type { RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import type { MediaLimits } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { clinepassApiKeyAuth } from "./auth.ts"
 import { clinepassMediaLimits } from "./input-formats.ts"
@@ -125,7 +129,12 @@ export const clinepassAdapter: ProviderAdapter = {
     if (!response.body) {
       throw new Error("ClinePass API: empty response body for stream")
     }
-    for await (const ev of translateOpenAIChatStream(parseSse<OpenAIChatChunk>(response.body))) {
+    for await (const ev of translateOpenAIChatStream(
+      parseSse<OpenAIChatChunk>(response.body, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: CHAT_REPLY_GRACE_MS,
+      }),
+    )) {
       if (isEvent(ev, "message_delta")) {
         accumulateClinepassUsage(ev.usage)
       }

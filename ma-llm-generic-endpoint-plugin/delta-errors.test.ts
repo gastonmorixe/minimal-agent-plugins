@@ -304,10 +304,14 @@ describe("P3: a fault after a finish_reason", () => {
       expectNoPrefix()
     })
 
-    it(`${name} after delta.done commits nothing`, async () => {
-      const { response } = await runTurn(faulty(TEXT, STOP, "[DONE]", deltaDone()))
+    it(`${name} after delta.done keeps the reply and the commit (todo 005)`, async () => {
+      // The proxy commits the turn, then sends `delta.done`. The client stops
+      // at `delta.done` and never reads past it, so the fault after it is not
+      // seen: the reply is kept and the committed prefix is kept.
+      const { response, error } = await runTurn(faulty(TEXT, STOP, "[DONE]", deltaDone()))
+      expect(error).toBeUndefined()
       expect(response?.text).toBe("hi")
-      expectNoPrefix()
+      expect(getDeltaSession(SID)).toMatchObject({ dirty: false, serverPrefixHash: "h1" })
     })
   }
 

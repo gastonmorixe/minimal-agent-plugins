@@ -132,27 +132,62 @@ function parseDeltaSseLine(
 }
 
 /**
- * Parse a delta-proxy SSE stream to EOF, capturing trailing `delta.done` after `[DONE]`.
+ * How long the delta parser waits after `data: [DONE]` for the trailing
+ * `delta.done` frame. The proxy sends `delta.done` after `[DONE]` on the same
+ * socket; a provider can keep the socket open after that, and waiting for EOF
+ * would hold the turn until the stream watchdog fires and the request is sent
+ * again (todo 005).
+ */
+export const DELTA_DONE_GRACE_MS = 250
+
+/**
+ * Parse a delta-proxy SSE stream, capturing the trailing `delta.done` after
+ * `[DONE]`.
  *
  * Enforces identity/gzip encoding, handles chunk boundaries and `\r\n` / `\n`,
  * skips `[DONE]` without stopping early, invokes `onDeltaDone` for `delta.done`
  * frames, throws on an `error` frame, and yields all other frames as OpenAI Chat
  * chunks.
+ *
+ * The stream ends at `delta.done`; after `[DONE]` without one it ends after
+ * {@link DELTA_DONE_GRACE_MS}. In both cases it cancels the wire from our side
+ * when it stops early (todo 005).
  */
 export async function* parseDeltaSse(
   body: ReadableStream<Uint8Array>,
   contentEncoding: string | null | undefined,
   onDeltaDone: (done: DeltaDone) => void,
+  graceMs: number = DELTA_DONE_GRACE_MS,
 ): AsyncIterable<OpenAIChatChunk> {
   assertDecodableEncoding(contentEncoding)
   const reader = await openPlaintextReader(body, contentEncoding)
   const decoder = new TextDecoder()
   let buffer = ""
   let eof = false
+  // Set after `[DONE]`: reads stop at this time (one deadline) if `delta.done`
+  // has not arrived.
+  let deadline = 0
+  let finished = false
 
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      let result: { done: boolean; value?: Uint8Array }
+      if (deadline > 0) {
+        const left = deadline - Date.now()
+        if (left <= 0) break
+        // AbortSignal.timeout is not a raw timer (core timer inventory, S43).
+        const timer = AbortSignal.timeout(left)
+        const wait = new Promise<{ done: true; value?: undefined }>((resolve) => {
+          const stop = () => resolve({ done: true })
+          if (timer.aborted) return stop()
+          timer.addEventListener("abort", stop, { once: true })
+        })
+        result = await Promise.race([reader.read(), wait])
+        if (result.done && timer.aborted) break
+      } else {
+        result = await reader.read()
+      }
+      const { done, value } = result
       if (done) {
         eof = true
         break
@@ -167,20 +202,35 @@ export async function* parseDeltaSse(
       while (newlineIndex >= 0) {
         const rawLine = buffer.slice(0, newlineIndex)
         buffer = buffer.slice(newlineIndex + 1)
-        const chunk = parseDeltaSseLine(rawLine, onDeltaDone)
+        const data = rawLine.trim()
+        if (data.startsWith("data:") && data.slice(5).trim() === "[DONE]" && deadline === 0)
+          deadline = Date.now() + graceMs
+        let seen: DeltaDone | undefined
+        const chunk = parseDeltaSseLine(rawLine, (done) => {
+          seen = done
+          onDeltaDone(done)
+        })
         if (chunk !== undefined) yield chunk
+        if (seen !== undefined) {
+          // `delta.done` is the last frame of the reply: stop here.
+          finished = true
+          break
+        }
         newlineIndex = buffer.indexOf("\n")
       }
+      if (finished) break
     }
-    buffer += decoder.decode()
-    if (buffer.length > MAX_SSE_BUFFER_LENGTH) {
-      throw new Error(
-        `stream_error: SSE line exceeded maximum length of ${MAX_SSE_BUFFER_LENGTH} bytes`,
-      )
-    }
-    if (buffer.length > 0) {
-      const chunk = parseDeltaSseLine(buffer, onDeltaDone)
-      if (chunk !== undefined) yield chunk
+    if (!finished) {
+      buffer += decoder.decode()
+      if (buffer.length > MAX_SSE_BUFFER_LENGTH) {
+        throw new Error(
+          `stream_error: SSE line exceeded maximum length of ${MAX_SSE_BUFFER_LENGTH} bytes`,
+        )
+      }
+      if (buffer.length > 0) {
+        const chunk = parseDeltaSseLine(buffer, onDeltaDone)
+        if (chunk !== undefined) yield chunk
+      }
     }
   } finally {
     if (!eof) {

@@ -14,7 +14,11 @@ import {
   translateOpenAIChatStream,
 } from "@minimal-agent/core/plugin-api/llm/openai-chat"
 import type { SurfaceCodec } from "@minimal-agent/core/plugin-api/llm/surface-codec"
-import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  CHAT_REPLY_GRACE_MS,
+  chatReplyComplete,
+  parseSse,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { CAPS_GROK_45_CHAT } from "./capabilities.ts"
 import { buildGrokHeaders } from "./headers.ts"
@@ -53,7 +57,12 @@ export const grokChatCompletionsCodec: SurfaceCodec = {
     }
   },
   async *translateStream({ body }) {
-    yield* translateOpenAIChatStream(parseSse<OpenAIChatChunk>(body))
+    yield* translateOpenAIChatStream(
+      parseSse<OpenAIChatChunk>(body, {
+        stopAfter: chatReplyComplete,
+        stopGraceMs: CHAT_REPLY_GRACE_MS,
+      }),
+    )
   },
   classifyError(status, body) {
     const upstreamCode = parseErrorCode(body)
