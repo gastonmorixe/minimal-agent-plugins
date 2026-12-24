@@ -40,6 +40,17 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   input, and then the helper reads the wrong app. With a target, `type` and `key`
   still give `focus_unreadable` on such a Mac.
 
+### Added
+
+- **`Computer` draws its own cursor and leaves your mouse alone when it can**
+  (`ma-computer-use-plugin`). A colored pointer glides to the target, shows a ripple
+  on a click and a badge while the agent types, and fades out. A single left click on
+  a native button, check box, radio button or disclosure triangle, or on an empty
+  text field, uses Accessibility, so the real pointer does not move. The other clicks
+  and a drag use the real pointer for a short time and then put it back. `via` in the
+  reply says which way was used: `ax` or `pointer`. Live on 5 Calculator buttons, the
+  real pointer did not move. Move, down, up and a scroll at a point still move it.
+
 ### Changed
 
 - `14:53:37 -0500` **`Computer` input starts at once when the user is idle**

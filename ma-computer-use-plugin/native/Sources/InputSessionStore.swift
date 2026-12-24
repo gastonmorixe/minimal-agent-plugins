@@ -196,6 +196,9 @@ final class InputCall {
         Int(max(0, timeLeft() - Self.timeMargin) / Self.secondsPerCharacter)
     }
 
+    /// The user acted, or the session cannot continue. It does not stop this call.
+    var humanActive: Bool { session.humanStop() != nil }
+
     /// Call immediately before each post. Nil means continue. A stop releases
     /// the held button. The caller must release a key that it holds.
     func checkpoint() -> InputStop? {

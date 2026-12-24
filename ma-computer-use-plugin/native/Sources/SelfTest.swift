@@ -153,6 +153,7 @@ enum SelfTest {
         privateModeChecks()
         privateFilesOnDisk()
         inputRouteChecks()
+        agentCursorChecks()
         eventSuppressionChecks()
         jsonTypeChecks()
         typeStringChunkChecks()

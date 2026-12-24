@@ -53,6 +53,9 @@ enum InputService {
     struct Outcome: Equatable {
         var completed = 0
         var failure: Failure?
+        /// The way of a click or a drag, and its warning. `AgentClick` sets them.
+        var via: String?
+        var warning: String?
     }
 
     /// The single shared event source. Tagged with `agentEventTag` and configured

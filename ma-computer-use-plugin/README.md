@@ -255,6 +255,22 @@ is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
    thumbnail frame, not the AX frame. Use `activate` on the app first to capture
    the full window.
 
+### The drawn cursor
+
+The helper draws its own colored pointer where the agent acts. It never takes the focus or
+a click, and `screen` and `area` screenshots do not show it. It fades out after 4 s with
+no action.
+
+| Input                                                                                                   | `via`     | Your pointer                         |
+| ------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------ |
+| One left click on a native button, check box, radio button, disclosure triangle, or an empty text field | `ax`      | does not move                        |
+| Another click, a click in a web page, or a drag                                                         | `pointer` | moves for a short time and goes back |
+| `move`, `down`, `up`, or a scroll at a point                                                            | none      | moves and stays there                |
+
+The pointer does not go back when you moved the mouse, or when the input stopped in the
+middle of a click. If `warning` says that `AXPress` gave an error, the app possibly did the
+click: read the screen before you click again.
+
 ## Safety
 
 This controls the real machine, unsandboxed. Built-in guardrails (defaults on):

@@ -164,13 +164,22 @@ enum ScreenshotService {
         return cfg
     }
 
+    /// The windows of the helper: its drawn cursor is not a part of the screen.
+    @available(macOS 14.0, *)
+    static func helperWindows(_ content: SCShareableContent, _ req: ShotRequest) -> [SCWindow] {
+        content.windows.filter { w in
+            guard let pid = w.owningApplication?.processID else { return false }
+            return pid == req.excludePid || pid == TargetsService.ownPid
+        }
+    }
+
     @available(macOS 14.0, *)
     static func screenPlan(_ req: ShotRequest, timeout: TimeInterval = Bridge.defaultTimeout) throws -> Plan {
         let content = try TargetsService.shareableContent(onScreenOnly: true, timeout: timeout)
         guard !content.displays.isEmpty else { throw fail("no display found") }
         let idx = try explicitDisplay(req, content) ?? mainIndex(content)
         let d = content.displays[idx]
-        let filter = SCContentFilter(display: d, excludingWindows: [])
+        let filter = SCContentFilter(display: d, excludingWindows: helperWindows(content, req))
         let cfg = baseConfig(points: d.frame.size, scale: pixelScale(filter),
                              maxSize: req.maxSize, cursor: req.cursor ?? true)
         return Plan(filter: filter, config: cfg, bbox: d.frame, displayIndex: idx, displayId: d.displayID, meta: [:])
@@ -194,7 +203,7 @@ enum ScreenshotService {
             throw fail("area is not on display \(idx)", hint: TargetsService.displayHint(content))
         }
         let d = content.displays[idx]
-        let filter = SCContentFilter(display: d, excludingWindows: [])
+        let filter = SCContentFilter(display: d, excludingWindows: helperWindows(content, req))
         let cfg = baseConfig(points: clipped.size, scale: pixelScale(filter),
                              maxSize: req.maxSize, cursor: req.cursor ?? true)
         cfg.sourceRect = Geometry.globalToLocal(clipped, displayFrame: d.frame)
@@ -274,7 +283,7 @@ enum ScreenshotService {
         cfg.ignoreShadowsSingleWindow = true
         if #available(macOS 14.2, *) { cfg.includeChildWindows = true }
 
-        let onScreen = cg.filter(\.onScreenPass).map {
+        let onScreen = cg.filter { $0.onScreenPass && $0.pid != req.excludePid }.map {
             Occluder(id: $0.id, pid: $0.pid, bounds: $0.bounds, layer: $0.layer, alpha: $0.alpha)
         }
         let occluded = isOccluded(id: target.windowID, pid: target.owningApplication?.processID,

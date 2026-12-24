@@ -37,6 +37,16 @@ enum InputRequest {
         }
     }
 
+    /// What the drawn cursor shows, or nil for a request with no point.
+    var cursor: (AgentCursor.Action, CGPoint)? {
+        switch self {
+        case .click(let p, _, _), .down(let p, _): return (.click, p)
+        case .move(let p), .up(let p), .drag(_, let p, _, _): return (.move, p)
+        case .scroll(_, _, let p): return p.map { (.move, $0) }
+        default: return nil
+        }
+    }
+
     /// Escape with no modifiers.
     var isPlainEscape: Bool {
         if case .key(let code, let flags, _) = self { return code == 0x35 && flags.isEmpty }
@@ -116,11 +126,27 @@ struct InputEffects {
         frontFocus: { AXService.focusedAnswer(ofApp: $0) },
         point: { Router.pointError($0, $1) },
         clickedField: { AXService.clickedField(at: $0) },
-        post: { request, call in InputEffects.post(request, call) },
-        typeCharacter: { InputService.typeCharacter($0, call: $1, out: .live) },
+        post: { request, call in
+            // Only a draw: it returns at once, and the input does not wait for it.
+            if let (action, point) = request.cursor { AgentCursor.show(action, at: point) }
+            if case .key = request { AgentCursor.typing() }
+            return AgentClick.run(request, call, effects: .live) { InputEffects.post(request, call) }
+        },
+        typeCharacter: {
+            AgentCursor.typing()
+            return InputService.typeCharacter($0, call: $1, out: .live)
+        },
         pause: { usleep(useconds_t($0 * 1_000_000)) },
-        setValue: { AXService.setValue(handle: $0, value: $1, checkpoint: $2) },
-        perform: { AXService.perform(handle: $0, action: $1, checkpoint: $2) })
+        setValue: { el, value, checkpoint in
+            AgentCursor.around(.move, frame: { Registry.shared.get(el)?.frame }) {
+                AXService.setValue(handle: el, value: value, checkpoint: checkpoint)
+            } worked: { $0["ok"] as? Bool == true }
+        },
+        perform: { el, action, checkpoint in
+            AgentCursor.around(action == "AXPress" ? .click : .move, frame: { Registry.shared.get(el)?.frame }) {
+                AXService.perform(handle: el, action: action, checkpoint: checkpoint)
+            } worked: { $0["ok"] as? Bool == true }
+        })
 
     private static func post(_ request: InputRequest, _ call: InputCall) -> InputService.Outcome {
         switch request {
@@ -420,6 +446,8 @@ extension Router {
         }
         var json: [String: Any] = ["ok": true]
         if let typed { json["typed"] = typed }
+        if let via = outcome.via { json["via"] = via }
+        if let warning = outcome.warning { json["warning"] = warning }
         return ((200, warned(json)), outcome.completed)
     }
 
