@@ -106,6 +106,8 @@ describe("a walk of the tree", () => {
     expect(
       ax.split("stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd"),
     ).toHaveLength(4)
+    // The focus read before the compact walk has the same limits.
+    expect(ax).toContain("stopped() ? nil : appEl.value(kAXFocusedUIElementAttribute as String)")
     expect(ax.split("AXSource(onStuck: { stuck = true })")).toHaveLength(2)
     expect(ax.split("stuck = stuck || appIsStuck(role: kind.role,")).toHaveLength(3)
     expect(ax).toContain("AXUIElementSetMessagingTimeout(el, messagingTimeout)\nreturn el")

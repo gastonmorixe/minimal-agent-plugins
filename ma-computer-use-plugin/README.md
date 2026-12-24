@@ -260,9 +260,11 @@ is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
 This controls the real machine, unsandboxed. Built-in guardrails (defaults on):
 
 - **Kill switch** - `cud disable` (or `CUD_DISABLED=1`) makes the daemon refuse all
-  mutating actions. Reads still work. `cud enable` clears it. The tool error names
-  the switch that is on (the env var or the flag file), so a user with no `cud`
-  can clear it.
+  mutating actions. Reads still work. Only you can turn computer use on again. The
+  tool error tells the agent to stop and ask you, and it names no file and no command.
+  To clear the switch, run `cud enable`. With no `cud`, delete the file
+  `~/Library/Application Support/ma-computer-use/disabled`. If `CUD_DISABLED=1` is
+  set, unset it and restart the helper.
 - **Coordinate clamp** - mouse ops are clamped to the union of display bounds.
 - **Rate limit** - mutating actions are capped (~20/s).
 - **Audit log** - every mutating action is appended (JSONL) to
@@ -377,6 +379,9 @@ The time before the call counts, so there is no wait when you are idle. It gives
 | `human_detector_unavailable` |    503 | No watch for the user, a busy helper, or a locked screen |
 
 Each of these codes stops a `batch`, also with `stopOnError: false`.
+
+A browser can keep secure input on after a password field lost the focus. Then bring a
+different app to the front and try again. The `hint` of `secure_input` says the same.
 
 The event tap starts with the first input call and stays on for 60 s after the last one,
 so the next call knows if you are idle. The input session of a call ends after 35 s

@@ -444,6 +444,10 @@ extension Router {
         if stop == .permissionMissing {
             json["hint"] = "Call Computer{action:\"perms\",prompt:true,pane:\"input\"}. " + Permissions.grantHint
         }
+        // Chromium keeps secure input on after a password field.
+        if stop == .secureInput {
+            json["hint"] = "If no password field has the focus, bring a different app to the front, then try again."
+        }
         return (stop.status, json)
     }
 

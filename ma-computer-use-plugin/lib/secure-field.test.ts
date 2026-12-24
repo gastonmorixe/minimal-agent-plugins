@@ -187,8 +187,11 @@ describe("H-06: each Swift read path uses the secure rules", () => {
   test("each walk stops when the client is gone, at the client limit, or when the app is stuck", () => {
     expectOrder(funcBody(ax, "snapshotText"), [
       "shortWalkEnd(endsAt: endsAt,",
+      "func stopped() -> Bool {",
+      "stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd",
+      "stopped() ? nil : appEl.value(",
       "AXSource(onStuck: { stuck = true })",
-      "expired: { stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd }",
+      "expired: stopped)",
     ])
     expectOrder(ax, ["struct AXSource: SnapshotSource", "AXService.appIsStuck(", "{ onStuck() }"])
     const route = swift("Router.swift")

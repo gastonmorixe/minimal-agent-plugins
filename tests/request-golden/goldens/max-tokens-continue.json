@@ -722,7 +722,7 @@
                 "type": "number"
               },
               "prompt": {
-                "description": "For `perms`: show the missing `ax` and `screen` prompts and open the pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission: tell the user which one.",
+                "description": "For `perms`: if `true`, show missing `ax` and `screen` prompts and open the pane. For the `input` prompt, set `pane` to `input`. Only the user can give a permission: tell the user which one.",
                 "type": "boolean"
               },
               "role": {
@@ -2656,7 +2656,7 @@
                 "type": "number"
               },
               "prompt": {
-                "description": "For `perms`: show the missing `ax` and `screen` prompts and open the pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission: tell the user which one.",
+                "description": "For `perms`: if `true`, show missing `ax` and `screen` prompts and open the pane. For the `input` prompt, set `pane` to `input`. Only the user can give a permission: tell the user which one.",
                 "type": "boolean"
               },
               "role": {

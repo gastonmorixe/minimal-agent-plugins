@@ -1031,6 +1031,11 @@ extension SelfTest {
         let part = rig.send("type", ["text": "abcd"])
         check(part.status == 409 && part.body["code"] as? String == "secure_input"
               && part.body["completed"] as? Int == 3, "a stop gives the completed count")
+        check((part.body["hint"] as? String)?.contains("bring a different app to the front") == true,
+              "secure input that stays on has a hint")
+        let off = Safety.shared.disabledMessage()
+        check(off.contains("Ask the user") && !off.contains("/") && !off.lowercased().contains("delete")
+              && !off.contains("CUD_DISABLED") && !off.contains("cud "), "the kill switch text has no way around it")
         rig = RouteRig()
         rig.typeFails = true
         check(rig.send("type", ["text": "a"]).status == 500 && rig.send("key", ["key": "a"]).status == 500,

@@ -689,11 +689,15 @@ enum AXService {
         guard let (appEl, app) = appElement(pid: pid, bundleId: bundleId) else { return ["error": "app not found"] }
         let walkEnd = shortWalkEnd(endsAt: endsAt, now: HumanActivityMonitor.uptime())
         var stuck = false
+        func stopped() -> Bool {
+            stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd
+        }
         let screen = options.visibleOnly ? unionDisplayBounds() : nil
-        let walk = SnapshotWalk.run(windowRoot ?? appEl, source: AXSource(onStuck: { stuck = true }), focused: appEl.value(kAXFocusedUIElementAttribute as String),
+        let focused: AXUIElement? = stopped() ? nil : appEl.value(kAXFocusedUIElementAttribute as String)
+        let walk = SnapshotWalk.run(windowRoot ?? appEl, source: AXSource(onStuck: { stuck = true }), focused: focused,
             options: .init(mode: mode, screen: screen, includeMenuBar: includeMenuBar, maxNodes: options.maxNodes,
                            maxDepth: options.maxDepth, checkRoot: windowRoot != nil),
-            expired: { stuck || clientGone() || HumanActivityMonitor.uptime() >= walkEnd })
+            expired: stopped)
         guard let tree = walk.root else { return ["error": walk.error ?? "no snapshot"] }
         let out = SnapshotFormat.render(tree, options: .init(
             mode: mode, app: .init(name: app.localizedName, pid: Int(app.processIdentifier)), focus: walk.focus, screen: screen,
