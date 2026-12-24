@@ -171,8 +171,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 8,
-              "ping gives helperVersion 8")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 9,
+              "ping gives helperVersion 9")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -849,6 +849,18 @@ enum SelfTest {
         for event in events {
             check(event?.getIntegerValueField(.eventSourceUserData) == agentEventTag,
                   "F7 event type \(event?.type.rawValue ?? 0) has the tag")
+        }
+
+        // Two points, because the real pointer can be at one of them.
+        for p in [CGPoint(x: 123, y: 45), CGPoint(x: 321, y: 54)] {
+            for dx: Int32 in [0, 2] {
+                let event = InputService.scrollEvent(dyLines: -3, dxLines: dx, at: p)
+                check(event?.location == p, "a scroll event has the target point \(p), dx \(dx)")
+                check(event?.getIntegerValueField(.scrollWheelEventDeltaAxis1) == -3
+                      && event?.getIntegerValueField(.scrollWheelEventDeltaAxis2) == Int64(dx)
+                      && event?.getIntegerValueField(.eventSourceUserData) == agentEventTag,
+                      "a scroll event keeps its lines and the tag, dx \(dx)")
+            }
         }
 
         guard let plain = EventSuppression.makeUnconfiguredSource() else {

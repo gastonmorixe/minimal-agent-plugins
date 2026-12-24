@@ -176,11 +176,20 @@ enum InputService {
         return mouseUp(at: b, call: call)
     }
 
-    static func scroll(dyLines: Int32, dxLines: Int32, at p: CGPoint?, call: InputCall) -> Outcome {
+    /// A new scroll event has the location of the pointer at that time, and macOS
+    /// scrolls what is at the location of the event. So set it to `p`: a move of
+    /// the pointer after this does not change the event.
+    static func scrollEvent(dyLines: Int32, dxLines: Int32, at p: CGPoint?) -> CGEvent? {
         guard let source = source(),
               let event = CGEvent(scrollWheelEvent2Source: source, units: .line,
                                   wheelCount: dxLines == 0 ? 1 : 2,
-                                  wheel1: dyLines, wheel2: dxLines, wheel3: 0) else {
+                                  wheel1: dyLines, wheel2: dxLines, wheel3: 0) else { return nil }
+        if let p { event.location = p }
+        return event
+    }
+
+    static func scroll(dyLines: Int32, dxLines: Int32, at p: CGPoint?, call: InputCall) -> Outcome {
+        guard let event = scrollEvent(dyLines: dyLines, dxLines: dxLines, at: p) else {
             return Outcome(failure: .noEvent)
         }
         if let p {

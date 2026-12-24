@@ -80,6 +80,14 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `15:30:27 -0500` **`Computer` scrolls what is at the given point**
+  (`ma-computer-use-plugin`). Before, a `scroll` with `x` and `y` could scroll
+  what was below the old place of the pointer, and the result was still `ok`. The
+  helper made the scroll event before it moved the pointer, so the event kept the
+  old place. Now the event has the given point. `helperVersion` is `9`. Tested
+  live in Chromium: 11 of 11 scrolls at a point were correct, and 0 of 11 without
+  the fix. Known limit of this test: the two places were two panes of one window,
+  not two windows or apps.
 - **A pull no longer makes `Computer` stop a helper that it cannot replace**
   (`ma-computer-use-plugin`). Before, a newer client stopped the older helper and
   then started the old binary from the disk, so all sessions lost their helper.

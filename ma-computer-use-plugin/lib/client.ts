@@ -387,7 +387,7 @@ export const HELPER_PROTOCOL = 3
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
  */
-export const HELPER_VERSION = 8
+export const HELPER_VERSION = 9
 
 /**
  * The oldest helper version that can serve reads to this client while it has the
