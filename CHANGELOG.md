@@ -6,7 +6,7 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
-The `Computer` changes below are tested offline only. No live input test ran.
+The `Computer` changes below are tested offline. An entry says when a live test also ran.
 
 ### Security
 
@@ -41,11 +41,30 @@ The `Computer` changes below are tested offline only. No live input test ran.
 
 ### Changed
 
+- `14:53:37 -0500` **`Computer` input starts at once when the user is idle**
+  (`ma-computer-use-plugin`). Before, each call waited 2 s, also when the user did
+  not touch the Mac. The helper now asks macOS how long the user was idle, and the
+  quiet time is 0.4 s. The watch for user input stays on for 60 s after the last
+  call. A touch of the user still stops the input. Live in TextEdit, median of 5
+  calls: a click took 89 ms, and a text of 11 characters 229 ms. One shortcut took
+  192 ms, and 2.2 s before. The stop on a mouse move and on a key also passed live.
+  Not proven: if 0.4 s is sufficient for a person who types slowly.
+- `14:19:06 -0500` **A `Computer` snapshot is now a short text**
+  (`ma-computer-use-plugin`). The default gives one line for each control, with its
+  element id. `format: "text"` gives the content, and `format: "json"` the full tree
+  as before. On a synthetic tree of 459 nodes, the list has about 2,700 characters,
+  and the JSON 105,000. `find` by title also matches the description, and the help of
+  an element with no other label. `matchedBy` says which one agreed.
+- **The helper version is now 8** (`ma-computer-use-plugin`). From source, run
+  `bun run bin/cud.ts build --if-needed`. The next `Computer` call then replaces an
+  older helper.
+- **The kill switch error tells the agent to ask the user**
+  (`ma-computer-use-plugin`). It no longer names the file or a command. The
+  `secure_input` stop has a hint for a browser that keeps secure input on after a
+  password field.
 - `13:02:41 -0500` **`Computer` can refuse keys in some apps**
   (`ma-computer-use-plugin`). Some apps with weak Accessibility support can now
-  refuse `type` and `key`, because the helper cannot read their focus. The
-  helper version is now 7, so an older helper is replaced: from source, run
-  `bun run bin/cud.ts build`.
+  refuse `type` and `key`, because the helper cannot read their focus.
 
 ### Fixed
 
