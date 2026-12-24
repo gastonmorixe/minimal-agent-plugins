@@ -10,7 +10,11 @@ import Foundation
 /// - Routes `GET /ping` and `POST /ping` off the serial `work` queue so liveness
 ///   never blocks behind slow captures or AX calls.
 final class HTTPServer {
-    typealias Handler = (_ route: String, _ body: [String: Any]) -> (status: Int, json: Any)
+    /// - clientGone: true when the client closed the connection. It is valid only
+    ///   while the handler runs, because the descriptor closes after it.
+    /// - endsAt: when the client stops to wait, on `HumanActivityMonitor.uptime`.
+    typealias Handler = (_ route: String, _ body: [String: Any], _ clientGone: @escaping () -> Bool,
+                         _ endsAt: TimeInterval) -> (status: Int, json: Any)
     typealias PingHandler = () -> (status: Int, json: Any)
 
     static let maxHeaderBytes = 1 * 1024 * 1024
@@ -110,7 +114,7 @@ final class HTTPServer {
             close(fd)
             throw err("bind() failed: \(String(cString: strerror(bindErrno)))")
         }
-        chmod(socketPath, 0o600)
+        _ = fchmodat(AT_FDCWD, socketPath, 0o600, AT_SYMLINK_NOFOLLOW)
 
         guard listen(fd, 64) == 0 else {
             let e = errno
@@ -334,11 +338,13 @@ final class HTTPServer {
     // MARK: - Per-connection
 
     private enum ParseResult {
-        case ok(route: String, body: [String: Any])
+        case ok(route: String, body: [String: Any], timeoutMs: Int)
         case error(status: Int, message: String)
     }
 
     private func handleConnection(_ fd: Int32) {
+        // First, so the time in the `work` queue counts too.
+        let startedAt = HumanActivityMonitor.uptime()
         switch readRequest(fd) {
         case let .error(status, message):
             writeResponse(fd, status: status, json: ["error": message])
@@ -346,10 +352,21 @@ final class HTTPServer {
             ioLimit.signal()
             return
 
-        case let .ok(route, body):
+        case let .ok(route, body, timeoutMs):
             // Release the concurrent I/O slot once request bytes are read (or after ping).
             if route == "ping" {
                 let result = pingHandler()
+                writeResponse(fd, status: result.status, json: result.json)
+                close(fd)
+                ioLimit.signal()
+                return
+            }
+            // Not in `work`: after an abort, the end must not wait for a slow
+            // read. It also runs when its client is gone.
+            if Self.isSessionEnd(route, body) {
+                DaemonState.shared.beginWork()
+                defer { DaemonState.shared.endWork() }
+                let result = handler(route, body, { false }, startedAt + Double(timeoutMs) / 1000)
                 writeResponse(fd, status: result.status, json: result.json)
                 close(fd)
                 ioLimit.signal()
@@ -359,12 +376,35 @@ final class HTTPServer {
             work.async { [weak self] in
                 defer { close(fd) }
                 guard let self else { return }
+                let gone = { peerClosed(fd) }
+                // Nobody reads the response, so do not run the request.
+                if gone() { return }
                 DaemonState.shared.beginWork()
                 defer { DaemonState.shared.endWork() }
-                let result = self.handler(route, body)
+                let result = self.handler(route, body, gone, startedAt + Double(timeoutMs) / 1000)
                 self.writeResponse(fd, status: result.status, json: result.json)
             }
         }
+    }
+
+    /// The end of an input session. `InputSessionStore.end` is thread safe.
+    static func isSessionEnd(_ route: String, _ body: [String: Any]) -> Bool {
+        route == "inputSession" && body["op"] as? String == "end"
+    }
+
+    /// The limit of a client that sends no `x-timeout-ms` (`REQUEST_TIMEOUT_MS`
+    /// in lib/client.ts).
+    static let defaultTimeoutMs = 30_000
+
+    /// The time that the client waits, from its `x-timeout-ms` header. A value
+    /// that is not an integer of 1 or more gives the default.
+    static func timeoutMs<S: StringProtocol>(headers: [S]) -> Int {
+        for line in headers {
+            let parts = line.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2, parts[0].lowercased() == "x-timeout-ms" else { continue }
+            if let ms = Int(parts[1].trimmingCharacters(in: .whitespaces)), ms >= 1 { return ms }
+        }
+        return defaultTimeoutMs
     }
 
     /// Read one HTTP request: request line + headers + Content-Length body.
@@ -429,7 +469,7 @@ final class HTTPServer {
         }
 
         let parsed = Json.parseObject(bodyData) ?? [:]
-        return .ok(route: route, body: parsed)
+        return .ok(route: route, body: parsed, timeoutMs: Self.timeoutMs(headers: Array(lines.dropFirst())))
     }
 
     private func readChunk(_ fd: Int32, max: Int = 64 * 1024) -> Data? {
@@ -474,6 +514,7 @@ final class HTTPServer {
         case 413: return "Payload Too Large"
         case 429: return "Too Many Requests"
         case 431: return "Request Header Fields Too Large"
+        case 499: return "Client Closed Request"
         case 500: return "Internal Server Error"
         case 503: return "Service Unavailable"
         default: return "Status"

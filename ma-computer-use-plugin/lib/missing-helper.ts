@@ -18,8 +18,8 @@ import { join } from "node:path"
  * (a test compares the two).
  */
 export const GRANT_HINT =
-  "Give Accessibility and Screen Recording to the terminal app that runs minimal-agent " +
-  "(System Settings > Privacy & Security). Then quit the terminal app, open it again, and try again."
+  "Give Accessibility, Screen Recording and Input Monitoring to the terminal app that runs " +
+  "minimal-agent (System Settings > Privacy & Security). Then quit the terminal app, open it again, and try again."
 
 /** The last sentence of an "old helper binary" error in a dev checkout (review H3). */
 export const REBUILD_HINT =

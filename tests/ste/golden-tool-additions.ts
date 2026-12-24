@@ -226,7 +226,7 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
             additionalProperties: true,
           },
           description:
-            "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`.",
+            "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`. `yielded_to_human` always stops the sequence.",
         },
       },
       {

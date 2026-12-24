@@ -38,12 +38,12 @@ enum Paths {
     static let privateDirMode: mode_t = 0o700
     static let privateFileMode: mode_t = 0o600
 
-    /// True for a folder that belongs to the helper. Only such a folder gets a
-    /// new mode when it exists: `CUD_SOCK` or `CUD_ACTION_LOG` can name a file
-    /// in the home folder or in another shared folder.
-    static func ownsDir(_ dir: String, env: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+    /// True for a default folder of the helper. Only such a folder gets a new
+    /// mode when it exists. `CUD_DIR`, `CUD_SOCK` and `CUD_ACTION_LOG` can name
+    /// a folder that other programs or users share, so it keeps its mode.
+    static func ownsDir(_ dir: String) -> Bool {
         let path = (dir as NSString).standardizingPath
-        return [supportDir(env: env), defaultLogsDir, defaultShotDir(env: env)]
+        return [supportDir(env: [:]), defaultLogsDir, defaultShotDir(env: [:])]
             .contains { ($0 as NSString).standardizingPath == path }
     }
 
@@ -54,15 +54,28 @@ enum Paths {
         let existed = fm.fileExists(atPath: dir)
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: Int(privateDirMode)])
-        if owned || !existed { _ = chmod(dir, privateDirMode) }
+        guard owned || !existed else { return }
+        // With a slash at the end, `O_NOFOLLOW` follows a symlink.
+        var path = dir
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        _ = fchmod(fd, privateDirMode)
+        close(fd)
     }
 
     /// Append to a file that only the user can read. A file that exists gets
-    /// the mode too, before the write. A failed mode change is ignored.
+    /// the mode too, before the write. The target of a symlink gets the data,
+    /// but keeps its mode. A failed mode change is ignored.
     static func appendPrivate(_ data: Data, to path: String) {
-        let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, privateFileMode)
+        let flags = O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC
+        var fd = open(path, flags | O_NOFOLLOW, privateFileMode)
+        if fd >= 0 {
+            _ = fchmod(fd, privateFileMode)
+        } else if errno == ELOOP {
+            fd = open(path, flags, privateFileMode)
+        }
         guard fd >= 0 else { return }
-        _ = fchmod(fd, privateFileMode)
         let fh = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         try? fh.write(contentsOf: data)
         try? fh.close()

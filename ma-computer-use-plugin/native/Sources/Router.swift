@@ -46,14 +46,18 @@ enum Router {
     /// stops a helper that gives a lower number or none. Increase it when a
     /// route or a field changes in a way that an old helper cannot serve.
     /// 2: the `targets` route and the screenshot modes.
-    static let protocolVersion = 2
+    /// 3: the human-input detector and the `inputSession` route. An older helper
+    /// posts input also while the user is active.
+    static let protocolVersion = 3
 
     /// The version of the helper code (review N1). The TS client
     /// (lib/client.ts `HELPER_VERSION`) replaces a helper with a lower number
     /// and keeps a helper with a higher number. It does not compare the file
     /// mtime of two paths. Bump it on each change to the helper code that
-    /// clients must get, and bump `HELPER_VERSION` to the same number.
-    static let helperVersion = 5
+    /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
+    /// cannot refuse an old helper: the client ignores it when it cannot read
+    /// the binary. `protocolVersion` does that.
+    static let helperVersion = 6
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -82,86 +86,73 @@ enum Router {
         info["activeWorkerPid"] = snap.activeWorkerPid.map { Int($0) } ?? NSNull()
         info["socketInode"] = NSNumber(value: snap.socketInode)
         info["leaseCount"] = leaseCount
-        // M3: the build identity. The protocol stays 2, so an old plugin
-        // still accepts this helper and ignores the new field.
+        // M3: the build identity. It needs no new protocol: an old plugin
+        // ignores the field.
         if let binary = HelperBinary.identity { info["binary"] = binary }
         return (200, info)
     }
 
-    static func handle(route: String, rawBody: [String: Any]) -> (status: Int, json: Any) {
+    /// - clientGone: true when the client closed its connection. Do not keep it
+    ///   after this call.
+    /// - endsAt: when the client stops to wait, on `HumanActivityMonitor.uptime`.
+    static func handle(route: String, rawBody: [String: Any],
+                       clientGone: @escaping () -> Bool = { false },
+                       endsAt: TimeInterval = .infinity) -> (status: Int, json: Any) {
         let body = Body(rawBody)
-
-        // Always-available meta routes.
-        switch route {
-        case "ping":
+        let result: (status: Int, json: Any)
+        if route == "ping" {
             return pingResponse()
-        case "perms":
+        } else if route == "inputSession" {
+            result = handleSession(body, clientGone: clientGone, store: .shared, effects: .live)
+        } else if Safety.mutatingRoutes.contains(route) {
+            result = handleInput(route, body, clientGone: clientGone, endsAt: endsAt,
+                                 store: .shared, effects: .live)
+        } else if let id = body.string("inputSession") {
+            // A read between two inputs of a batch. The session stays open
+            // while it runs.
+            switch InputSessionStore.shared.read(id: id, clientGone: clientGone, body: { handleRead(route, body) }) {
+            case .success(let reply): return reply
+            case .failure(let stop): result = stopReply(stop)
+            }
+        } else {
+            return handleRead(route, body)
+        }
+        Safety.shared.log(route: route, body: rawBody, status: result.status)
+        return result
+    }
+
+    /// The 403 when Accessibility is absent, else nil.
+    static func accessibilityError() -> (status: Int, json: Any)? {
+        if Permissions.accessibilityTrusted(prompt: false) { return nil }
+        return (403, [
+            "error": "Accessibility permission not granted",
+            "perms": Permissions.status(),
+            "hint": "Call Computer{action:\"perms\",prompt:true}. " + Permissions.grantHint,
+        ])
+    }
+
+    /// Each route that posts no input. It writes its own log line.
+    private static func handleRead(_ route: String, _ body: Body) -> (status: Int, json: Any) {
+        if route == "perms" {
             let r = Permissions.handle(prompt: body.bool("prompt") ?? false, pane: body.string("pane"))
             return (200, r)
-        default:
-            break
         }
 
         // `apps` only needs NSWorkspace; `screenshot` checks Screen Recording
         // itself. Everything else (AX reads + event posting) needs Accessibility.
         let noAXNeeded: Set<String> = ["apps", "screenshot", "targets"]
-        if !noAXNeeded.contains(route), !Permissions.accessibilityTrusted(prompt: false) {
-            return (403, [
-                "error": "Accessibility permission not granted",
-                "perms": Permissions.status(),
-                "hint": "Call Computer{action:\"perms\",prompt:true}. " + Permissions.grantHint,
-            ])
-        }
-
-        // Safety gate for mutating routes.
-        if let blocked = Safety.shared.gate(route: route) {
-            Safety.shared.log(route: route, body: rawBody, status: 429)
-            return (429, blocked)
-        }
+        if !noAXNeeded.contains(route), let refused = accessibilityError() { return refused }
 
         // A number that does not fit its native type must not trap the daemon.
-        if let message = rangeError(body) ?? targetTypeError(body) ?? targetedScrollError(route, body) {
-            Safety.shared.log(route: route, body: rawBody, status: 400)
+        if let message = rangeError(body) ?? targetTypeError(body) {
+            Safety.shared.log(route: route, body: body.raw, status: 400)
             return (400, ["error": message])
-        }
-
-        // For input routes with a target, bring it frontmost first so the
-        // keystrokes/clicks land in it. Fail closed: when a target is named but
-        // is not frontmost after activation, report it instead of posting input
-        // into whichever app happens to be frontmost.
-        var target: AXService.InputTarget?
-        if ["type", "key", "keypress", "mouse"].contains(route),
-           body.string("bundleId") != nil || body.int("pid") != nil
-               || body.int("windowId") != nil || body.string("el") != nil {
-            var resolved = AXService.InputTarget()
-            let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
-                                             windowId: windowIdArg(body), windowEl: body.string("el"),
-                                             resolved: &resolved)
-            target = resolved
-            if outcome != .ok {
-                Safety.shared.log(route: route, body: rawBody, status: 409)
-                return (409, ["error": activateError(outcome), "code": activateCode(outcome),
-                              "activated": false])
-            }
         }
 
         let result: (status: Int, json: Any)
         switch route {
         case "apps":
             result = (200, ["apps": AXService.apps()])
-        case "activate":
-            var resolved = AXService.InputTarget()
-            let outcome = AXService.activate(pid: pidArg(body), bundleId: body.string("bundleId"),
-                                             windowId: windowIdArg(body), windowEl: body.string("el"),
-                                             resolved: &resolved)
-            switch outcome {
-            case .ok:
-                result = (200, ["ok": true])
-            case .notFound, .notFrontmost, .ambiguousWindow, .windowNotFound, .windowNotFocused,
-                 .staleElement:
-                result = (409, ["ok": false, "error": activateError(outcome),
-                                "code": activateCode(outcome), "stale": outcome == .staleElement])
-            }
         case "windows":
             result = wrap(AXService.windows(pid: pidArg(body), bundleId: body.string("bundleId")))
         case "snapshot":
@@ -195,31 +186,6 @@ enum Router {
         case "getValue":
             guard let el = body.string("el") else { result = (400, ["error": "getValue requires el"]); break }
             result = wrap(AXService.getValue(handle: el))
-        case "setValue":
-            guard let el = body.string("el"), let v = body.any("value") else {
-                result = (400, ["error": "setValue requires el and value"]); break
-            }
-            result = wrap(AXService.setValue(handle: el, value: v))
-        case "perform":
-            guard let el = body.string("el"), let action = body.string("axAction") else {
-                result = (400, ["error": "perform requires el and axAction"]); break
-            }
-            result = wrap(AXService.perform(handle: el, action: action))
-        case "mouse":
-            result = handleMouse(body, target: target)
-        case "type":
-            guard let text = body.string("text") else { result = (400, ["error": "type requires text"]); break }
-            if InputService.secureInputActive() {
-                result = (409, ["error": "secure input is active (password field); keystrokes blocked",
-                                "code": "secure_input"])
-            } else if let refused = keyFocusError(target) {
-                result = refused
-            } else {
-                InputService.typeString(text)
-                result = (200, ["ok": true, "typed": text.count])
-            }
-        case "key", "keypress":
-            result = handleKey(body, target: target)
         case "screenshot":
             result = handleScreenshot(body)
         case "targets":
@@ -230,7 +196,7 @@ enum Router {
             result = (404, ["error": "unknown route \(route)"])
         }
 
-        Safety.shared.log(route: route, body: rawBody, status: result.status)
+        Safety.shared.log(route: route, body: body.raw, status: result.status)
         return result
     }
 
@@ -238,7 +204,7 @@ enum Router {
 
     /// The 409 when the keys would not go to the target app, else nil. Call it
     /// immediately before the input.
-    private static func keyFocusError(_ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
+    static func keyFocusError(_ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
         guard let target, let refused = keyFocusRefusal(AXService.keyFocus(targetPid: target.pid)) else { return nil }
         return (409, refused)
     }
@@ -259,108 +225,12 @@ enum Router {
     /// The 409 when `p` is not in the target window, or not in the target app
     /// when the target names no window, else nil. Call it immediately before
     /// the press or the scroll.
-    private static func pointError(_ p: CGPoint, _ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
+    static func pointError(_ p: CGPoint, _ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
         guard let target else { return nil }
         if AXService.pointIsInTarget(p, window: target.window, pid: target.pid) { return nil }
         let place = target.window == nil ? "app" : "window"
         return (409, ["error": "the element at the point is not in the target \(place), or it could not be read; no input was sent",
                       "code": "point_not_in_window"])
-    }
-
-    private static func handleMouse(_ body: Body, target: AXService.InputTarget?) -> (status: Int, json: Any) {
-        let op = body.string("op") ?? "move"
-        let button = parseButton(body.string("button"))
-        func point() -> CGPoint? {
-            guard let x = body.cgFloat("x"), let y = body.cgFloat("y") else { return nil }
-            return Safety.shared.clamp(CGPoint(x: x, y: y))
-        }
-        switch op {
-        case "move":
-            guard let p = point() else { return (400, ["error": "mouse move requires on-screen x,y"]) }
-            InputService.move(to: p)
-            return (200, ["ok": true])
-        case "click", "leftclick":
-            guard let p = point() else { return (400, ["error": "mouse click requires on-screen x,y"]) }
-            if let refused = pointError(p, target) { return refused }
-            InputService.click(at: p, button: button, clicks: body.int("clicks") ?? 1)
-            return (200, ["ok": true])
-        case "doubleclick":
-            guard let p = point() else { return (400, ["error": "mouse doubleclick requires on-screen x,y"]) }
-            if let refused = pointError(p, target) { return refused }
-            InputService.click(at: p, button: .left, clicks: 2)
-            return (200, ["ok": true])
-        case "rightclick":
-            guard let p = point() else { return (400, ["error": "mouse rightclick requires on-screen x,y"]) }
-            if let refused = pointError(p, target) { return refused }
-            InputService.click(at: p, button: .right, clicks: 1)
-            return (200, ["ok": true])
-        case "middleclick":
-            guard let p = point() else { return (400, ["error": "mouse middleclick requires on-screen x,y"]) }
-            if let refused = pointError(p, target) { return refused }
-            InputService.click(at: p, button: .center, clicks: 1)
-            return (200, ["ok": true])
-        case "down":
-            guard let p = point() else { return (400, ["error": "mouse down requires on-screen x,y"]) }
-            if let refused = pointError(p, target) { return refused }
-            InputService.mouseDown(at: p, button: button)
-            return (200, ["ok": true])
-        case "up":
-            guard let p = point() else { return (400, ["error": "mouse up requires on-screen x,y"]) }
-            InputService.mouseUp(at: p, button: button)
-            return (200, ["ok": true])
-        case "drag":
-            guard let x = body.cgFloat("x"), let y = body.cgFloat("y"),
-                  let tx = body.cgFloat("toX"), let ty = body.cgFloat("toY") else {
-                return (400, ["error": "mouse drag requires on-screen x,y,toX,toY"])
-            }
-            guard let from = Safety.shared.clamp(CGPoint(x: x, y: y)),
-                  let to = Safety.shared.clamp(CGPoint(x: tx, y: ty)) else {
-                return (400, ["error": "mouse drag points must be on-screen"])
-            }
-            if let refused = pointError(from, target) { return refused }
-            InputService.drag(from: from, to: to, button: button, steps: body.int("steps") ?? 20)
-            return (200, ["ok": true])
-        case "scroll":
-            // rangeError already gave 400 for a value that does not fit.
-            let dy = body.int("dy").flatMap { Int32(exactly: $0) } ?? 0
-            let dx = body.int("dx").flatMap { Int32(exactly: $0) } ?? 0
-            let at = point()
-            if at == nil, body.cgFloat("x") != nil, body.cgFloat("y") != nil {
-                return (400, ["error": "mouse scroll x,y must be on-screen"])
-            }
-            if let at, let refused = pointError(at, target) { return refused }
-            InputService.scroll(dyLines: dy, dxLines: dx, at: at)
-            return (200, ["ok": true])
-        default:
-            return (400, ["error": "unknown mouse op \(op)"])
-        }
-    }
-
-    private static func handleKey(_ body: Body, target: AXService.InputTarget?) -> (status: Int, json: Any) {
-        if InputService.secureInputActive() {
-            return (409, ["error": "secure input is active; key events blocked", "code": "secure_input"])
-        }
-        if let combo = body.string("combo") {
-            guard let (code, flags) = Keycodes.parseCombo(combo) else {
-                return (400, ["error": "unrecognized key combo: \(combo)"])
-            }
-            if let refused = keyFocusError(target) { return refused }
-            InputService.keyPress(code: code, flags: flags, holdMs: body.int("holdMs") ?? 0)
-            return (200, ["ok": true])
-        }
-        if let key = body.string("key") {
-            guard let code = Keycodes.keycode(for: key) else {
-                return (400, ["error": "unrecognized key: \(key)"])
-            }
-            var flags: CGEventFlags = []
-            for m in body.stringArray("modifiers") ?? [] {
-                if let f = Keycodes.modifier(for: m) { flags.insert(f) }
-            }
-            if let refused = keyFocusError(target) { return refused }
-            InputService.keyPress(code: code, flags: flags, holdMs: body.int("holdMs") ?? 0)
-            return (200, ["ok": true])
-        }
-        return (400, ["error": "key requires combo or key"])
     }
 
     private static func handleScreenshot(_ body: Body) -> (status: Int, json: Any) {
@@ -443,7 +313,7 @@ enum Router {
         for key in ["pid", "windowId"] where body.any(key) != nil && body.int(key) == nil {
             return "\(key) must be an integer"
         }
-        for key in ["bundleId", "el"] where body.any(key) != nil && body.string(key) == nil {
+        for key in ["bundleId", "el", "inputSession"] where body.any(key) != nil && body.string(key) == nil {
             return "\(key) must be a string"
         }
         return nil
@@ -474,6 +344,7 @@ enum Router {
         case .windowNotFocused:
             return "window activated but does not have the focus; the main window could not be read or another window has the focus"
         case .staleElement: return "stale or unknown el; re-snapshot"
+        case .stopped: return "input stopped"
         }
     }
 
@@ -487,6 +358,7 @@ enum Router {
         case .windowNotFound: return "window_not_found"
         case .windowNotFocused: return "window_not_focused"
         case .staleElement: return "stale_element"
+        case .stopped: return "input_stopped"
         }
     }
 
@@ -544,11 +416,11 @@ enum Router {
 
     /// The body `pid`. `rangeError` gave 400 before for a value that does not
     /// fit, so `Int32(exactly:)` never drops a valid pid here.
-    private static func pidArg(_ body: Body) -> pid_t? {
+    static func pidArg(_ body: Body) -> pid_t? {
         body.int("pid").flatMap { pid_t(exactly: $0) }
     }
 
-    private static func parseButton(_ s: String?) -> CGMouseButton {
+    static func parseButton(_ s: String?) -> CGMouseButton {
         switch (s ?? "left").lowercased() {
         case "right": return .right
         case "center", "middle": return .center
@@ -556,7 +428,7 @@ enum Router {
         }
     }
 
-    private static func wrap(_ dict: [String: Any]) -> (status: Int, json: Any) {
+    static func wrap(_ dict: [String: Any]) -> (status: Int, json: Any) {
         if let _ = dict["error"] {
             if dict["stale"] as? Bool == true || dict["code"] as? String == "secure_field" { return (409, dict) }
             return (200, dict)  // soft errors (app not found etc) returned 200 with error field

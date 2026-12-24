@@ -77,16 +77,16 @@ describe("parsePing and isCurrent", () => {
     expect(parsePing({ status: 200, body: null })).toEqual({})
   })
 
-  test("protocol 2 and newer are current, 1 is old", () => {
-    expect(isCurrent({ protocol: 2 })).toBe(true)
+  test("protocol 3 and newer are current, 2 is old", () => {
     expect(isCurrent({ protocol: 3 })).toBe(true)
-    expect(isCurrent({ protocol: 1 })).toBe(false)
+    expect(isCurrent({ protocol: 4 })).toBe(true)
+    expect(isCurrent({ protocol: 2 })).toBe(false)
   })
 })
 
 describe("ensureDaemon: protocol handshake", () => {
   test("a current daemon is kept: no kill, no spawn", async () => {
-    const { state, deps } = world({ protocol: 2, pid: 111 })
+    const { state, deps } = world({ protocol: HELPER_PROTOCOL, pid: 111 })
     expect(await ensureDaemon(deps)).toEqual({ ok: true })
     expect(state.kills).toEqual([])
     expect(state.spawns).toBe(0)
@@ -161,7 +161,7 @@ describe("ensureDaemon: protocol handshake", () => {
     deps.spawn = () => {
       state.spawns++
       gone = false
-      state.answer = { protocol: 2, pid: 222 }
+      state.answer = { protocol: HELPER_PROTOCOL, pid: 222 }
     }
     expect(await ensureDaemon(deps)).toEqual({ ok: true })
     expect(state.spawns).toBe(1)
@@ -195,7 +195,7 @@ describe("ensureDaemon: protocol handshake", () => {
     const r = await ensureDaemon(deps)
     expect(r.ok).toBe(false)
     if (r.ok) return
-    expect(r.error).toContain("answers with protocol 1, but this plugin needs protocol 2")
+    expect(r.error).toContain("answers with protocol 1, but this plugin needs protocol 3")
     expect(state.kills).toEqual([])
   })
 

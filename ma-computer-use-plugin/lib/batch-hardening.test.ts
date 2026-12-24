@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test"
 
 import { type BatchBody, executeBatch, resolveRefPath, resolveStepRefs } from "./batch.ts"
 import type { DaemonResponse, SocketFetch } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import { validateToolInput } from "./routes.ts"
 
 type Body = Record<string, unknown>
@@ -31,10 +32,11 @@ async function batch(
       sleep: async (ms) => {
         t += ms
       },
-      socketFetch: async (route, body, opts) => {
+      endInputSession: async () => {},
+      socketFetch: withFakeInputSession(async (route, body, opts) => {
         seen.push({ route, body: body ?? {} })
         return socketFetch(route, body, opts)
-      },
+      }),
     },
   )
   if (r.kind !== "done") throw new Error(`unexpected kind ${r.kind}`)

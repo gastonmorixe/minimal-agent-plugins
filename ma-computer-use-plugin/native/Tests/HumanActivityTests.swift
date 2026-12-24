@@ -1,0 +1,936 @@
+import CoreGraphics
+import Foundation
+
+// Checks of the pure logic and of the session rules, with a fake tap. Build
+// with `-parse-as-library -D HUMAN_ACTIVITY_NO_TAP`: the binary then has no
+// event tap code.
+
+#if !HUMAN_ACTIVITY_NO_TAP
+#error("Build the tests with -D HUMAN_ACTIVITY_NO_TAP")
+#endif
+
+private final class FakeTap: HumanTap {
+    static let lock = NSLock()
+    static var running = 0
+    static var maxRunning = 0
+    static var starts = 0
+
+    let onHuman: (HumanInputClass) -> Void
+    let onExit: () -> Void
+    var startError: HumanActivityError?
+    var enabled = true
+    var finished = false
+    var onStart: () -> Void = {}
+    private var isRunning = false
+
+    init(_ onHuman: @escaping (HumanInputClass) -> Void, _ onExit: @escaping () -> Void) {
+        self.onHuman = onHuman
+        self.onExit = onExit
+    }
+
+    func start() -> HumanActivityError? {
+        onStart()
+        if let startError { return startError }
+        Self.lock.withLock {
+            isRunning = true
+            Self.starts += 1
+            Self.running += 1
+            Self.maxRunning = max(Self.maxRunning, Self.running)
+        }
+        return nil
+    }
+
+    func ensureEnabled() -> Bool {
+        defer { enabled = true }
+        return enabled
+    }
+
+    func stop() {
+        Self.lock.withLock {
+            if isRunning { Self.running -= 1 }
+            isRunning = false
+        }
+    }
+}
+
+private extension HumanActivitySession {
+    /// The short forms for a client that stays connected.
+    func quiet() -> QuietResult { waitForQuiet(clientGone: { false }) }
+    func check() -> InputStop? { checkpoint(clientGone: { false }) }
+}
+
+private extension InputSessionStore {
+    /// The short form for a request with no time limit.
+    func input<T>(id: String?, needsSameFocus: Bool, clientGone: @escaping () -> Bool,
+                  body: (InputCall) -> T) -> Result<T, InputStop> {
+        input(id: id, needsSameFocus: needsSameFocus, endsAt: .infinity, clientGone: clientGone, body: body)
+    }
+}
+
+private let ready = QuietResult.ready(humanSeen: false)
+private let readySeen = QuietResult.ready(humanSeen: true)
+
+/// A monitor, a held button and a store with a fake clock. A sleep moves the
+/// clock and calls `onSleep`. `advance` runs the timers of the store.
+private final class Rig {
+    var now: TimeInterval = 100
+    var tap: FakeTap?
+    var startError: HumanActivityError?
+    var secure = false
+    var userActive = true
+    var inputHeld = false
+    var onSleep: () -> Void = {}
+    var onStart: () -> Void = {}
+    var ups: [CGPoint] = []
+    var timers: [(at: TimeInterval, run: () -> Void)] = []
+    lazy var button = HeldButton { [unowned self] _ in { self.ups.append($0) } }
+    lazy var store = InputSessionStore(
+        monitor: monitor, held: button, clock: { [unowned self] in now },
+        schedule: { [unowned self] delay, block in timers.append((now + delay, block)) })
+    lazy var monitor = HumanActivityMonitor(
+        makeTap: { [unowned self] human, exit in
+            let t = FakeTap(human, exit)
+            t.startError = startError
+            t.onStart = onStart
+            tap = t
+            return t
+        },
+        clock: { [unowned self] in now },
+        sleep: { [unowned self] in now += $0; onSleep() },
+        secureInputActive: { [unowned self] in secure },
+        userSessionActive: { [unowned self] in userActive },
+        inputHeld: { [unowned self] in inputHeld })
+
+    func advance(_ seconds: TimeInterval) {
+        let end = now + seconds
+        while let i = timers.indices.filter({ timers[$0].at <= end }).min(by: { timers[$0].at < timers[$1].at }) {
+            let timer = timers.remove(at: i)
+            now = max(now, timer.at)
+            timer.run()
+        }
+        now = end
+    }
+
+    func openBatch() -> String {
+        guard case .success(let o) = store.begin(clientGone: { false }) else { fatalError("batch failed") }
+        return o.id
+    }
+
+    /// A mouse down step. True when the down was posted.
+    @discardableResult
+    func down(_ id: String?) -> Bool {
+        let r = store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+            call.checkpoint() == nil
+                && button.press(owner: call.owner, button: .left, at: CGPoint(x: 1, y: 2)) { true }
+        }
+        return (try? r.get()) ?? false
+    }
+
+    /// The stop of an empty input step, or nil.
+    func step(_ id: String?, sameFocus: Bool = false, gone: @escaping () -> Bool = { false }) -> InputStop? {
+        switch store.input(id: id, needsSameFocus: sameFocus, clientGone: gone, body: { $0.checkpoint() }) {
+        case .success(let stop): return stop
+        case .failure(let stop): return stop
+        }
+    }
+
+    func read(_ id: String, _ body: () -> Void = {}) -> InputStop? {
+        read(id: id, gone: { false }, body)
+    }
+
+    func read(id: String, gone: @escaping () -> Bool, _ body: () -> Void = {}) -> InputStop? {
+        if case .failure(let stop) = store.read(id: id, clientGone: gone, body: body) { return stop }
+        return nil
+    }
+
+    func open() -> HumanActivitySession {
+        guard case .success(let s) = monitor.begin() else { fatalError("begin failed") }
+        return s
+    }
+}
+
+@main
+enum HumanActivityTests {
+    static var passed = 0
+    static var failed = 0
+
+    static func check(_ name: String, _ ok: Bool) {
+        if ok { passed += 1 } else { failed += 1; print("FAIL \(name)") }
+    }
+
+    static func main() {
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--peer" { exit(peerServer(path: args[2])) }
+        classifier()
+        policy()
+        sessions()
+        parallel()
+        speed()
+        defects()
+        held()
+        store()
+        expiry()
+        releases()
+        humanRelease()
+        humanRace()
+        shutdownWait()
+        singleLimit()
+        textTime()
+        socket()
+        lostReader()
+        blindStep()
+        print("\(passed) passed, \(failed) failed")
+        exit(failed == 0 ? 0 : 1)
+    }
+
+    static func classifier() {
+        var c = HumanClassifier()
+        for t in HumanClassifier.eventTypes {
+            check("tagged \(t.rawValue) is ignored",
+                  c.classify(type: t, userData: agentEventTag, dx: 500, dy: 500, now: 0) == nil)
+            check("mask has \(t.rawValue)", HumanClassifier.mask & (1 << t.rawValue) != 0)
+        }
+        for t in [CGEventType.keyDown, .keyUp, .flagsChanged] {
+            check("key class", c.classify(type: t, userData: 0, now: 0) == .key)
+        }
+        check("click class", c.classify(type: .leftMouseDown, userData: 0, now: 0) == .click)
+        check("scroll class", c.classify(type: .scrollWheel, userData: 0, now: 0) == .scroll)
+        check("a different tag is human", c.classify(type: .keyDown, userData: 1, now: 0) == .key)
+        for t in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+            check("disabled tap is human",
+                  c.classify(type: t, userData: agentEventTag, now: 0) == .tapDisabled)
+        }
+
+        c = HumanClassifier()
+        check("11 pt is not human", c.classify(type: .mouseMoved, userData: 0, dx: 11, now: 1) == nil)
+        check("the sum gets to 12 pt", c.classify(type: .mouseMoved, userData: 0, dx: 1, now: 1.1) == .move)
+        check("the sum starts again", c.classify(type: .mouseMoved, userData: 0, dx: 11, now: 1.2) == nil)
+        check("a pause resets the sum", c.classify(type: .mouseMoved, userData: 0, dx: 11, now: 2) == nil)
+        c = HumanClassifier()
+        var noise = false
+        for i in 0..<200 where c.classify(type: .mouseMoved, userData: 0, dx: i % 2 == 0 ? 1 : -1,
+                                          now: Double(i) * 0.01) != nil { noise = true }
+        check("sensor noise is not human", !noise)
+        check("a drag of 12 pt is human",
+              c.classify(type: .leftMouseDragged, userData: 0, dy: -12, now: 2) == .move)
+        c = HumanClassifier()
+        _ = c.classify(type: .mouseMoved, userData: agentEventTag, dx: 11, now: 0)
+        check("an agent move is not in the sum",
+              c.classify(type: .mouseMoved, userData: 0, dx: 1, now: 0) == nil)
+    }
+
+    static func policy() {
+        let p = QuietPolicy(quietPeriod: 2, maxWait: 10)
+        check("the maximum wait is 5 s", QuietPolicy().maxWait == 5)
+        func d(_ times: [Double], since: Double = 0, start: Double = 0, now: Double) -> QuietDecision {
+            p.decide(events: times.map { HumanEvent(time: $0, kind: .key) },
+                     observedSince: since, waitStart: start, now: now)
+        }
+        check("no event, start", d([], now: 0) == .waitForQuiet(remaining: 2))
+        check("no event, 2 s", d([], now: 2) == .proceed)
+        check("event at 1, now 2", d([1], now: 2) == .waitForQuiet(remaining: 1))
+        check("event at 1, now 3", d([1], now: 3) == .proceed)
+        check("the order has no effect", d([3, 1], now: 4) == .waitForQuiet(remaining: 1))
+        check("active at the maximum", d([9.5], now: 10) == .yield)
+        check("S2 yield when quiet cannot come in time", d([8.1], now: 8.2) == .yield)
+        check("S2 wait when quiet can come in time", d([8], now: 9) == .waitForQuiet(remaining: 1))
+        check("quiet at the maximum", d([8], now: 10) == .proceed)
+        check("nested call, already quiet", d([], since: 0, start: 50, now: 50) == .proceed)
+        check("event in the future waits", d([5], now: 4) == .waitForQuiet(remaining: 3))
+    }
+
+    static func sessions() {
+        for (error, stop) in [(HumanActivityError.permissionMissing, InputStop.permissionMissing),
+                              (.tapCreateFailed, .detectorUnavailable)] {
+            let r = Rig()
+            r.startError = error
+            if case .failure(let e) = r.monitor.begin() { check("begin gives \(stop)", e == stop) }
+            else { check("begin gives \(stop)", false) }
+            r.startError = nil
+            r.open().end()
+        }
+
+        var r = Rig()
+        var s = r.open()
+        check("stop before the quiet wait", s.check() != nil)
+        check("quiet wait", s.quiet() == ready && r.now >= 102 && r.now < 102.1)
+        check("continue", s.check() == nil)
+        let inner = r.open()
+        let before = r.now
+        check("a nested wait is free", inner.quiet() == ready && r.now == before)
+        inner.end()
+        inner.end()
+        check("the outer session stays open", s.check() == nil)
+        r.tap?.onHuman(.key)
+        check("yield after a human event", s.check() == .yieldedToHuman)
+        r.now += 60
+        check("the yield stays", s.check() == .yieldedToHuman && s.quiet() == .stop(.yieldedToHuman))
+        let old = r.tap
+        s.end()
+        check("no event is kept after end", !r.monitor.keepsEvent)
+        old?.onHuman(.key)
+        check("S1 a late callback stores nothing", !r.monitor.keepsEvent)
+        s = r.open()
+        check("a new tap for a new call", r.tap !== old)
+        check("quiet again", s.quiet() == ready)
+        old?.onHuman(.key)
+        check("an event of an old tap is ignored", s.check() == nil)
+        r.tap?.onExit()
+        check("stop when the tap dies", s.check() == .detectorUnavailable)
+        let next = r.open()
+        check("a new tap after a dead one", next.quiet() == ready)
+        check("the session of the dead tap stops", s.check() == .detectorUnavailable)
+        s.end()
+        check("the new session stays open", next.check() == nil)
+        next.end()
+        check("stop after end", next.check() == .sessionExpired)
+
+        r = Rig()
+        s = r.open()
+        r.onSleep = { r.tap?.onHuman(.move) }
+        let start = r.now
+        check("active user: yield when 5 s cannot be enough",
+              s.quiet() == .stop(.yieldedToHuman) && r.now - start > 3 && r.now - start < 3.2)
+        s.end()
+
+        r = Rig()
+        s = r.open()
+        r.now += 5
+        r.tap?.enabled = false
+        let t = r.now
+        check("a disabled tap restarts the quiet period", s.quiet() == readySeen && r.now - t >= 2)
+        r.tap?.enabled = false
+        check("a disabled tap is not a human", s.startStep(clientGone: { false }) == .detectorUnavailable)
+        s.end()
+
+        r = Rig()
+        do { _ = r.open() }
+        check("a lost session stops the tap", FakeTap.running == 0)
+
+        r = Rig()
+        s = r.open()
+        _ = s.quiet()
+        r.monitor.shutDown()
+        check("shutdown stops a session", s.check() == .detectorUnavailable)
+        s.end()
+        if case .failure(.detectorUnavailable) = r.monitor.begin() {} else { check("no session after shutdown", false) }
+    }
+
+    static func parallel() {
+        FakeTap.maxRunning = 0
+        FakeTap.starts = 0
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { false },
+                                     userSessionActive: { true }, inputHeld: { false })
+        let lock = NSLock()
+        var bad = 0
+        DispatchQueue.concurrentPerform(iterations: 2000) { _ in
+            guard case .success(let s) = m.begin() else { lock.withLock { bad += 1 }; return }
+            if s.quiet() != ready || s.check() != nil { lock.withLock { bad += 1 } }
+            s.end()
+        }
+        check("parallel sessions continue", bad == 0)
+        check("one tap at a time", FakeTap.maxRunning == 1)
+        check("no tap stays", FakeTap.running == 0)
+    }
+
+    static func defects() {
+        // C1
+        var r = Rig()
+        var s = r.open()
+        var gone = false
+        r.onSleep = { if r.now > 101 { gone = true } }
+        check("C1 client gone in the wait",
+              s.waitForQuiet(clientGone: { gone }) == .stop(.clientGone) && r.now < 101.1)
+        gone = false
+        check("C1 client gone stays", s.check() == .clientGone)
+        s.end()
+        r = Rig()
+        var posts = 0
+        let result = r.store.input(id: nil, needsSameFocus: false, clientGone: { posts == 1 }) { call in
+            for _ in 0..<3 where call.checkpoint() == nil { posts += 1 }
+            return call.stopped
+        }
+        check("C1 client gone between two posts", posts == 1 && (try? result.get()) == .clientGone)
+
+        // W1
+        r = Rig()
+        s = r.open()
+        _ = s.quiet()
+        r.secure = true
+        check("W1 secure input after the wait", s.check() == .secureInput)
+        s.end()
+        let starts = FakeTap.starts
+        if case .failure(.secureInput) = r.monitor.begin() {} else { check("secure input before begin", false) }
+        check("no tap starts in secure input", FakeTap.starts == starts)
+        r = Rig()
+        s = r.open()
+        r.onSleep = { r.secure = true }
+        check("secure input in the wait stops at once", s.quiet() == .stop(.secureInput) && r.now < 100.1)
+        s.end()
+        check("secure input names both causes", InputStop.secureInput.message.contains("password field")
+              && InputStop.secureInput.message.contains("Secure Keyboard Entry"))
+        check("the 403 names Input Monitoring",
+              InputStop.permissionMissing.json()["missing"] as? String == "input_monitoring")
+
+        // W2
+        let all = HumanClassifier.mask
+        func tap(_ mask: CGEventMask, pid: pid_t = 7, session: Bool = true, on: Bool = true) -> TapFacts {
+            TapFacts(process: pid, isSessionListener: session, enabled: on, mask: mask)
+        }
+        func sees(_ taps: [TapFacts]) -> Bool { TapFacts.sees(taps, process: 7, mask: all) }
+        let noKeys = all & ~(1 << CGEventType.keyDown.rawValue)
+        check("W2 a full mask", sees([tap(all), tap(noKeys, pid: 8)]))
+        check("W2 more bits than the mask", sees([tap(~0)]))
+        check("W2 a cleared bit", !sees([tap(noKeys)]))
+        check("W2 a full old tap does not hide it", !sees([tap(all), tap(noKeys)]))
+        check("W2 no own tap", !sees([]) && !sees([tap(all, pid: 8)]) && !sees([tap(all, session: false)]))
+        check("W2 only a disabled tap", !sees([tap(all, on: false)]))
+
+        // W3
+        r = Rig()
+        r.userActive = false
+        if case .failure(.detectorUnavailable) = r.monitor.begin() {} else { check("W3 locked at begin", false) }
+        r.userActive = true
+        s = r.open()
+        _ = s.quiet()
+        r.userActive = false
+        check("W3 locked at a step", s.startStep(clientGone: { false }) == .detectorUnavailable)
+        s.end()
+
+        // W5
+        r = Rig()
+        s = r.open()
+        r.onSleep = { if r.now < 100.5 { r.tap?.onHuman(.click) } }
+        check("W5 humanSeen", s.quiet() == readySeen && s.check() == nil)
+        s.end()
+        for sameFocus in [true, false] {
+            r = Rig()
+            r.onSleep = { if r.now < 100.5 { r.tap?.onHuman(.click) } }
+            check("W5 a call after a focus change, \(sameFocus)",
+                  r.step(nil, sameFocus: sameFocus) == (sameFocus ? .yieldedToHuman : nil))
+        }
+        r = Rig()
+        r.inputHeld = true
+        s = r.open()
+        check("W5 a held key or button is active", s.quiet() == .stop(.yieldedToHuman))
+        s.end()
+        r = Rig()
+        r.inputHeld = true
+        r.onSleep = { if r.now > 101 { r.inputHeld = false } }
+        s = r.open()
+        check("W5 wait after the user lets go", s.quiet() == readySeen && r.now >= 103)
+        s.end()
+
+        // W6
+        r = Rig()
+        s = r.open()
+        _ = s.quiet()
+        check("W6 a second wait has no delay", s.quiet() == ready && r.now < 102.1)
+        r.tap?.onHuman(.key)
+        r.now += 10
+        check("W6 a second wait does not forgive input", s.quiet() == .stop(.yieldedToHuman))
+        s.end()
+
+        // S4
+        r = Rig()
+        r.startError = .tapStartTimeout
+        _ = r.monitor.begin()
+        r.startError = nil
+        let stuck = r.tap
+        if case .failure(.detectorUnavailable) = r.monitor.begin() {} else { check("S4 refuse", false) }
+        check("S4 no new tap while a thread is stuck", r.tap === stuck)
+        stuck?.finished = true
+        r.open().end()
+        check("S4 a new tap after the thread ends", r.tap !== stuck)
+    }
+
+    static func held() {
+        var ups: [CGPoint] = []
+        let b = HeldButton { _ in { ups.append($0) } }
+        let p = CGPoint(x: 1, y: 1), q = CGPoint(x: 5, y: 5)
+        var posts = 0
+        check("press", b.press(owner: "a", button: .left, at: p) { posts += 1; return true })
+        check("no second press", !b.press(owner: "a", button: .left, at: p) { posts += 1; return true } && posts == 1)
+        check("a different owner", !b.move(owner: "b", to: q) { _ in posts += 1 } && !b.release(owner: "b") && posts == 1)
+        check("move", b.move(owner: "a", to: q) { _ in posts += 1 } && posts == 2)
+        check("one release at the last point", b.release(owner: "a") && !b.release(owner: "a") && ups == [q])
+        check("no move after the release", !b.move(owner: "a", to: p) { _ in posts += 1 } && posts == 2)
+        _ = b.press(owner: "a", button: .left, at: p) { true }
+        b.close()
+        b.close()
+        check("close releases one time", ups == [q, p])
+        check("no press after close", !b.press(owner: "a", button: .left, at: p) { posts += 1; return true } && posts == 2)
+
+        // S2
+        let e = HeldButton { _ in { ups.append($0) } }
+        check("S2 no hold when the event is nil", !e.press(owner: "a", button: .left, at: p) { false }
+              && !e.release(owner: "a") && ups == [q, p])
+        // N5
+        var moved: CGMouseButton?
+        _ = e.press(owner: "a", button: .right, at: p) { true }
+        check("N5 a move gives the held button", e.move(owner: "a", to: q) { moved = $0 } && moved == .right)
+        check("isHeld", e.isHeld() && e.isHeld(by: "a") && !e.isHeld(by: "b"))
+        e.close()
+        check("isHeld after the release", !e.isHeld() && !e.isHeld(by: "a"))
+
+        // The up event comes before the down.
+        let none = HeldButton { _ in nil }
+        posts = 0
+        check("no down when macOS makes no up", !none.press(owner: "a", button: .left, at: p) { posts += 1; return true }
+              && posts == 0 && !none.isHeld())
+
+        var count = 0
+        let c = HeldButton { _ in { _ in count += 1 } }
+        for _ in 0..<200 {
+            _ = c.press(owner: "a", button: .left, at: p) { true }
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in c.release(owner: "a") }
+        }
+        check("parallel releases give one up", count == 200)
+    }
+
+    static func store() {
+        var r = Rig()
+        let id = r.openBatch()
+        check("a 128 bit id", id.count == 32)
+        let t = r.now
+        check("steps have no quiet wait", r.step(id) == nil && r.step(id, sameFocus: true) == nil && r.now == t)
+        check("an unknown id", r.step("x") == .sessionExpired && r.read("x") == .sessionExpired)
+        r.store.end(id: "x")
+        check("an unknown end has no effect", r.step(id) == nil)
+        r.store.end(id: id)
+        r.store.end(id: id)
+        check("a double end stops the tap one time", FakeTap.running == 0)
+        let starts = FakeTap.starts
+        check("no new session for an old id", r.step(id) == .sessionExpired && FakeTap.starts == starts)
+
+        r = Rig()
+        var b = r.openBatch()
+        r.tap?.onHuman(.key)
+        check("human input between steps", r.step(b) == .yieldedToHuman && FakeTap.running == 0)
+
+        r = Rig()
+        r.onSleep = { if r.now < 100.5 { r.tap?.onHuman(.click) } }
+        guard case .success(let opened) = r.store.begin(clientGone: { false }) else { return check("begin", false) }
+        check("begin gives humanSeen", opened.humanSeen)
+        check("a first click after a focus change", r.step(opened.id, sameFocus: true) == .yieldedToHuman)
+        r.onSleep = { if r.now < 104 { r.tap?.onHuman(.click) } }
+        b = r.openBatch()
+        check("N4 an activate step is permitted", r.step(b) == nil)
+        check("N4 an activate step does not clear the old focus", r.step(b, sameFocus: true) == .yieldedToHuman)
+        check("N4 the batch ends", FakeTap.running == 0)
+
+        r = Rig()
+        r.onSleep = { r.tap?.onHuman(.click) }
+        if case .failure(.yieldedToHuman) = r.store.begin(clientGone: { false }) {} else { check("begin yields", false) }
+        check("no tap after a failed begin", FakeTap.running == 0 && r.timers.isEmpty)
+    }
+
+    static func expiry() {
+        var r = Rig()
+        var id = r.openBatch()
+        r.advance(2.9)
+        check("open before 3 s", FakeTap.running == 1 && r.step(id) == nil)
+        r.advance(2.9)
+        check("a request restarts the 3 s", r.read(id) == nil)
+        r.advance(3)
+        check("expiry at 3 s", FakeTap.running == 0 && r.step(id) == .sessionExpired)
+
+        r = Rig()
+        id = r.openBatch()
+        check("no idle expiry in a request", r.read(id) { r.advance(20) } == nil && FakeTap.running == 1)
+        r.advance(2.9)
+        check("the idle time starts at the end of the request", r.step(id) == nil)
+        r.store.end(id: id)
+
+        r = Rig()
+        let start = r.now
+        id = r.openBatch()
+        while r.now < start + 34 { _ = r.read(id); r.advance(0.5) }
+        check("open before 35 s", FakeTap.running == 1 && r.step(id) == nil)
+        r.advance(start + 35 - r.now)
+        check("expiry at 35 s from begin", FakeTap.running == 0 && r.step(id) == .sessionExpired)
+
+        r = Rig()
+        id = r.openBatch()
+        let late = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call -> InputStop? in
+            r.advance(40)
+            return call.checkpoint()
+        }
+        check("35 s stops a request that runs", (try? late.get()) == .sessionExpired && FakeTap.running == 0)
+    }
+
+    static func releases() {
+        func one(_ name: String, _ end: (Rig, String) -> Void) {
+            let r = Rig()
+            let id = r.openBatch()
+            check("\(name): down", r.down(id) && r.ups.isEmpty)
+            end(r, id)
+            check("\(name): one release", r.ups == [CGPoint(x: 1, y: 2)])
+            r.store.end(id: id)
+            r.advance(60)
+            r.store.shutDown()
+            check("\(name): no second release", r.ups.count == 1 && FakeTap.running == 0)
+        }
+        one("end") { r, id in r.store.end(id: id) }
+        one("idle expiry") { r, _ in r.advance(3) }
+        one("35 s expiry") { r, id in _ = r.read(id) { r.advance(40) } }
+        one("yield") { r, id in r.tap?.onHuman(.move); _ = r.step(id) }
+        one("yield in a read") { r, id in r.tap?.onHuman(.move); _ = r.read(id) }
+        one("secure input") { r, id in r.secure = true; _ = r.step(id) }
+        one("client gone") { r, id in _ = r.step(id, gone: { true }) }
+        one("shutdown") { r, _ in r.store.shutDown() }
+        one("yield in the call") { r, id in
+            _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+                r.tap?.onHuman(.move)
+                check("the release comes at the checkpoint", call.checkpoint() != nil && r.ups.count == 1)
+            }
+        }
+
+        var r = Rig()
+        check("a single down is released at the end of its call", r.down(nil) && r.ups.count == 1)
+
+        r = Rig()
+        let id = r.openBatch()
+        _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+            r.advance(40)
+            _ = r.button.press(owner: call.owner, button: .left, at: .zero) { true }
+        }
+        check("a down after the expiry is released", r.ups == [.zero])
+
+        r = Rig()
+        let gone = r.openBatch()
+        var closed = false
+        _ = r.store.input(id: gone, needsSameFocus: false, clientGone: { closed }) { call in
+            _ = r.button.press(owner: call.owner, button: .left, at: .zero) { true }
+            closed = true
+        }
+        check("client gone after the last post", r.ups.count == 1 && FakeTap.running == 0)
+
+        r = Rig()
+        r.store.shutDown()
+        if case .failure = r.store.begin(clientGone: { false }) {} else { check("no batch after shutdown", false) }
+    }
+
+    /// N2: `advance(0)` runs the timer queue. The fake tap calls on this thread.
+    static func humanRelease() {
+        var r = Rig()
+        var id = r.openBatch()
+        _ = r.down(id)
+        r.tap?.onHuman(.move)
+        check("N2 no release on the tap thread", r.ups.isEmpty)
+        let due = r.timers.filter { $0.at <= r.now }.count
+        r.tap?.onHuman(.move)
+        check("N2 one hook for the first event", due == 1 && r.timers.filter { $0.at <= r.now }.count == 1)
+        r.advance(0)
+        check("N2 release between requests", r.ups == [CGPoint(x: 1, y: 2)])
+        check("N2 the next step names the user", r.step(id) == .yieldedToHuman && r.ups.count == 1)
+
+        r = Rig()
+        id = r.openBatch()
+        _ = r.down(id)
+        _ = r.read(id) {
+            r.tap?.onHuman(.click)
+            r.advance(0)
+            check("N2 release in a long read", r.ups.count == 1)
+        }
+        r.store.end(id: id)
+
+        r = Rig()
+        id = r.openBatch()
+        _ = r.down(id)
+        r.tap?.onExit()
+        r.advance(0)
+        check("N2 release when the tap dies", r.ups.count == 1)
+        r.store.end(id: id)
+
+        r = Rig()
+        _ = r.store.input(id: nil, needsSameFocus: false, clientGone: { false }) { call in
+            _ = r.button.press(owner: call.owner, button: .left, at: .zero) { true }
+            r.tap?.onHuman(.key)
+            r.advance(0)
+            check("N2 release in a single call", r.ups.count == 1)
+        }
+
+        r = Rig()
+        id = r.openBatch()
+        _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+            guard call.checkpoint() == nil else { return check("N2 setup", false) }
+            r.tap?.onHuman(.key)
+            r.advance(0)
+            _ = r.button.press(owner: call.owner, button: .left, at: .zero) { true }
+        }
+        check("N2 a press after the hook is released", r.ups.count == 1)
+        r.store.end(id: id)
+    }
+
+    /// N2 with real threads: a press and a human event at the same time.
+    static func humanRace() {
+        let queue = DispatchQueue(label: "test.timer")
+        let tapThread = DispatchSpecificKey<Bool>()
+        queue.setSpecific(key: tapThread, value: true)
+        var tap: FakeTap?
+        var downs = 0, ups = 0, wrongQueue = 0, held = 0
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+                                     makeTap: { tap = FakeTap($0, $1); return tap! }, secureInputActive: { false },
+                                     userSessionActive: { true }, inputHeld: { false })
+        var inBody = false
+        let b = HeldButton { _ in
+            { _ in
+                ups += 1
+                if !inBody, DispatchQueue.getSpecific(key: tapThread) != true { wrongQueue += 1 }
+            }
+        }
+        let store = InputSessionStore(monitor: m, held: b, clock: HumanActivityMonitor.uptime,
+                                      schedule: { queue.asyncAfter(deadline: .now() + $0, execute: $1) })
+        for _ in 0..<500 {
+            guard case .success(let o) = store.begin(clientGone: { false }) else { return check("N2 race begin", false) }
+            DispatchQueue.concurrentPerform(iterations: 2) { i in
+                if i == 0 { tap?.onHuman(.click); return }
+                inBody = true
+                _ = store.input(id: o.id, needsSameFocus: false, clientGone: { false }) { call in
+                    guard call.checkpoint() == nil else { return }
+                    _ = b.press(owner: call.owner, button: .left, at: .zero) { downs += 1; return true }
+                }
+                inBody = false
+            }
+            let limit = HumanActivityMonitor.uptime() + 0.5
+            while queue.sync(execute: { downs != ups }), HumanActivityMonitor.uptime() < limit { usleep(200) }
+            if downs != ups { held += 1; downs = ups }
+            store.end(id: o.id)
+        }
+        check("N2 no button stays down after a race", held == 0)
+        check("N2 never on a different thread", wrongQueue == 0)
+        check("N2 the race opens and closes the tap", FakeTap.running == 0)
+    }
+
+    /// N3: a body on a different thread, as in the helper.
+    static func shutdownWait() {
+        func timed(_ body: () -> Void) -> TimeInterval {
+            let start = HumanActivityMonitor.uptime()
+            body()
+            return HumanActivityMonitor.uptime() - start
+        }
+        for batch in [true, false] {
+            let r = Rig()
+            let id = batch ? r.openBatch() : nil
+            _ = r.store
+            let started = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0)
+            let lock = NSLock()
+            var keyUp = false
+            Thread.detachNewThread {
+                _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+                    started.signal()
+                    while call.checkpoint() == nil { usleep(2_000) }
+                    usleep(50_000)
+                    lock.withLock { keyUp = true }
+                }
+                ended.signal()
+            }
+            started.wait()
+            r.store.shutDown()
+            check("N3 shutdown waits for the key up, batch \(batch)", lock.withLock { keyUp })
+            ended.wait()
+            r.advance(0)
+            check("N3 no tap after shutdown, batch \(batch)", FakeTap.running == 0)
+        }
+
+        var r = Rig()
+        let id = r.openBatch()
+        let started = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0)
+        let stuck = r
+        Thread.detachNewThread {
+            _ = stuck.store.input(id: id, needsSameFocus: false, clientGone: { false }) { _ in
+                started.signal()
+                finish.wait()
+            }
+            ended.signal()
+        }
+        started.wait()
+        let t = timed { r.store.shutDown() }
+        check("N3 a stuck body delays the exit 200 ms maximum", t >= 0.19 && t < 0.3)
+        finish.signal()
+        ended.wait()
+        r.advance(0)
+
+        r = Rig()
+        _ = r.openBatch()
+        check("N3 no wait with no body", timed { r.store.shutDown() } < 0.05)
+        r.advance(0)
+        check("N3 the tap stops after shutdown", FakeTap.running == 0)
+
+        // A tap that starts holds the lifecycle lock of the monitor.
+        let slow = Rig()
+        _ = slow.openBatch()
+        slow.tap?.onExit()
+        let starting = DispatchSemaphore(value: 0), begun = DispatchSemaphore(value: 0)
+        slow.onStart = { starting.signal(); usleep(600_000) }
+        Thread.detachNewThread {
+            _ = slow.store.begin(clientGone: { false })
+            begun.signal()
+        }
+        starting.wait()
+        check("N3 a tap start does not delay the exit", timed { slow.store.shutDown() } < 0.3)
+        begun.wait()
+        slow.advance(0)
+    }
+
+    static func singleLimit() {
+        let r = Rig()
+        let stop = r.store.input(id: nil, needsSameFocus: false, clientGone: { false }) { call -> InputStop? in
+            _ = r.button.press(owner: call.owner, button: .left, at: .zero) { true }
+            r.advance(32.9)
+            check("S1 open before 35 s", FakeTap.running == 1 && call.checkpoint() == nil)
+            r.advance(0.2)
+            check("S1 a single call ends at 35 s", FakeTap.running == 0 && r.ups.count == 1)
+            return call.checkpoint()
+        }
+        check("S1 the stop of a single call", (try? stop.get()) == .sessionExpired && r.ups.count == 1)
+        check("S3 an expired session says try again", InputStop.sessionExpired.message.contains("Try again"))
+    }
+
+    static func textTime() {
+        var r = Rig()
+        func holds(_ id: String?, _ n: Int, limit: TimeInterval) -> Bool? {
+            try? r.store.input(id: id, needsSameFocus: false, endsAt: r.now + limit, clientGone: { false },
+                               body: { n <= $0.charactersThatFit() }).get()
+        }
+        check("N10 the quiet wait uses request time", holds(nil, 1000, limit: 4.5) == false)
+        check("N10 a text that fits", holds(nil, 1000, limit: 8) == true)
+        check("N10 an empty text", holds(nil, 0, limit: 6) == true)
+        r = Rig()
+        let id = r.openBatch()
+        while r.now < 130 { _ = r.read(id); r.advance(0.5) }
+        check("N10 the 35 s of the session count too", holds(id, 2000, limit: 30) == false)
+        check("N10 a short text in the last seconds", holds(id, 500, limit: 30) == true)
+        r.store.end(id: id)
+    }
+
+    /// Uses a private socket pair, not the socket of the helper.
+    static func socket() {
+        var fds: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { return check("socketpair", false) }
+        check("an open peer", !peerClosed(fds[0]))
+        var byte: UInt8 = 1
+        write(fds[1], &byte, 1)
+        check("peek removes no data", !peerClosed(fds[0]) && read(fds[0], &byte, 1) == 1)
+        close(fds[1])
+        check("a closed peer", peerClosed(fds[0]))
+        close(fds[0])
+    }
+
+    /// The client goes away in a slow read. The timers run on a different queue
+    /// in the helper, so `advance` in the body shows what they do.
+    static func lostReader() {
+        var r = Rig()
+        var id = r.openBatch()
+        _ = r.down(id)
+        var gone = false, calls = 0
+        _ = r.read(id: id, gone: { calls += 1; return gone }) {
+            r.advance(10)
+            check("a read with a client stays open", r.ups.isEmpty && FakeTap.running == 1)
+            gone = true
+            r.advance(3)
+            check("a lost client in a read: release and no tap in 3 s", r.ups.count == 1 && FakeTap.running == 0)
+        }
+        let after = calls
+        r.advance(60)
+        check("clientGone has no call after the read", calls == after && after > 0)
+        check("a step after a lost client", r.step(id) == .sessionExpired && r.ups.count == 1)
+
+        r = Rig()
+        id = r.openBatch()
+        _ = r.down(id)
+        calls = 0
+        for _ in 0..<5 { _ = r.read(id: id, gone: { calls += 1; return false }) }
+        let quick = calls
+        r.advance(2)
+        check("no call after quick reads", calls == quick && FakeTap.running == 1)
+        _ = r.read(id: id, gone: { true })
+        check("a client that is gone at the end of a read", r.ups.count == 1 && FakeTap.running == 0)
+
+        r = Rig()
+        id = r.openBatch()
+        _ = r.down(id)
+        _ = r.read(id) {
+            r.store.end(id: id)
+            check("end in a read releases at once", r.ups.count == 1 && FakeTap.running == 0)
+        }
+    }
+
+    /// A long step tests the tap and the user session too.
+    static func blindStep() {
+        for (name, blind) in [("tap", { $0.tap?.enabled = false }), ("user", { $0.userActive = false })]
+            as [(String, (Rig) -> Void)] {
+            let r = Rig()
+            let id = r.openBatch()
+            _ = r.store.input(id: id, needsSameFocus: false, clientGone: { false }) { call in
+                check("\(name): continue", call.checkpoint() == nil)
+                blind(r)
+                r.now += 0.1
+                check("\(name): no second test before 250 ms", call.checkpoint() == nil)
+                r.now += 0.16
+                check("\(name): a blind step stops in 250 ms", call.checkpoint() == .detectorUnavailable)
+            }
+            check("\(name): the session ends", FakeTap.running == 0)
+        }
+    }
+
+    /// A small server for native/Tests/peer-closed.ts. It gets one request on a
+    /// test socket, reads `peerClosed` each 10 ms for 1.5 s and then answers.
+    static func peerServer(path: String) -> Int32 {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { return 2 }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let server = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, listen(server, 1) == 0 else { return 2 }
+        func say(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
+        say("ready")
+        let fd = accept(server, nil, nil)
+        var text = ""
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while !text.hasSuffix("}") {
+            let n = read(fd, &buffer, buffer.count)
+            guard n > 0 else { return 2 }
+            text += String(decoding: buffer[0..<n], as: UTF8.self)
+        }
+        say("request")
+        let start = HumanActivityMonitor.uptime()
+        while HumanActivityMonitor.uptime() - start < 1.5 {
+            if peerClosed(fd) {
+                say("closed \(Int((HumanActivityMonitor.uptime() - start) * 1000))")
+                return 0
+            }
+            usleep(10_000)
+        }
+        say("open")
+        let answer = Array("HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":true}".utf8)
+        write(fd, answer, answer.count)
+        close(fd)
+        return 0
+    }
+
+    static func speed() {
+        let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1),
+                                     makeTap: { FakeTap($0, $1) }, secureInputActive: { false },
+                                     userSessionActive: { true }, inputHeld: { false })
+        guard case .success(let s) = m.begin(), s.quiet() == ready else {
+            check("speed setup", false)
+            return
+        }
+        let n = 1_000_000
+        var ok = 0
+        let start = HumanActivityMonitor.uptime()
+        for _ in 0..<n where s.check() == nil { ok += 1 }
+        let ns = (HumanActivityMonitor.uptime() - start) / Double(n) * 1e9
+        s.end()
+        print("checkpoint: \(Int(ns.rounded())) ns average, no contention, with no system call")
+        check("checkpoint is less than 1 us", ok == n && ns < 1000)
+    }
+}

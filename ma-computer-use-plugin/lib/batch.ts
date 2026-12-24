@@ -12,11 +12,18 @@
 
 import type { DaemonResponse, SocketFetch } from "./client.ts"
 import { HelperTimeoutError, isCaptureTimeoutBody } from "./client.ts"
+import {
+  createInputSession,
+  type InputSession,
+  type InputSessionDeps,
+  isInputStop,
+} from "./input-session.ts"
 import { errorBody, isErrorBody, screenshotImage, summarize, withoutBase64 } from "./render.ts"
 import {
   BLOCKED_KEYS,
   DEFAULT_WAIT_POLL_MS,
   DEFAULT_WAIT_TIMEOUT_MS,
+  isInputRequest,
   isMutatingRequest,
   type PathContext,
   type Route,
@@ -228,6 +235,9 @@ export interface OrchestratorDeps {
   deadline?: number
 }
 
+/** The effects of a `batch`: also the end of its input session. */
+export type BatchDeps = OrchestratorDeps & Pick<InputSessionDeps, "endInputSession">
+
 export type WaitOutcome =
   | { kind: "done"; status: number; body: Record<string, unknown>; isError: boolean }
   | { kind: "aborted" }
@@ -331,10 +341,12 @@ const OWNER_LOOKUP_LIMIT = 10_000
  * expires. Never sleeps on the Swift daemon queue.
  *
  * A 400 or 403 answer stops the wait at once: the same request always gives it
- * again. Each other error, also a poll with no answer, is transient: the wait
- * continues, and the timeout error includes the last one (H-04). 409, 429 and
- * 500 are transient because a UI that changes, the rate limit and a busy
- * helper can each give them for a short time.
+ * again. A stop of the helper ({@link isInputStop}, for example when the user is
+ * active) also stops it, with its `code`, so that a batch can stop too. Each
+ * other error, also a poll with no answer, is transient: the wait continues, and
+ * the timeout error includes the last one (H-04). A different 409, 429 and 500
+ * are transient because a UI that changes, the rate limit and a busy helper can
+ * each give them for a short time.
  */
 export async function executeWait(
   body: Record<string, unknown>,
@@ -396,6 +408,12 @@ export async function executeWait(
       return null
     }
     if (!isErrorBody(res.status, res.body)) return res
+    // Before the "gone" test: a stop tells nothing about the target.
+    if (isInputStop(res.body)) {
+      errors.last = String(errorBody(res.status, res.body).error)
+      errors.fatal = res
+      return null
+    }
     if (cond === "gone" && isTargetGone(body, res.body)) {
       return { status: 200, body: { matches: [] } }
     }
@@ -497,12 +515,12 @@ export async function executeWait(
 
     if (signal?.aborted) return { kind: "aborted" }
     if (errors.fatal) {
-      const hint = asRecord(errors.fatal.body)?.hint
-      return failed(
-        errors.last ?? `status ${errors.fatal.status}`,
-        errors.fatal.status,
-        hint !== undefined ? { hint } : {},
-      )
+      const fatal = asRecord(errors.fatal.body)
+      const extra: Record<string, unknown> = {}
+      for (const key of ["code", "missing", "hint"]) {
+        if (fatal?.[key] !== undefined) extra[key] = fatal[key]
+      }
+      return failed(errors.last ?? `status ${errors.fatal.status}`, errors.fatal.status, extra)
     }
 
     const remaining = deadline - now()
@@ -577,10 +595,28 @@ function errorMessage(e: unknown): string {
  * between steps, forwarding screenshot attachments, and stopping on the first
  * error when `stopOnError` is true (the default). Each outcome that is not
  * `done` also gives the steps that completed (H-03).
+ *
+ * A batch with an input step uses one input session, from the first input to
+ * the last (Wave 1C). Each exit path ends it, also a throw. A stop of the
+ * helper stops the batch, also when `stopOnError` is false.
  */
 export async function executeBatch(
   body: Record<string, unknown>,
+  deps: BatchDeps,
+): Promise<BatchOutcome> {
+  const session = createInputSession(deps)
+  try {
+    return await runSteps(body, { ...deps, socketFetch: session.socketFetch }, session)
+  } finally {
+    await session.end()
+  }
+}
+
+/** The steps of {@link executeBatch}. The caller ends the session. */
+async function runSteps(
+  body: Record<string, unknown>,
   deps: OrchestratorDeps,
+  session: InputSession,
 ): Promise<BatchOutcome> {
   const sequence = body.sequence as Record<string, unknown>[]
   const stopOnError = body.stopOnError !== false
@@ -593,6 +629,9 @@ export async function executeBatch(
   let moved: MovingStep | undefined
   let lastBody: unknown = null
   let failed = false
+  /** A step sent a request, so there can be refs from before the quiet wait. */
+  let stepRan = false
+  const lastInput = sequence.findLastIndex((step) => isInputRequest(String(step.action)))
 
   const bodyNow = (ok: boolean): BatchBody => ({
     ok,
@@ -626,6 +665,8 @@ export async function executeBatch(
   }
 
   for (let i = 0; i < sequence.length; i++) {
+    // At the top, because a step that is not valid skips the end of the loop.
+    if (i > lastInput) await session.end()
     if (deps.signal?.aborted) return { kind: "aborted", partial: partial() }
     if (deps.deadline !== undefined && now() >= deps.deadline) {
       return { kind: "budget", partial: partial() }
@@ -650,7 +691,13 @@ export async function executeBatch(
     let stepErr = false
 
     try {
-      if (v.route === "wait") {
+      const refused =
+        isInputRequest(v.route) && !session.isOpen() ? await session.begin(stepRan) : null
+      if (refused) {
+        stepBody = refused
+        stepErr = true
+      } else if (v.route === "wait") {
+        stepRan = true
         const w = await executeWait(v.body, deps)
         if (w.kind === "aborted") {
           addFailure(i, v.route, "canceled")
@@ -659,6 +706,7 @@ export async function executeBatch(
         stepBody = w.body
         stepErr = w.isError
       } else {
+        stepRan = true
         // A failed request possibly moved the UI too.
         if (isMutatingRequest(v.route, v.body)) moved = { index: i, action: v.route }
         const res = await deps.socketFetch(
@@ -706,7 +754,7 @@ export async function executeBatch(
 
     if (stepErr) {
       failed = true
-      if (stopOnError) break
+      if (stopOnError || isInputStop(stepBody)) break
     }
   }
 

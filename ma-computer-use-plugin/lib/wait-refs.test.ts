@@ -17,6 +17,7 @@ import {
   type WaitOutcome,
 } from "./batch.ts"
 import { type DaemonResponse, HelperTimeoutError, type SocketFetch } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import { validateToolInput } from "./routes.ts"
 import type { TUIContext } from "./types.ts"
 
@@ -243,10 +244,11 @@ describe("H-01: batch refs", () => {
       },
       {
         ...clock(),
-        socketFetch: async (route, body) => {
+        endInputSession: async () => {},
+        socketFetch: withFakeInputSession(async (route, body) => {
           seen.push(body ?? {})
           return ok(route === "find" ? { matches: [{ el: "e1" }], count: 1 } : { ok: true })
-        },
+        }),
       },
     )
     expect(r.kind === "done" && r.isError).toBe(false)
@@ -310,12 +312,13 @@ describe("H-01: batch refs", () => {
       },
       {
         ...clock(),
-        socketFetch: async (route, body) => {
+        endInputSession: async () => {},
+        socketFetch: withFakeInputSession(async (route, body) => {
           if (route === "find") return ok({ matches: [{ el: "e1" }], count: 1 })
           if (route === "focused") return ok({ element: { el: "e2" } })
           seen.push(body?.el)
           return ok({ ok: true })
-        },
+        }),
       },
     )
     expect(r.kind === "done" && r.isError).toBe(false)

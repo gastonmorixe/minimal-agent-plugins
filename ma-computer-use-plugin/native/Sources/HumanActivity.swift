@@ -1,0 +1,718 @@
+import CoreGraphics
+import Foundation
+import os
+#if !HUMAN_ACTIVITY_NO_TAP
+import Carbon.HIToolbox
+#endif
+
+// Human input detector (Wave 1C). The agent stops its input when the user uses
+// the keyboard or the mouse.
+//
+// Privacy: this file never reads a key code, a character or a pointer
+// position. It keeps only the time and the class of the last human event, and a
+// count of the events. The last session that ends clears them. The sum of the
+// move deltas stays in the memory of the classifier. The check for a
+// held button or modifier gives only a yes or a no.
+//
+// Build flag: `-D HUMAN_ACTIVITY_NO_TAP` removes all code that can touch the
+// live event stream. HumanActivityTests.swift uses it.
+
+// MARK: - Pure logic
+
+/// The tag in `eventSourceUserData` of each event that the agent posts ("MACU").
+let agentEventTag: Int64 = 0x4D41_4355
+
+/// The class of a human event. `held` is a button or a modifier that is down
+/// during the wait. `tapDisabled` is not an event of the user: the detector
+/// cannot see the user at that time, so it fails closed.
+enum HumanInputClass: Equatable, Sendable {
+    case key, click, scroll, move, held
+    case tapDisabled
+}
+
+/// Why the agent must send no more input. A release of a button or a key that
+/// the agent holds is always permitted.
+enum InputStop: Error, Equatable, Sendable {
+    case yieldedToHuman
+    case secureInput
+    /// No Input Monitoring access. The detector never asks for it.
+    case permissionMissing
+    /// No tap, a blind tap, a locked screen, a different user, or a shutdown.
+    case detectorUnavailable
+    /// An input session that ended, expired or never existed.
+    case sessionExpired
+    /// The client closed its connection, so nobody reads the response.
+    case clientGone
+
+    var status: Int {
+        switch self {
+        case .yieldedToHuman, .secureInput, .sessionExpired: return 409
+        case .permissionMissing: return 403
+        case .detectorUnavailable: return 503
+        case .clientGone: return 499
+        }
+    }
+
+    var code: String {
+        switch self {
+        case .yieldedToHuman: return "yielded_to_human"
+        case .secureInput: return "secure_input"
+        case .permissionMissing: return "permission_denied_403"
+        case .detectorUnavailable: return "human_detector_unavailable"
+        case .sessionExpired: return "session_expired"
+        case .clientGone: return "client_gone"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .yieldedToHuman: return "the user is active; input stopped"
+        case .secureInput:
+            return "secure input is on; input stopped. Either a password field has the focus, "
+                + "or a terminal app has Secure Keyboard Entry on"
+        case .permissionMissing: return "Input Monitoring permission not granted"
+        case .detectorUnavailable: return "cannot watch for user input; input stopped"
+        case .sessionExpired: return "the input session ended, expired or is unknown; input stopped. "
+                + "Read the screen again. Try again from the step that stopped"
+        case .clientGone: return "the client closed the connection; input stopped"
+        }
+    }
+
+    /// The response body. `completed` counts the full operations before the stop.
+    func json(completed: Int = 0) -> [String: Any] {
+        var body: [String: Any] = ["ok": false, "code": code, "error": message, "completed": completed]
+        if self == .permissionMissing { body["missing"] = "input_monitoring" }
+        return body
+    }
+}
+
+/// True when the peer of the socket `fd` closed it. It never blocks and removes
+/// no data. A peer that closes only its write side also counts as closed.
+func peerClosed(_ fd: Int32) -> Bool {
+    var byte: UInt8 = 0
+    let n = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+    if n == 0 { return true }
+    return n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
+}
+
+/// The data that the detector keeps about the last human event.
+struct HumanEvent: Equatable, Sendable {
+    let time: TimeInterval
+    let kind: HumanInputClass
+}
+
+/// Decides if one event of the tap is human. It holds a sum of move deltas, so
+/// use one instance for each tap, on one thread.
+struct HumanClassifier {
+    static let moveThreshold = 12.0
+    /// A pause of this length starts a new move, so slow sensor noise does not
+    /// add up to a human move.
+    static let moveGap: TimeInterval = 0.5
+
+    static let moveTypes: [CGEventType] = [
+        .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+    ]
+    static let eventTypes: [CGEventType] = moveTypes + [
+        .keyDown, .keyUp, .flagsChanged, .scrollWheel,
+        .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+        .otherMouseDown, .otherMouseUp,
+    ]
+    static let mask: CGEventMask = eventTypes.reduce(0) { $0 | (CGEventMask(1) << $1.rawValue) }
+
+    private var sumX = 0.0
+    private var sumY = 0.0
+    private var lastMove: TimeInterval?
+
+    /// The human class, or nil for an agent event or a move that is too small.
+    /// `dx` and `dy` apply only to move types.
+    mutating func classify(type: CGEventType, userData: Int64, dx: Int64 = 0, dy: Int64 = 0,
+                           now: TimeInterval) -> HumanInputClass? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { return .tapDisabled }
+        if userData == agentEventTag { return nil }
+        switch type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if let last = lastMove, now - last > Self.moveGap { sumX = 0; sumY = 0 }
+            lastMove = now
+            sumX += Double(dx)
+            sumY += Double(dy)
+            guard (sumX * sumX + sumY * sumY).squareRoot() >= Self.moveThreshold else { return nil }
+            sumX = 0
+            sumY = 0
+            return .move
+        case .scrollWheel:
+            return .scroll
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+             .otherMouseDown, .otherMouseUp:
+            return .click
+        default:
+            return .key
+        }
+    }
+}
+
+enum QuietDecision: Equatable, Sendable {
+    case proceed
+    case waitForQuiet(remaining: TimeInterval)
+    case yield
+}
+
+/// The rule before the first input of a call: proceed after a quiet period, and
+/// yield as soon as a quiet period cannot end before the maximum wait.
+struct QuietPolicy: Sendable {
+    var quietPeriod: TimeInterval = 2
+    var maxWait: TimeInterval = 5
+
+    /// - observedSince: when the tap started. The time before it is unknown,
+    ///   so it does not count as quiet.
+    /// - waitStart: when this call started to wait.
+    func decide(events: [HumanEvent], observedSince: TimeInterval, waitStart: TimeInterval,
+                now: TimeInterval) -> QuietDecision {
+        let busyUntil = events.reduce(observedSince) { max($0, $1.time) }
+        let quiet = now - busyUntil
+        if quiet >= quietPeriod { return .proceed }
+        if busyUntil + quietPeriod > waitStart + maxWait { return .yield }
+        return .waitForQuiet(remaining: quietPeriod - quiet)
+    }
+}
+
+/// One entry of the system list of event taps.
+struct TapFacts {
+    var process: pid_t
+    var isSessionListener: Bool
+    var enabled: Bool
+    var mask: CGEventMask
+
+    /// macOS can clear mask bits with no error. True when `process` has an
+    /// enabled session listener, and each one sees all the events of `mask`.
+    static func sees(_ taps: [TapFacts], process: pid_t, mask: CGEventMask) -> Bool {
+        let own = taps.filter { $0.process == process && $0.isSessionListener && $0.enabled }
+        return !own.isEmpty && own.allSatisfy { $0.mask & mask == mask }
+    }
+}
+
+// MARK: - Monitor
+
+enum HumanActivityError: Error, Equatable, Sendable {
+    case permissionMissing
+    /// macOS did not make the event tap, made it disabled, or cleared mask bits.
+    case tapCreateFailed
+    case tapStartTimeout
+}
+
+enum QuietResult: Equatable, Sendable {
+    /// `humanSeen`: the user was active during the wait, so the focus and the
+    /// windows are possibly different now.
+    case ready(humanSeen: Bool)
+    case stop(InputStop)
+}
+
+/// The event source of the monitor. Tests use a fake one.
+protocol HumanTap: AnyObject {
+    /// Blocks until events arrive or the start fails. Nil means success.
+    func start() -> HumanActivityError?
+    /// False when the tap was not enabled. It then tries to enable it again.
+    func ensureEnabled() -> Bool
+    func stop()
+    /// True when the thread of the tap ended.
+    var finished: Bool { get }
+}
+
+/// Owns one tap while one or more sessions are open. Thread safe.
+final class HumanActivityMonitor: @unchecked Sendable {
+    typealias TapFactory = (_ onHuman: @escaping (HumanInputClass) -> Void,
+                            _ onExit: @escaping () -> Void) -> HumanTap
+
+    fileprivate struct State {
+        var generation: UInt64 = 0
+        var alive = false
+        var shutDown = false
+        var observedSince: TimeInterval = 0
+        var humanCount: UInt64 = 0
+        var last: HumanEvent?
+        /// A session can post input, and no human event came after its wait.
+        var armed = false
+        var onActivity: (() -> Void)?
+
+        /// The hook for the first event after a quiet wait, else nil.
+        mutating func disarm() -> (() -> Void)? {
+            defer { armed = false }
+            return armed ? onActivity : nil
+        }
+    }
+
+    let policy: QuietPolicy
+    private let makeTap: TapFactory
+    fileprivate let clock: () -> TimeInterval
+    private let sleep: (TimeInterval) -> Void
+    fileprivate let secureInputActive: () -> Bool
+    /// False for a locked screen or a switched user.
+    fileprivate let userSessionActive: () -> Bool
+    /// True while a button or a modifier (not Caps Lock) is down.
+    private let inputHeld: () -> Bool
+
+    /// Held for a start or a stop of the tap. A checkpoint takes it for a short
+    /// time, at most each `HumanActivitySession.sightInterval`.
+    private let lifecycle = NSLock()
+    private var tap: HumanTap?
+    /// A tap whose start did not return. No new thread starts before it ends.
+    private var stuckTap: HumanTap?
+    private var openSessions = 0
+
+    /// Held only for a few field reads or writes.
+    fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+    init(policy: QuietPolicy = QuietPolicy(), makeTap: @escaping TapFactory,
+         clock: @escaping () -> TimeInterval = HumanActivityMonitor.uptime,
+         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+         secureInputActive: @escaping () -> Bool,
+         userSessionActive: @escaping () -> Bool,
+         inputHeld: @escaping () -> Bool) {
+        self.policy = policy
+        self.makeTap = makeTap
+        self.clock = clock
+        self.sleep = sleep
+        self.secureInputActive = secureInputActive
+        self.userSessionActive = userSessionActive
+        self.inputHeld = inputHeld
+    }
+
+    /// Monotonic seconds.
+    static func uptime() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
+    }
+
+    /// Set the hook for the first human event after a quiet wait, and for a tap
+    /// that stops seeing the user. It runs on the tap thread, with no lock: it
+    /// must only give the work to a different queue.
+    func setOnActivity(_ hook: @escaping () -> Void) {
+        state.withLockUnchecked { $0.onActivity = hook }
+    }
+
+    /// Open a session and start the tap if no other session holds it. On
+    /// failure, send no input. Call `end()` on the session in a `defer`.
+    /// It reads secure input first, so no tap starts while secure input is on.
+    func begin() -> Result<HumanActivitySession, InputStop> {
+        if secureInputActive() { return .failure(.secureInput) }
+        if !userSessionActive() { return .failure(.detectorUnavailable) }
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+
+        let current = state.withLockUnchecked { $0 }
+        if current.shutDown { return .failure(.detectorUnavailable) }
+        if tap != nil, current.alive {
+            openSessions += 1
+            return .success(HumanActivitySession(monitor: self, state: current))
+        }
+        if let stuckTap, !stuckTap.finished { return .failure(.detectorUnavailable) }
+        stuckTap = nil
+
+        // No tap, or a dead one. A new generation makes the sessions of a dead
+        // tap yield.
+        tap?.stop()
+        tap = nil
+        let generation = current.generation &+ 1
+        state.withLockUnchecked {
+            $0 = State(generation: generation, alive: true, shutDown: $0.shutDown,
+                       observedSince: clock(), onActivity: $0.onActivity)
+        }
+        let fresh = makeTap({ [weak self] in self?.record($0, generation: generation) },
+                            { [weak self] in self?.tapExited(generation: generation) })
+        if let error = fresh.start() {
+            fresh.stop()
+            state.withLockUnchecked { $0.alive = false }
+            if error == .tapStartTimeout { stuckTap = fresh }
+            return .failure(error == .permissionMissing ? .permissionMissing : .detectorUnavailable)
+        }
+        // Quiet time counts only from the moment that the tap can see events.
+        let started = state.withLockUnchecked { s in
+            s.observedSince = clock()
+            return s
+        }
+        tap = fresh
+        openSessions += 1
+        return .success(HumanActivitySession(monitor: self, state: started))
+    }
+
+    /// Each open session stops at its next checkpoint, and no new one opens.
+    /// It takes only the short lock, so a tap start does not block it.
+    func shutDown() {
+        state.withLockUnchecked { $0.shutDown = true }
+    }
+
+    /// For tests: true while the monitor keeps data about an event.
+    var keepsEvent: Bool { state.withLockUnchecked { $0.last != nil || $0.humanCount != 0 } }
+
+    fileprivate func closeSession() {
+        lifecycle.lock()
+        defer { lifecycle.unlock() }
+        openSessions -= 1
+        guard openSessions == 0 else { return }
+        tap?.stop()
+        tap = nil
+        state.withLockUnchecked {
+            $0.alive = false
+            $0.last = nil
+            $0.humanCount = 0
+            $0.armed = false
+        }
+    }
+
+    private func record(_ kind: HumanInputClass, generation: UInt64) {
+        let event = HumanEvent(time: clock(), kind: kind)
+        let hook: (() -> Void)? = state.withLockUnchecked {
+            // A late callback after the last `end()` must store nothing.
+            guard $0.generation == generation, $0.alive else { return nil }
+            $0.humanCount &+= 1
+            $0.last = event
+            return $0.disarm()
+        }
+        hook?()
+    }
+
+    private func tapExited(generation: UInt64) {
+        let hook: (() -> Void)? = state.withLockUnchecked {
+            guard $0.generation == generation else { return nil }
+            $0.alive = false
+            return $0.disarm()
+        }
+        hook?()
+    }
+
+    /// Count the times when the tap cannot see the user as human activity.
+    fileprivate func recordBlindness(generation: UInt64) {
+        lifecycle.lock()
+        let enabled = tap?.ensureEnabled() ?? false
+        lifecycle.unlock()
+        if !enabled { record(.tapDisabled, generation: generation) }
+    }
+
+    fileprivate func waitForQuiet(_ session: HumanActivitySession,
+                                  clientGone: () -> Bool) -> QuietResult {
+        // A second wait must not forgive human input after the first one.
+        if let humanSeen = state.withLockUnchecked({ _ in session.quietResult }) {
+            if let stop = session.startStep(clientGone: clientGone) { return .stop(stop) }
+            return .ready(humanSeen: humanSeen)
+        }
+        let waitStart = clock()
+        while true {
+            if let stop = session.environmentStop(clientGone: clientGone) { return .stop(stop) }
+            recordBlindness(generation: session.generation)
+            if inputHeld() { record(.held, generation: session.generation) }
+            let now = clock()
+            // The decision and the baseline use one lock, so no event can come
+            // between them without notice.
+            let (decision, stop): (QuietDecision, InputStop?) = state.withLockUnchecked { s in
+                if let stop = session.brokenStop(s) { return (.yield, stop) }
+                let d = policy.decide(events: s.last.map { [$0] } ?? [],
+                                      observedSince: s.observedSince,
+                                      waitStart: waitStart, now: now)
+                if d == .proceed {
+                    session.baseline = s.humanCount
+                    s.armed = true
+                    session.quietResult = s.humanCount != session.countAtBegin
+                }
+                if d == .yield { session.stopped = s.activityStop }
+                return (d, session.stopped)
+            }
+            switch decision {
+            case .proceed: return .ready(humanSeen: session.sawHuman)
+            case .yield: return .stop(stop ?? .yieldedToHuman)
+            case .waitForQuiet(let remaining): sleep(min(max(remaining, 0.001), 0.05))
+            }
+        }
+    }
+}
+
+extension HumanActivityMonitor.State {
+    /// The stop for the last event: a blind tap is not proof of a human.
+    fileprivate var activityStop: InputStop {
+        last?.kind == .tapDisabled ? .detectorUnavailable : .yieldedToHuman
+    }
+}
+
+/// One input session. The first stop stays for the rest of the session. A
+/// checkpoint before `waitForQuiet()` gives a stop.
+///
+/// `clientGone` is an argument, not a field: each request of a batch session has
+/// its own connection.
+final class HumanActivitySession: @unchecked Sendable {
+    private let monitor: HumanActivityMonitor
+    fileprivate let generation: UInt64
+    fileprivate let countAtBegin: UInt64
+    // The lock `monitor.state` guards these fields.
+    fileprivate var baseline: UInt64?
+    fileprivate var quietResult: Bool?
+    fileprivate var stopped: InputStop?
+    private var ended = false
+    private var sightCheckedAt = -TimeInterval.infinity
+
+    /// The shortest time between two tests, in the checkpoints of a long step,
+    /// that the tap is on and the user session is active.
+    static let sightInterval: TimeInterval = 0.25
+
+    fileprivate init(monitor: HumanActivityMonitor, state: HumanActivityMonitor.State) {
+        self.monitor = monitor
+        self.generation = state.generation
+        self.countAtBegin = state.humanCount
+    }
+
+    deinit { end() }
+
+    fileprivate var sawHuman: Bool {
+        monitor.state.withLockUnchecked { _ in quietResult ?? true }
+    }
+
+    /// The stop for a session that cannot continue. Call it with the lock.
+    fileprivate func brokenStop(_ s: HumanActivityMonitor.State) -> InputStop? {
+        if let stopped { return stopped }
+        if ended { return .sessionExpired }
+        if s.shutDown || !s.alive || s.generation != generation { stopped = .detectorUnavailable }
+        return stopped
+    }
+
+    private func stop(_ reason: InputStop) -> InputStop {
+        monitor.state.withLockUnchecked { _ in
+            let first = stopped ?? reason
+            stopped = first
+            return first
+        }
+    }
+
+    /// The stops that do not come from the tap.
+    fileprivate func environmentStop(clientGone: () -> Bool) -> InputStop? {
+        if clientGone() { return stop(.clientGone) }
+        if monitor.secureInputActive() { return stop(.secureInput) }
+        if !monitor.userSessionActive() { return stop(.detectorUnavailable) }
+        return nil
+    }
+
+    /// Call one time before the first input. It blocks up to `policy.maxWait`.
+    /// Do not call it on the main thread.
+    func waitForQuiet(clientGone: () -> Bool) -> QuietResult {
+        monitor.waitForQuiet(self, clientGone: clientGone)
+    }
+
+    /// Call at the start of each later step of the session. It has no quiet wait.
+    func startStep(clientGone: () -> Bool) -> InputStop? {
+        if let stop = environmentStop(clientGone: clientGone) { return stop }
+        monitor.recordBlindness(generation: generation)
+        return humanStop()
+    }
+
+    /// Call immediately before each event that the agent posts. Nil means
+    /// continue. The human check is last, so it is the nearest to the post.
+    func checkpoint(clientGone: () -> Bool) -> InputStop? {
+        if clientGone() { return stop(.clientGone) }
+        if monitor.secureInputActive() { return stop(.secureInput) }
+        if sightCheckDue() {
+            // First, so a session that stopped does not wait for a tap that starts.
+            if let stop = humanStop() { return stop }
+            if !monitor.userSessionActive() { return stop(.detectorUnavailable) }
+            monitor.recordBlindness(generation: generation)
+        }
+        return humanStop()
+    }
+
+    private func sightCheckDue() -> Bool {
+        let now = monitor.clock()
+        return monitor.state.withLockUnchecked { _ in
+            guard now - sightCheckedAt >= Self.sightInterval else { return false }
+            sightCheckedAt = now
+            return true
+        }
+    }
+
+    /// Only the state of the tap: one short lock and no system call.
+    func humanStop() -> InputStop? {
+        monitor.state.withLockUnchecked { s in
+            if let stop = brokenStop(s) { return stop }
+            guard let baseline else { return .detectorUnavailable }
+            if baseline != s.humanCount { stopped = s.activityStop }
+            return stopped
+        }
+    }
+
+    /// Safe to call more than one time. The last open session stops the tap.
+    func end() {
+        let first: Bool = monitor.state.withLockUnchecked { _ in
+            defer { ended = true }
+            return !ended
+        }
+        if first { monitor.closeSession() }
+    }
+}
+
+// MARK: - Live event tap
+
+#if !HUMAN_ACTIVITY_NO_TAP
+
+extension HumanActivityMonitor {
+    static let shared = HumanActivityMonitor(
+        makeTap: { EventTapRunner(onHuman: $0, onExit: $1) },
+        secureInputActive: { IsSecureEventInputEnabled() },
+        userSessionActive: { liveUserSessionActive() },
+        inputHeld: { liveInputHeld() })
+}
+
+/// Reads two flags of the login session. The lock key is not in the SDK
+/// headers. It is absent when the screen is not locked.
+private func liveUserSessionActive() -> Bool {
+    guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    let onConsole = info["kCGSSessionOnConsoleKey"] as? Bool ?? false
+    let locked = info["CGSSessionScreenIsLocked"] as? Bool ?? false
+    return onConsole && !locked
+}
+
+/// Gives only a yes or a no, and stores nothing.
+private func liveInputHeld() -> Bool {
+    let modifiers: CGEventFlags = [
+        .maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn,
+    ]
+    return !CGEventSource.flagsState(.hidSystemState).isDisjoint(with: modifiers)
+        || [CGMouseButton.left, .right, .center].contains {
+            CGEventSource.buttonState(.hidSystemState, button: $0)
+        }
+}
+
+/// The event taps of the system, or none after an error.
+private func liveTaps() -> [TapFacts] {
+    var count: UInt32 = 0
+    guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return [] }
+    // Room for taps that start between the two calls.
+    var list = [CGEventTapInformation](repeating: CGEventTapInformation(), count: Int(count) + 16)
+    guard CGGetEventTapList(UInt32(list.count), &list, &count) == .success else { return [] }
+    return list.prefix(Int(count)).map {
+        TapFacts(process: $0.tappingProcess,
+                 isSessionListener: $0.tapPoint == .cgSessionEventTap && $0.options == .listenOnly,
+                 enabled: $0.enabled, mask: $0.eventsOfInterest)
+    }
+}
+
+/// A listen-only session tap on its own thread and run loop. One instance is
+/// for one start and one stop.
+private final class EventTapRunner: HumanTap, @unchecked Sendable {
+    private static let startTimeout: TimeInterval = 2
+
+    private let onHuman: (HumanInputClass) -> Void
+    private let onExit: () -> Void
+    private var classifier = HumanClassifier()  // tap thread only
+
+    private let lock = NSLock()
+    private var port: CFMachPort?
+    private var runLoop: CFRunLoop?
+    private var stopped = false
+    private var ended = false
+
+    init(onHuman: @escaping (HumanInputClass) -> Void, onExit: @escaping () -> Void) {
+        self.onHuman = onHuman
+        self.onExit = onExit
+    }
+
+    func start() -> HumanActivityError? {
+        guard CGPreflightListenEventAccess() else { return .permissionMissing }
+        let ready = DispatchSemaphore(value: 0)
+        // The block keeps `self` alive while the callback can run.
+        let thread = Thread { self.run(ready: ready) }
+        thread.name = "computeruse.human-activity"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        guard ready.wait(timeout: .now() + Self.startTimeout) == .success else {
+            stop()
+            return .tapStartTimeout
+        }
+        return lock.withLock { port == nil ? .tapCreateFailed : nil }
+    }
+
+    var finished: Bool { lock.withLock { ended } }
+
+    func ensureEnabled() -> Bool {
+        lock.withLock {
+            guard let port, !stopped else { return false }
+            if CGEvent.tapIsEnabled(tap: port) { return true }
+            CGEvent.tapEnable(tap: port, enable: true)
+            return false
+        }
+    }
+
+    func stop() {
+        lock.withLock {
+            stopped = true
+            // Disable now. The thread releases the port a moment later.
+            if let port { CGEvent.tapEnable(tap: port, enable: false) }
+            guard let runLoop else { return }
+            // A queued block is not lost when the loop does not run yet.
+            CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) {
+                CFRunLoopStop(runLoop)
+            }
+            CFRunLoopWakeUp(runLoop)
+        }
+    }
+
+    private func run(ready: DispatchSemaphore) {
+        defer { lock.withLock { ended = true } }
+        // A HID tap needs root, so use the session tap. The head position sees
+        // an event before a different tap can remove it.
+        guard let newPort = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+            eventsOfInterest: HumanClassifier.mask, callback: humanTapCallback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque())
+        else {
+            ready.signal()
+            return
+        }
+        defer { CFMachPortInvalidate(newPort) }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newPort, 0),
+              let loop = CFRunLoopGetCurrent() else {
+            ready.signal()
+            return
+        }
+        CFRunLoopAddSource(loop, source, .defaultMode)
+        defer { CFRunLoopRemoveSource(loop, source, .defaultMode) }
+        CGEvent.tapEnable(tap: newPort, enable: true)
+        let seesAll = TapFacts.sees(liveTaps(), process: getpid(), mask: HumanClassifier.mask)
+
+        let started: Bool = lock.withLock {
+            guard !stopped, seesAll, CGEvent.tapIsEnabled(tap: newPort) else { return false }
+            port = newPort
+            runLoop = loop
+            return true
+        }
+        ready.signal()
+        guard started else { return }
+
+        CFRunLoopRun()
+
+        let expected: Bool = lock.withLock {
+            port = nil
+            runLoop = nil
+            return stopped
+        }
+        if !expected { onExit() }
+    }
+
+    /// Reads only the tag and, for a move, the two deltas.
+    fileprivate func handle(type: CGEventType, event: CGEvent) {
+        let disabled = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
+        let isMove = HumanClassifier.moveTypes.contains(type)
+        let kind = classifier.classify(
+            type: type,
+            userData: disabled ? 0 : event.getIntegerValueField(.eventSourceUserData),
+            dx: isMove ? event.getIntegerValueField(.mouseEventDeltaX) : 0,
+            dy: isMove ? event.getIntegerValueField(.mouseEventDeltaY) : 0,
+            now: HumanActivityMonitor.uptime())
+        // Record first, so a checkpoint never sees a gap with no notice.
+        if let kind { onHuman(kind) }
+        if disabled { _ = ensureEnabled() }
+    }
+}
+
+private func humanTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent,
+                              userInfo: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    if let userInfo {
+        Unmanaged<EventTapRunner>.fromOpaque(userInfo).takeUnretainedValue()
+            .handle(type: type, event: event)
+    }
+    return Unmanaged.passUnretained(event)
+}
+
+#endif

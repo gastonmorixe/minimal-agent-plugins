@@ -263,7 +263,13 @@ export function makeBunSocketFetch(
       res = await fetchImpl(`http://localhost/${route}`, {
         unix: sock,
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          // The helper refuses a `type` text that cannot end before this client
+          // stops to wait. It does not refuse other input for the time. It reads
+          // an integer of 1 or more.
+          "x-timeout-ms": String(Math.max(1, Math.floor(timeoutMs))),
+        },
         body: JSON.stringify(body ?? {}),
         signal,
       })
@@ -286,10 +292,14 @@ export function makeBunSocketFetch(
 
 /**
  * The helper protocol that this client needs. The helper `ping` gives its own
- * `protocol` (Router.swift `protocolVersion`). A helper older than protocol 2
- * gives no `protocol`, and it has no `targets` route and no new screenshot modes.
+ * `protocol` (Router.swift `protocolVersion`).
+ *
+ * 2: the `targets` route and the screenshot modes. An older helper gives no
+ * `protocol`.
+ * 3: the human-input detector and the `inputSession` route. An older helper
+ * posts input also while the user is active, so it must not serve this client.
  */
-export const HELPER_PROTOCOL = 2
+export const HELPER_PROTOCOL = 3
 
 /**
  * The version of the helper code that this plugin ships with (review N1).
@@ -297,8 +307,11 @@ export const HELPER_PROTOCOL = 2
  * `helperVersion`). {@link judgePing} replaces a helper with a lower number
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
+ *
+ * It alone cannot refuse an old helper: {@link judgePing} ignores it when it
+ * cannot read the binary. {@link HELPER_PROTOCOL} does that.
  */
-export const HELPER_VERSION = 5
+export const HELPER_VERSION = 6
 
 /** The time limit for an old helper to stop after SIGTERM. */
 export const STOP_TIMEOUT_MS = 2_000

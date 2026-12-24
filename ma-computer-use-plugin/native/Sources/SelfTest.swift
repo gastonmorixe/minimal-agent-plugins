@@ -7,7 +7,7 @@ enum SelfTest {
     private static var passed = 0
     private static var failed: [String] = []
 
-    private static func check(_ ok: Bool, _ name: String) {
+    static func check(_ ok: Bool, _ name: String) {
         if ok { passed += 1 } else { failed.append(name) }
     }
 
@@ -152,15 +152,16 @@ enum SelfTest {
         logBodyChecks()
         privateModeChecks()
         privateFilesOnDisk()
+        inputRouteChecks()
 
         // Protocol handshake: the TS client stops a helper with a lower number.
         // `ping` reads the grants with preflight calls only (no prompt).
         let ping = Router.handle(route: "ping", rawBody: [:])
-        check(ping.status == 200 && (ping.json as? [String: Any])?["protocol"] as? Int == 2,
-              "ping gives protocol 2")
+        check(ping.status == 200 && (ping.json as? [String: Any])?["protocol"] as? Int == 3,
+              "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion >= 3,
+        check(helperVersion == Router.helperVersion && Router.helperVersion >= 6,
               "ping gives helperVersion")
         binaryChecks(ping.json as? [String: Any])
 
@@ -583,6 +584,8 @@ enum SelfTest {
         check(log(["valueContains": "hunter2"], "valueContains") == hidden, "log redacts valueContains")
         check(log(["title": "a", "el": "e1"], "title") == "a", "log keeps other fields")
         check(SecureField.logBody(["el": "e1"]).count == 1, "log adds no field")
+        check(Set(SecureField.logBody(["op": "end", "session": "s1", "inputSession": "s1"]).keys) == ["op"],
+              "log has no session id")
 
         for key in ["h", "H", "2", ";", "é", "space", "kp5", "kpplus", "hunter2", ""] {
             check(log(["key": key], "key") == hidden, "log redacts key: \(key)")
@@ -613,15 +616,15 @@ enum SelfTest {
     /// W6: the modes, and the folders that get a mode when they exist.
     private static func privateModeChecks() {
         check(Paths.privateDirMode == 0o700 && Paths.privateFileMode == 0o600, "private modes")
-        let env = ["CUD_DIR": "/custom/cud", "CUD_SOCK": "/shared/s.sock", "CUD_ACTION_LOG": "/shared/a.log"]
-        check(Paths.ownsDir("/custom/cud", env: env), "owned support folder")
-        check(Paths.ownsDir("/custom/cud/", env: env), "owned support folder with a slash")
-        check(Paths.ownsDir("/custom/cud/screenshots", env: env), "owned screenshot folder")
-        check(Paths.ownsDir(Paths.supportDir(env: [:]), env: [:]), "owned default support folder")
-        check(Paths.ownsDir((Paths.actionLogPath(env: [:]) as NSString).deletingLastPathComponent, env: [:]),
-              "owned default log folder")
-        check(!Paths.ownsDir("/shared", env: env), "folder of a custom socket or log is not owned")
-        check(!Paths.ownsDir(NSHomeDirectory(), env: [:]), "home folder is not owned")
+        let custom = ["CUD_DIR": "/custom/cud"]
+        for dir in [Paths.supportDir(env: [:]), Paths.supportDir(env: [:]) + "/", Paths.defaultShotDir(env: [:]),
+                    (Paths.actionLogPath(env: [:]) as NSString).deletingLastPathComponent] {
+            check(Paths.ownsDir(dir), "owned default folder: \((dir as NSString).lastPathComponent)")
+        }
+        for dir in [Paths.supportDir(env: custom), Paths.defaultShotDir(env: custom), "/shared"] {
+            check(!Paths.ownsDir(dir), "custom folder is not owned: \(dir)")
+        }
+        check(!Paths.ownsDir(NSHomeDirectory()), "home folder is not owned")
     }
 
     /// W6: the modes on a real folder and file, new and present.
@@ -650,6 +653,21 @@ enum SelfTest {
             Paths.appendPrivate(Data("b\n".utf8), to: log)
             check(mode(log) == 0o600, "present log gets private")
             check((try? String(contentsOfFile: log, encoding: .utf8)) == "a\nb\n", "log append keeps the old lines")
+
+            // A symlink: the folder and the file that it names keep their mode.
+            let link = (root as NSString).appendingPathComponent("link")
+            try fm.createSymbolicLink(atPath: link, withDestinationPath: new)
+            chmod(new, 0o755)
+            for path in [link, link + "/"] {
+                try Paths.makePrivateDir(path, owned: true)
+                check(mode(new) == 0o755, "folder behind a symlink keeps its mode: \(path.hasSuffix("/"))")
+            }
+            let logLink = (root as NSString).appendingPathComponent("log-link")
+            try fm.createSymbolicLink(atPath: logLink, withDestinationPath: log)
+            chmod(log, 0o644)
+            Paths.appendPrivate(Data("c\n".utf8), to: logLink)
+            check(mode(log) == 0o644, "log behind a symlink keeps its mode")
+            check((try? String(contentsOfFile: log, encoding: .utf8)) == "a\nb\nc\n", "log behind a symlink gets the line")
         } catch {
             check(false, "private files setup: \(error.localizedDescription)")
         }

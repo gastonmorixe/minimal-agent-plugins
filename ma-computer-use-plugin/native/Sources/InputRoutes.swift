@@ -1,0 +1,345 @@
+import CoreGraphics
+import Foundation
+
+// The input routes and the `inputSession` route (Wave 1C). Each input request
+// goes through one `InputSessionStore`, so the helper stops when the user is
+// active. The parse part is pure and runs first: a bad request never starts the
+// event tap.
+
+/// One input request with all its fields checked.
+enum InputRequest {
+    case move(CGPoint)
+    case click(at: CGPoint, button: CGMouseButton, clicks: Int)
+    case down(at: CGPoint, button: CGMouseButton)
+    case up(at: CGPoint)
+    case drag(from: CGPoint, to: CGPoint, button: CGMouseButton, steps: Int)
+    case scroll(dy: Int32, dx: Int32, at: CGPoint?)
+    case type(String)
+    case key(code: CGKeyCode, flags: CGEventFlags, holdMs: Int)
+    case activate
+    case setValue(el: String, value: Any)
+    case perform(el: String, action: String)
+
+    /// The input goes to a screen point or to the focused element, so it is
+    /// wrong after the user changed the focus. Also with a target (N4).
+    var needsSameFocus: Bool {
+        switch self {
+        case .activate, .setValue, .perform: return false
+        default: return true
+        }
+    }
+
+    /// The input goes to the element with the keyboard focus.
+    var goesToKeyFocus: Bool {
+        switch self {
+        case .type, .key: return true
+        default: return false
+        }
+    }
+
+    /// The point that must be in the target, or nil when no check is necessary.
+    var pressPoint: CGPoint? {
+        switch self {
+        case .click(let p, _, _), .down(let p, _), .drag(let p, _, _, _): return p
+        case .scroll(_, _, let p): return p
+        default: return nil
+        }
+    }
+}
+
+/// The result of `Router.parseInput`.
+enum ParsedInput {
+    case ok(InputRequest)
+    case bad(String)  // the text of the 400
+}
+
+/// The parts of an input route that touch the Mac. The self-test uses fakes, so
+/// it can check the sequence and post nothing.
+struct InputEffects {
+    typealias Reply = (status: Int, json: Any)
+    typealias Checkpoint = () -> InputStop?
+
+    /// The 403 when Accessibility is absent.
+    var accessibility: () -> Reply?
+    /// The kill switch and the rate limit.
+    var gate: (_ route: String) -> [String: Any]?
+    /// The kill switch only: its error text while it is on.
+    var disabled: () -> String?
+    /// Nil when the point is on no display.
+    var clamp: (CGPoint) -> CGPoint?
+    var activate: (Body, inout AXService.InputTarget, @escaping Checkpoint) -> AXService.ActivateOutcome
+    var keyFocus: (AXService.InputTarget?) -> Reply?
+    var point: (CGPoint, AXService.InputTarget?) -> Reply?
+    /// Post the events of a mouse, type or key request.
+    var post: (InputRequest, InputCall) -> InputService.Outcome
+    var setValue: (_ el: String, _ value: Any, Checkpoint) -> [String: Any]
+    var perform: (_ el: String, _ action: String, Checkpoint) -> [String: Any]
+
+    static let live = InputEffects(
+        accessibility: { Router.accessibilityError() },
+        gate: { Safety.shared.gate(route: $0) },
+        disabled: { Safety.shared.disabled ? Safety.shared.disabledMessage() : nil },
+        clamp: { Safety.shared.clamp($0) },
+        activate: { body, resolved, checkpoint in
+            AXService.activate(pid: Router.pidArg(body), bundleId: body.string("bundleId"),
+                               windowId: Router.windowIdArg(body), windowEl: body.string("el"),
+                               resolved: &resolved, checkpoint: checkpoint)
+        },
+        keyFocus: { Router.keyFocusError($0) },
+        point: { Router.pointError($0, $1) },
+        post: { request, call in InputEffects.post(request, call) },
+        setValue: { AXService.setValue(handle: $0, value: $1, checkpoint: $2) },
+        perform: { AXService.perform(handle: $0, action: $1, checkpoint: $2) })
+
+    private static func post(_ request: InputRequest, _ call: InputCall) -> InputService.Outcome {
+        switch request {
+        case .move(let p): return InputService.move(to: p, call: call)
+        case let .click(p, button, clicks):
+            return InputService.click(at: p, button: button, clicks: clicks, call: call)
+        case let .down(p, button): return InputService.mouseDown(at: p, button: button, call: call)
+        case .up(let p): return InputService.mouseUp(at: p, call: call)
+        case let .drag(from, to, button, steps):
+            return InputService.drag(from: from, to: to, button: button, steps: steps, call: call)
+        case let .scroll(dy, dx, p):
+            return InputService.scroll(dyLines: dy, dxLines: dx, at: p, call: call)
+        case .type(let text): return InputService.typeString(text, call: call)
+        case let .key(code, flags, holdMs):
+            return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call)
+        case .activate, .setValue, .perform: return InputService.Outcome()  // they post no event
+        }
+    }
+}
+
+extension Router {
+    typealias Reply = InputEffects.Reply
+
+    // MARK: - Parse
+
+    /// Check each field of an input request. Pure, but for `clamp`.
+    static func parseInput(_ route: String, _ body: Body, clamp: (CGPoint) -> CGPoint?) -> ParsedInput {
+        switch route {
+        case "activate":
+            guard namesTarget(body) else { return .bad("activate requires pid, bundleId, windowId or el") }
+            return .ok(.activate)
+        case "setValue":
+            guard let el = body.string("el"), let value = body.any("value") else {
+                return .bad("setValue requires el and value")
+            }
+            return .ok(.setValue(el: el, value: value))
+        case "perform":
+            guard let el = body.string("el"), let action = body.string("axAction") else {
+                return .bad("perform requires el and axAction")
+            }
+            return .ok(.perform(el: el, action: action))
+        case "type":
+            guard let text = body.string("text") else { return .bad("type requires text") }
+            return .ok(.type(text))
+        case "key", "keypress": return parseKey(body)
+        case "mouse": return parseMouse(body, clamp: clamp)
+        default: return .bad("unknown input route \(route)")
+        }
+    }
+
+    private static func parseMouse(_ body: Body, clamp: (CGPoint) -> CGPoint?) -> ParsedInput {
+        let op = body.string("op") ?? "move"
+        let button = parseButton(body.string("button"))
+        let inBatch = body.string("inputSession") != nil
+        func point(_ x: String, _ y: String) -> CGPoint? {
+            guard let px = body.cgFloat(x), let py = body.cgFloat(y) else { return nil }
+            return clamp(CGPoint(x: px, y: py))
+        }
+        func atPoint(_ make: (CGPoint) -> InputRequest) -> ParsedInput {
+            guard let p = point("x", "y") else { return .bad("mouse \(op) requires on-screen x,y") }
+            return .ok(make(p))
+        }
+        switch op {
+        case "move": return atPoint { .move($0) }
+        case "click", "leftclick":
+            return atPoint { .click(at: $0, button: button, clicks: body.int("clicks") ?? 1) }
+        case "doubleclick": return atPoint { .click(at: $0, button: .left, clicks: 2) }
+        case "rightclick": return atPoint { .click(at: $0, button: .right, clicks: 1) }
+        case "middleclick": return atPoint { .click(at: $0, button: .center, clicks: 1) }
+        case "down":
+            // A single call releases its button at its end, so its down has no use.
+            guard inBatch else {
+                return .bad("mouse down needs a batch; use drag, or put down and up in one batch")
+            }
+            return atPoint { .down(at: $0, button: button) }
+        case "up":
+            // A single call never holds a button.
+            guard inBatch else { return .bad(InputService.Failure.noButton.message) }
+            return atPoint { .up(at: $0) }
+        case "drag":
+            for name in ["x", "y", "toX", "toY"] where body.cgFloat(name) == nil {
+                return .bad("mouse drag requires on-screen x,y,toX,toY")
+            }
+            guard let from = point("x", "y"), let to = point("toX", "toY") else {
+                return .bad("mouse drag points must be on-screen")
+            }
+            return .ok(.drag(from: from, to: to, button: button, steps: body.int("steps") ?? 20))
+        case "scroll":
+            // rangeError already gave 400 for a value that does not fit.
+            let dy = body.int("dy").flatMap { Int32(exactly: $0) } ?? 0
+            let dx = body.int("dx").flatMap { Int32(exactly: $0) } ?? 0
+            let at = point("x", "y")
+            if at == nil, body.cgFloat("x") != nil, body.cgFloat("y") != nil {
+                return .bad("mouse scroll x,y must be on-screen")
+            }
+            return .ok(.scroll(dy: dy, dx: dx, at: at))
+        default: return .bad("unknown mouse op \(op)")
+        }
+    }
+
+    private static func parseKey(_ body: Body) -> ParsedInput {
+        let holdMs = body.int("holdMs") ?? 0
+        if let combo = body.string("combo") {
+            guard let (code, flags) = Keycodes.parseCombo(combo) else {
+                return .bad("unrecognized key combo: \(combo)")
+            }
+            return .ok(.key(code: code, flags: flags, holdMs: holdMs))
+        }
+        guard let key = body.string("key") else { return .bad("key requires combo or key") }
+        guard let code = Keycodes.keycode(for: key) else { return .bad("unrecognized key: \(key)") }
+        var flags: CGEventFlags = []
+        for m in body.stringArray("modifiers") ?? [] {
+            if let f = Keycodes.modifier(for: m) { flags.insert(f) }
+        }
+        return .ok(.key(code: code, flags: flags, holdMs: holdMs))
+    }
+
+    /// The body names an app or a window.
+    static func namesTarget(_ body: Body) -> Bool {
+        body.string("bundleId") != nil || body.int("pid") != nil
+            || body.int("windowId") != nil || body.string("el") != nil
+    }
+
+    // MARK: - Run
+
+    /// One request of an input route. Each check of the request comes before the
+    /// session, and each check of the screen comes in it, after the quiet wait.
+    static func handleInput(_ route: String, _ body: Body, clientGone: @escaping () -> Bool,
+                            endsAt: TimeInterval, store: InputSessionStore,
+                            effects: InputEffects) -> Reply {
+        if let refused = effects.accessibility() { return refused }
+        if let blocked = effects.gate(route) { return (429, blocked) }
+        // A number that does not fit its native type must not trap the daemon.
+        if let message = rangeError(body) ?? targetTypeError(body) ?? targetedScrollError(route, body) {
+            return (400, ["error": message])
+        }
+        let request: InputRequest
+        switch parseInput(route, body, clamp: effects.clamp) {
+        case .bad(let message): return (400, ["error": message])
+        case .ok(let parsed): request = parsed
+        }
+        let result = store.input(id: body.string("inputSession"), needsSameFocus: request.needsSameFocus,
+                                 endsAt: endsAt, clientGone: clientGone) { call -> Reply in
+            let (reply, completed) = runInput(request, body, call, effects)
+            // The stop is first: after it, `reply` can be a soft error with 200.
+            if let stop = call.stopped { return stopReply(stop, completed: completed) }
+            return reply
+        }
+        switch result {
+        case .success(let reply): return reply
+        case .failure(let stop): return stopReply(stop)
+        }
+    }
+
+    /// The part in the session. The caller tests `call.stopped` first, so the
+    /// reply after a stop has no effect.
+    private static func runInput(_ request: InputRequest, _ body: Body, _ call: InputCall,
+                                 _ effects: InputEffects) -> (reply: Reply, completed: Int) {
+        // The kill switch can come during the quiet wait.
+        if let message = effects.disabled() { return ((429, ["error": message]), 0) }
+        let stopped: (Reply, Int) = ((409, ["error": "input stopped"]), 0)
+        guard call.checkpoint() == nil else { return stopped }
+
+        switch request {
+        case let .setValue(el, value):
+            return (wrap(effects.setValue(el, value, call.checkpoint)), 0)
+        case let .perform(el, action):
+            return (wrap(effects.perform(el, action, call.checkpoint)), 0)
+        case .activate:
+            var resolved = AXService.InputTarget()
+            let outcome = effects.activate(body, &resolved, call.checkpoint)
+            if outcome == .ok { return ((200, ["ok": true]), 1) }
+            return ((409, ["ok": false, "error": activateError(outcome), "code": activateCode(outcome),
+                           "stale": outcome == .staleElement]), 0)
+        default: break
+        }
+
+        // Bring the target frontmost first so the keystrokes/clicks land in it.
+        // Fail closed: when a target is named but is not frontmost after
+        // activation, report it instead of posting input into whichever app
+        // happens to be frontmost.
+        var target: AXService.InputTarget?
+        if namesTarget(body) {
+            var resolved = AXService.InputTarget()
+            let outcome = effects.activate(body, &resolved, call.checkpoint)
+            guard outcome == .ok else {
+                return ((409, ["error": activateError(outcome), "code": activateCode(outcome),
+                               "activated": false]), 0)
+            }
+            target = resolved
+        }
+        if request.goesToKeyFocus, let refused = effects.keyFocus(target) { return (refused, 0) }
+        if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
+
+        var typed: Int?
+        if case .type(let text) = request {
+            let count = text.count
+            let fits = call.charactersThatFit()
+            if count > fits { return (textTooLong(fits: fits), 0) }
+            typed = count
+        }
+        let outcome = effects.post(request, call)
+        if let failure = outcome.failure {
+            return ((failure.status, ["ok": false, "error": failure.message, "completed": outcome.completed]),
+                    outcome.completed)
+        }
+        var json: [String: Any] = ["ok": true]
+        if let typed { json["typed"] = typed }
+        return ((200, json), outcome.completed)
+    }
+
+    /// N10: refuse a text that time would cut in the middle.
+    static func textTooLong(fits: Int) -> Reply {
+        (400, ["ok": false, "code": "text_too_long_for_time", "completed": 0,
+               "error": "only \(fits) characters fit in the time that remains; no text was typed. Send the text in parts"])
+    }
+
+    /// The response of a stop.
+    static func stopReply(_ stop: InputStop, completed: Int = 0) -> Reply {
+        var json = stop.json(completed: completed)
+        if stop == .permissionMissing {
+            json["hint"] = "Call Computer{action:\"perms\",prompt:true,pane:\"input\"}. " + Permissions.grantHint
+        }
+        return (stop.status, json)
+    }
+
+    // MARK: - Session
+
+    /// The `inputSession` route. `end` has no gate: the kill switch and the rate
+    /// limit must never keep a tap or a button.
+    static func handleSession(_ body: Body, clientGone: () -> Bool, store: InputSessionStore,
+                              effects: InputEffects) -> Reply {
+        switch body.string("op") {
+        case "end":
+            if let id = body.string("session") { store.end(id: id) }
+            return (200, ["ok": true])
+        case "begin":
+            if let refused = effects.accessibility() { return refused }
+            if let message = effects.disabled() { return (429, ["error": message]) }
+            switch store.begin(clientGone: clientGone) {
+            case .failure(let stop): return stopReply(stop)
+            case .success(let opened):
+                // Nobody gets the id, so nobody can send `end`.
+                if clientGone() {
+                    store.end(id: opened.id)
+                    return stopReply(.clientGone)
+                }
+                return (200, ["ok": true, "session": opened.id, "humanSeen": opened.humanSeen])
+            }
+        default: return (400, ["error": "inputSession requires op begin or end"])
+        }
+    }
+}

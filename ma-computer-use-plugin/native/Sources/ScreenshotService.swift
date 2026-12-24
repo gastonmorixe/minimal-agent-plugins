@@ -400,7 +400,7 @@ enum ScreenshotService {
             return out
         }
         if req.defaultDir {
-            try Paths.makePrivateDir(req.outputDir, owned: true)
+            try Paths.makePrivateDir(req.outputDir, owned: Paths.ownsDir(req.outputDir))
         } else {
             try FileManager.default.createDirectory(atPath: req.outputDir, withIntermediateDirectories: true)
         }

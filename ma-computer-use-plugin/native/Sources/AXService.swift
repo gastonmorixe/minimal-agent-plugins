@@ -49,6 +49,7 @@ enum AXService {
         case windowNotFound
         case windowNotFocused
         case staleElement
+        case stopped  // the checkpoint gave a stop, for example an active user
     }
 
     /// The result of matching a windowId against the AX window list.
@@ -226,15 +227,20 @@ enum AXService {
     }
 
     /// Unminimize a window, make it the app's main window, and raise it. Each
-    /// step is IPC into the target app: call it off the main thread.
-    static func raiseWindow(_ w: AXUIElement, deadline: DispatchTime) {
+    /// step is IPC into the target app: call it off the main thread. False when
+    /// `checkpoint` gave a stop: it then writes nothing more.
+    static func raiseWindow(_ w: AXUIElement, deadline: DispatchTime, checkpoint: () -> InputStop?) -> Bool {
         for (attr, value) in [(kAXMinimizedAttribute as String, kCFBooleanFalse!),
                               (kAXMainAttribute as String, kCFBooleanTrue!)] {
-            guard DispatchTime.now() < deadline else { return }
-            if w.isSettable(attr) { w.set(attr, value) }
+            guard DispatchTime.now() < deadline else { return true }
+            guard w.isSettable(attr) else { continue }
+            guard checkpoint() == nil else { return false }
+            w.set(attr, value)
         }
-        guard DispatchTime.now() < deadline else { return }
+        guard DispatchTime.now() < deadline else { return true }
+        guard checkpoint() == nil else { return false }
         _ = w.perform("AXRaise")
+        return true
     }
 
     static func isFrontmost(_ pid: pid_t) -> Bool {
@@ -357,8 +363,11 @@ enum AXService {
     /// `notFrontmost`, so a slow but real activation is not mistaken for
     /// "app not found".
     /// `resolved` gets the app and the window when the outcome is `ok`.
+    /// `checkpoint` runs immediately before each write. After a stop, `activate`
+    /// writes nothing more and gives `stopped`.
     static func activate(pid: pid_t?, bundleId: String?, windowId: UInt32?,
-                         windowEl: String?, resolved: inout InputTarget) -> ActivateOutcome {
+                         windowEl: String?, resolved: inout InputTarget,
+                         checkpoint: @escaping () -> InputStop?) -> ActivateOutcome {
         let deadline = DispatchTime.now() + activateBudget
         // Resolve the target app and, when a window is named, that window.
         var appPid: pid_t?
@@ -394,11 +403,13 @@ enum AXService {
         resolved = InputTarget(pid: finalPid, window: targetWindow)
 
         // Cooperative activation on the main thread.
-        onMainSync {
-            if let app = NSRunningApplication(processIdentifier: finalPid) {
-                app.activate(options: [.activateAllWindows])
-            }
+        let activated = onMainSync { () -> Bool in
+            guard let app = NSRunningApplication(processIdentifier: finalPid) else { return true }
+            guard checkpoint() == nil else { return false }
+            app.activate(options: [.activateAllWindows])
+            return true
         }
+        guard activated else { return .stopped }
         // If cooperative activation did not take focus, ask AX to make the app
         // frontmost. AX messaging is synchronous IPC into the target app, so
         // keep it off the main thread; the focus update then processes while we
@@ -406,10 +417,13 @@ enum AXService {
         if !isFrontmost(finalPid) {
             let el = AXUIElementCreateApplication(finalPid)
             AXUIElementSetMessagingTimeout(el, messagingTimeout)
+            guard checkpoint() == nil else { return .stopped }
             AXUIElementSetAttributeValue(el, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         }
         // Raise the specific window so it becomes the app's main window.
-        if let targetWindow { raiseWindow(targetWindow, deadline: deadline) }
+        if let targetWindow, !raiseWindow(targetWindow, deadline: deadline, checkpoint: checkpoint) {
+            return .stopped
+        }
         // Poll until the app is frontmost; when a window is named, also until
         // that window has the focus. Sleeping off the main thread
         // lets AppKit update frontmostApplication; sleeping inside onMainSync
@@ -688,7 +702,10 @@ enum AXService {
         return ["value": NSNull()]
     }
 
-    static func setValue(handle: String, value: Any) -> [String: Any] {
+    /// The body after a stop. The router sends the response of the stop itself.
+    private static let stoppedBody: [String: Any] = ["error": "input stopped"]
+
+    static func setValue(handle: String, value: Any, checkpoint: () -> InputStop?) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
         if let blocked = SecureField.setValueError(el.secureKind().verdict) { return blocked }
         let attr = kAXValueAttribute as String
@@ -699,17 +716,19 @@ enum AXService {
         if let s = value as? String { cfValue = s as CFString }
         else if let n = value as? NSNumber { cfValue = n }
         else { cfValue = String(describing: value) as CFString }
+        guard checkpoint() == nil else { return stoppedBody }
         let err = el.set(attr, cfValue)
         if err == .success { return ["ok": true] }
         return ["error": "setValue failed", "axError": axErrorName(err)]
     }
 
-    static func perform(handle: String, action: String) -> [String: Any] {
+    static func perform(handle: String, action: String, checkpoint: () -> InputStop?) -> [String: Any] {
         guard let el = liveElement(handle) else { return staleError(handle) }
         let available = el.actionNames()
         guard available.contains(action) else {
             return ["error": "action not supported", "available": available]
         }
+        guard checkpoint() == nil else { return stoppedBody }
         let err = el.perform(action)
         // cannotComplete can mean "app slow"; treat success/cannotComplete leniently.
         if err == .success { return ["ok": true] }

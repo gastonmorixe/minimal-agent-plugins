@@ -149,7 +149,7 @@ describe("H-06: each Swift read path uses the secure rules", () => {
       "try Paths.makePrivateDir(dir, owned: Paths.ownsDir(dir))",
     )
     expect(swift("ScreenshotService.swift")).toContain(
-      "try Paths.makePrivateDir(req.outputDir, owned: true)",
+      "try Paths.makePrivateDir(req.outputDir, owned: Paths.ownsDir(req.outputDir))",
     )
   })
 

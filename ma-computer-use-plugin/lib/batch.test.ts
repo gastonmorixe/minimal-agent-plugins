@@ -17,6 +17,7 @@ import { dispose, resetConsecutiveTimeouts, runWithDeps } from "../handlers/comp
 
 import { executeBatch, executeWait, resolveRefPath, resolveStepRefs } from "./batch.ts"
 import { HelperTimeoutError } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import { renderContent, summarize } from "./render.ts"
 import { MAX_BATCH_STEPS, validateToolInput } from "./routes.ts"
 import type { TUIContext } from "./types.ts"
@@ -318,7 +319,7 @@ describe("executeBatch and runWithDeps integration", () => {
           ensureCalls += 1
           return { ok: true as const, spawned: false }
         },
-        socketFetch: async (route, body) => {
+        socketFetch: withFakeInputSession(async (route, body) => {
           seen.push({ route, body: body ?? {} })
           if (route === "find") {
             return { status: 200, body: { matches: [{ el: "e77", title: "Headline" }], count: 1 } }
@@ -339,7 +340,7 @@ describe("executeBatch and runWithDeps integration", () => {
             }
           }
           return { status: 200, body: { ok: true } }
-        },
+        }),
       },
     )
 
@@ -387,10 +388,11 @@ describe("executeBatch and runWithDeps integration", () => {
       }),
       {
         ...baseDeps(),
-        socketFetch: async (route) =>
+        socketFetch: withFakeInputSession(async (route) =>
           route === "screenshot"
             ? { status: 200, body: { mode: "screen", base64: PNG_BASE64, width: 10, height: 10 } }
             : { status: 200, body: { ok: true } },
+        ),
       },
     )
     expect(res.kind).toBe("tool_result")
@@ -410,10 +412,11 @@ describe("executeBatch and runWithDeps integration", () => {
       },
       {
         ...makeFakeClock(),
-        socketFetch: async () => {
+        endInputSession: async () => {},
+        socketFetch: withFakeInputSession(async () => {
           calls += 1
           return { status: 409, body: { error: "stale handle e1" } }
-        },
+        }),
       },
     )
     expect(calls).toBe(1)
@@ -432,12 +435,13 @@ describe("executeBatch and runWithDeps integration", () => {
       },
       {
         ...makeFakeClock(),
-        socketFetch: async (route) => {
+        endInputSession: async () => {},
+        socketFetch: withFakeInputSession(async (route) => {
           contCalls += 1
           return route === "perform"
             ? { status: 409, body: { error: "stale handle e1" } }
             : { status: 200, body: { version: "0.1.0" } }
-        },
+        }),
       },
     )
     expect(contCalls).toBe(2)

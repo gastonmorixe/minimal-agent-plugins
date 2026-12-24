@@ -5,7 +5,8 @@ import Foundation
 
 /// TCC permission checks + prompts for the three services a computer-use helper
 /// touches: Accessibility (read AX + post events), Screen Recording (screenshots),
-/// Input Monitoring (only if we ever read the live event stream; optional here).
+/// Input Monitoring (the detector in HumanActivity.swift sees that the user is
+/// active, so each input route needs it).
 ///
 /// When a terminal (or the CLI in a terminal) starts this helper, macOS checks
 /// the grants of that terminal app, not of this binary. The helper signature
@@ -16,8 +17,8 @@ enum Permissions {
     /// can apply only after the terminal app starts again. Keep it the same as
     /// `GRANT_HINT` in `lib/missing-helper.ts` (a test compares the two).
     static let grantHint =
-        "Give Accessibility and Screen Recording to the terminal app that runs minimal-agent " +
-        "(System Settings > Privacy & Security). Then quit the terminal app, open it again, and try again."
+        "Give Accessibility, Screen Recording and Input Monitoring to the terminal app that runs " +
+        "minimal-agent (System Settings > Privacy & Security). Then quit the terminal app, open it again, and try again."
 
     static func accessibilityTrusted(prompt: Bool) -> Bool {
         if prompt {

@@ -373,8 +373,8 @@ describe("H2 / M2: a compiled host never gets the dev text", () => {
 })
 
 describe("M1 / L3: one grant text in TS and Swift", () => {
-  test("GRANT_HINT names both grants and the restart of the terminal app", () => {
-    expect(GRANT_HINT).toContain("Accessibility and Screen Recording")
+  test("GRANT_HINT names the three grants and the restart of the terminal app", () => {
+    expect(GRANT_HINT).toContain("Accessibility, Screen Recording and Input Monitoring")
     expect(GRANT_HINT).toContain("Then quit the terminal app, open it again, and try again.")
   })
 

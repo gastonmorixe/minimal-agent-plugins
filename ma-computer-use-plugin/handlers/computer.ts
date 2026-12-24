@@ -6,9 +6,9 @@
  * validated action and shapes the response into a TUIResult. In a compiled
  * CLI, the handler first extracts the embedded helper to
  * `<packageDir>/native/build/ComputerUseHelper` (lib/embedded-helper.ts), so
- * the normal lookup finds it. macOS gives the helper the Accessibility and
- * Screen Recording grants of the terminal app that runs minimal-agent. The
- * helper signature does not change that.
+ * the normal lookup finds it. macOS gives the helper the Accessibility, Screen
+ * Recording and Input Monitoring grants of the terminal app that runs
+ * minimal-agent. The helper signature does not change that.
  *
  * Multi-session supervision (Tier B): acquires/refreshes a lease in
  * `<sock>.leases/<pid>` on tool calls and releases it cleanly in `dispose()`.
@@ -58,6 +58,7 @@ import {
   stopPidWithEscalation,
 } from "../lib/client.ts"
 import { type ExtractResult, extractHelper, isCompiledHost } from "../lib/embedded-helper.ts"
+import { END_SESSION_TIMEOUT_MS } from "../lib/input-session.ts"
 import { isSourceCheckout, missingHelperText, REBUILD_HINT } from "../lib/missing-helper.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
 import {
@@ -539,6 +540,23 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
     return rawFetch(route, body, limited ? { ...opts, timeoutMs: left } : opts)
   }
 
+  /**
+   * End the input session of a batch. It uses `rawFetch` with no abort signal,
+   * because `socketFetch` refuses each request after an abort or the budget.
+   * The helper also ends an idle session itself, so an error has no effect.
+   */
+  const endInputSession = async (id: string): Promise<void> => {
+    try {
+      await rawFetch(
+        "inputSession",
+        { op: "end", session: id },
+        { timeoutMs: END_SESSION_TIMEOUT_MS },
+      )
+    } catch {
+      // ignore
+    }
+  }
+
   /** The result of a call that `ctx.abort` stopped. */
   const stoppedByAbort = (partial?: BatchPartial): DraftResult => {
     if (!mutationSent) return abortedResult(ctx.abort, sock)
@@ -623,7 +641,7 @@ async function runCall(ctx: TUIContext, deps: HandlerDeps): Promise<DraftResult>
           displayFooter: dim(summarize("wait", w.body)),
         }
       }
-      const b = await executeBatch(v.body, orchestratorDeps)
+      const b = await executeBatch(v.body, { ...orchestratorDeps, endInputSession })
       switch (b.kind) {
         case "aborted":
           return stoppedByAbort(b.partial)

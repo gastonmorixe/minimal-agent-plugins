@@ -29,7 +29,8 @@ agent ──Computer tool──► handlers/computer.ts (bun, thin client)
 
 The daemon is one Mach-O binary that `swiftc` makes. It needs no `.app` bundle
 and no `Info.plist`. When a terminal (or the CLI in a terminal) starts the helper,
-macOS uses the Accessibility and Screen Recording grants of that **terminal app**.
+macOS uses the Accessibility, Screen Recording and Input Monitoring grants of that
+**terminal app**.
 The helper signature does not change the grants. So give the grants to the
 terminal app that runs minimal-agent, not to `ComputerUseHelper`.
 
@@ -67,14 +68,14 @@ bun run bin/cud.ts prompt
 #    minimal-agent (for example iTerm or Terminal) under:
 #      - Accessibility            (drive + read the UI, required)
 #      - Screen & System Audio Recording  (required for screenshot)
-#    Input Monitoring is NOT needed (we post events, we don't read the live stream).
+#      - Input Monitoring         (required for input: the helper stops when you are active)
 
 # 4. Quit the terminal app and open it again, then restart the helper, so the
 #    new grant takes effect.
 bun run bin/cud.ts restart
 
 # 5. Confirm.
-bun run bin/cud.ts status     # should print perms ax:true screen:true
+bun run bin/cud.ts status     # should print perms ax:true screen:true input:true
 ```
 
 The monorepo checkout loads it automatically. For one project, symlink it into the project plugin root:
@@ -108,9 +109,9 @@ have to call `start`. You still must `build` and grant permissions once.
 ### Protocol handshake
 
 `ping` gives `protocol` (`Router.protocolVersion` in Swift, `HELPER_PROTOCOL` in
-`lib/client.ts`, now `2`). An old helper (an older build, for example the legacy
+`lib/client.ts`, now `3`). An old helper (an older build, for example the legacy
 `.app`) can still hold the socket. Its ping gives no `protocol` or a lower one, and
-it has no `targets` route and no new screenshot modes. Then the handler:
+it has no `targets` route or no human-input detector. Then the handler:
 
 1. Sends `SIGTERM` to the pid that the ping gave. It never kills another pid, pid 1
    or its own pid.
@@ -130,7 +131,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `3`), and the handler uses these rules in this sequence:
+`lib/client.ts`, now `6`), and the handler uses these rules in this sequence:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
 2. A higher `protocol`: keep the helper. A client never stops a newer helper.
@@ -207,9 +208,48 @@ This controls the real machine, unsandboxed. Built-in guardrails (defaults on):
 - **Coordinate clamp** - mouse ops are clamped to the union of display bounds.
 - **Rate limit** - mutating actions are capped (~20/s).
 - **Audit log** - every mutating action is appended (JSONL) to
-  `~/Library/Logs/ma-computer-use/actions.log`; typed text is redacted.
+  `~/Library/Logs/ma-computer-use/actions.log`. Typed text, values and typed keys are
+  redacted. Shortcuts with Command or Control and named keys such as `return` stay.
+- **Human input** - the helper stops its input when you use the keyboard or the mouse
+  (`yielded_to_human`). See "When the user is active" below.
+- **Password fields** - three results show one:
+  - `[redacted]`: the value of a password field. The tool never gives the real value.
+  - `unreadable: true`: the helper could not check the element, so it hides its texts.
+  - `secure_field`: the error code of a `setValue` on such a field. The user must type it.
 - **Secure input** - typing into a password field is blocked by macOS. The tool
   reports a warning instead of failing silently.
+
+### When the user is active
+
+Before the first input of a call, the helper waits for 2 s with no input of the user.
+It gives up after 5 s maximum. Then it checks again immediately before each event. A
+`batch` waits one time only, for all its steps.
+
+| Code                         | Status | Cause                                                         |
+| ---------------------------- | -----: | ------------------------------------------------------------- |
+| `yielded_to_human`           |    409 | The user is, or was, active                                   |
+| `secure_input`               |    409 | A password field, or Secure Keyboard Entry in a terminal      |
+| `session_expired`            |    409 | The session of the batch ended (3 s idle, or 35 s total)      |
+| `permission_denied_403`      |    403 | No Input Monitoring grant                                     |
+| `human_detector_unavailable` |    503 | The helper cannot watch for the user, or the screen is locked |
+
+Each of these codes stops a `batch`, also with `stopOnError: false`.
+
+The event tap is on only during a tool call, from the wait before the first input to
+the last input: 35 s maximum. It is also on in reads between two inputs. If the client
+dies between two requests or in a read, the tap stops in 3 s. During the call, the code
+keeps the time and the class of the last event, a count of events and a sum of move
+distances. It keeps no key, character or pointer position. The time of a 409 in the action log shows approximately when you
+were active.
+
+Limits:
+
+1. A crash or a SIGKILL of the helper releases no button and no key.
+2. The helper reads a socket that is closed on one side only as a client that is gone.
+   The tests found no such close with the `fetch` of Bun. A different version of Bun
+   can be different, and the helper would then drop each request with no answer.
+3. macOS can remove event types from the tap with no error. The helper looks for this in
+   the tap list of macOS. No live test shows that the list contains the change.
 
 ## Notarization (optional, for distribution)
 
@@ -266,6 +306,8 @@ lib/{client,embedded-helper,missing-helper,paths,render,routes,spawn-lock,style,
 ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 native/
   Sources/*.swift        # the daemon (build compiles these with swiftc)
+  Tests/                 # offline tests of the human-input detector, with a fake tap
+  test-human-activity.sh # builds and runs these tests
   Sources/ComputerUseHelper*.entitlements   # legacy notarize only
   project.yml            # XcodeGen spec, legacy notarize only
   fastlane/Fastfile      # legacy .app build/sign (+ notarization seam)
@@ -277,8 +319,9 @@ native/
 ```bash
 bun test            # bun-side unit tests
 bun run bin/cud.ts build      # swiftc + --selftest + codesign -dv
+bash native/test-human-activity.sh   # offline, no event tap and no input
 bun run bin/cud.ts restart
 ```
 
-To test the grant flow again, remove the terminal app from the Accessibility and
-Screen Recording lists in System Settings > Privacy & Security.
+To test the grant flow again, remove the terminal app from the Accessibility,
+Screen Recording and Input Monitoring lists in System Settings > Privacy & Security.

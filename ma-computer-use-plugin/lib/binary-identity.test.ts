@@ -83,7 +83,7 @@ function world(answer: PingInfo | null, spawned: PingInfo) {
 }
 
 /**
- * A current helper (protocol 2, helperVersion {@link HELPER_VERSION}) that
+ * A current helper (protocol {@link HELPER_PROTOCOL}, helperVersion {@link HELPER_VERSION}) that
  * started from `binary`. With no `binary`: an older build with no identity
  * and no helperVersion.
  */
@@ -228,7 +228,7 @@ describe("M3: ensureDaemon compares the binary identity", () => {
     expect(r.ok).toBe(false)
     if (r.ok) return
     expect(r.error).toContain(
-      "an old computer-use helper (protocol 1, this plugin needs protocol 2)",
+      "an old computer-use helper (protocol 1, this plugin needs protocol 3)",
     )
     expect(state.spawns).toBe(0)
   })
@@ -314,9 +314,16 @@ describe("M3 and N1: judgePing, one test for each rule", () => {
   })
 
   test("the default version is HELPER_VERSION", () => {
-    expect(HELPER_VERSION).toBe(5)
+    expect(HELPER_VERSION).toBe(6)
     expect(judgePing({ protocol: 2, helperVersion: 3, binary: BIN }, 2, BIN)).toBe("old-version")
-    expect(judgePing({ protocol: 2, helperVersion: 5, binary: BIN }, 2, BIN)).toBe("ok")
+    expect(judgePing({ protocol: 2, helperVersion: 5, binary: BIN }, 2, BIN)).toBe("old-version")
+    expect(judgePing({ protocol: 2, helperVersion: 6, binary: BIN }, 2, BIN)).toBe("ok")
+  })
+
+  test("a helper with no human detector is refused, also when the binary cannot be read", () => {
+    const before = { protocol: 2, helperVersion: 5 }
+    expect(judgePing(before, HELPER_PROTOCOL, undefined)).toBe("protocol")
+    expect(judgePing({ ...before, binary: BIN }, HELPER_PROTOCOL, BIN)).toBe("protocol")
   })
 })
 
@@ -413,9 +420,9 @@ describe("M3: the Swift side", () => {
   const src = (name: string) =>
     readFileSync(join(import.meta.dir, "..", "native", "Sources", name), "utf8")
 
-  test("ping adds the binary field and keeps protocol 2", () => {
+  test("ping adds the binary field and gives protocol 3", () => {
     const router = src("Router.swift")
-    expect(router).toContain("static let protocolVersion = 2")
+    expect(router).toContain("static let protocolVersion = 3")
     expect(router).toContain('info["binary"] = binary')
     expect(router).toContain('"path": resolved, "size": size, "mtime": mtime.timeIntervalSince1970')
   })

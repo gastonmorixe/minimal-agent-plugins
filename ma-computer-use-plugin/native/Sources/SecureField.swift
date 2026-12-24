@@ -201,6 +201,8 @@ enum SecureField {
     /// It goes by the key name, so a new route cannot miss the rule.
     static func logBody(_ body: [String: Any]) -> [String: Any] {
         var out = body
+        // An id gives access to an open input session.
+        for name in ["inputSession", "session"] { out[name] = nil }
         if let text = body["text"] { out["text"] = "<redacted \((text as? String)?.count ?? 0) chars>" }
         for name in ["value", "valueContains"] where body[name] != nil { out[name] = logRedacted }
         if let key = body["key"] {

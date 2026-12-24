@@ -50,6 +50,21 @@ describe("makeBunSocketFetch: time limit", () => {
     expect(calls[0]?.signal).toBeInstanceOf(AbortSignal)
   })
 
+  test("each request tells the helper its time limit in ms", async () => {
+    const { fetchImpl, calls } = recordingFetch()
+    const sf = makeBunSocketFetch("/x.sock", fetchImpl)
+    await sf("ping")
+    await sf("type", { text: "x" }, { timeoutMs: 1234 })
+    await sf("type", { text: "x" }, { timeoutMs: 99.7 })
+    await sf("type", { text: "x" }, { timeoutMs: 0.4 })
+    expect(calls.map((c) => new Headers(c.headers).get("x-timeout-ms"))).toEqual([
+      "30000",
+      "1234",
+      "99",
+      "1",
+    ])
+  })
+
   test("a request with no answer rejects with HelperTimeoutError", async () => {
     const sf = makeBunSocketFetch("/x.sock", hangingFetch)
     const err = await sf("screenshot", {}, { timeoutMs: 20 }).catch((e: unknown) => e)

@@ -1,0 +1,132 @@
+/**
+ * Source checks of the human-input detector (Wave 1C). They read the Swift
+ * files: no helper runs and no event is posted.
+ *
+ * @module lib/human-input-source.test
+ */
+
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { describe, expect, test } from "bun:test"
+
+const SOURCES = join(import.meta.dir, "..", "native", "Sources")
+const swift = (name: string): string =>
+  readFileSync(join(SOURCES, name), "utf8").replace(/\/\/.*$/gm, "")
+
+/** The code lines of a file, trimmed, with no comments and no empty lines. */
+const lines = (name: string): string[] =>
+  swift(name)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "")
+
+describe("each event that the agent posts", () => {
+  const input = lines("InputService.swift")
+
+  test("a post has a checkpoint before it, or is a release", () => {
+    let posts = 0
+    input.forEach((line, i) => {
+      const name = /(\w+)\.post\(tap: tap\)/.exec(line)?.[1]
+      if (name === undefined) return
+      posts += 1
+      if (name === "up" || name === "modifiersUp") return
+      // At most the start of a HeldButton closure can be between the two.
+      const before = input.slice(Math.max(0, i - 5), i)
+      const check = before.findLastIndex((l) => l.startsWith("guard call.checkpoint() == nil"))
+      expect(check, `no checkpoint before: ${line}`).toBeGreaterThanOrEqual(0)
+      for (const between of before.slice(check + 1)) {
+        expect(between, `between the checkpoint and: ${line}`).toMatch(
+          /HeldButton\.shared\.(press|move)\(|^guard let event = mouseEvent\(|^made = true$/,
+        )
+      }
+    })
+    expect(posts).toBe(12)
+  })
+
+  test("a release has no checkpoint between it and its down", () => {
+    const code = input.join("\n")
+    expect(code.match(/down\.post\(tap: tap\)\nup\.post\(tap: tap\)/g)).toHaveLength(2)
+  })
+
+  test("only InputService and the release of HeldButton post events, with the tag", () => {
+    for (const file of readdirSync(SOURCES).filter((f) => f.endsWith(".swift"))) {
+      if (file === "InputService.swift" || file === "InputSessionStore.swift") continue
+      expect(swift(file), file).not.toMatch(/\.post\(tap:|CGEventPost|postToPid/)
+    }
+    expect(swift("InputSessionStore.swift").match(/\.post\(tap:/g)).toHaveLength(1)
+    const service = swift("InputService.swift")
+    expect(service.match(/CGEventSource\(stateID/g)).toHaveLength(1)
+    expect(service).toContain("source?.userData = agentEventTag")
+  })
+})
+
+describe("a held button", () => {
+  test("a click does not release it", () => {
+    const code = lines("InputService.swift").join("\n")
+    const click = code.slice(
+      code.indexOf("static func click("),
+      code.indexOf("static func mouseDown("),
+    )
+    const guard = click.indexOf("if HeldButton.shared.isHeld(by: call.owner)")
+    expect(guard).toBeGreaterThan(0)
+    expect(guard).toBeLessThan(click.indexOf(".post(tap: tap)"))
+  })
+})
+
+describe("the end of an input session", () => {
+  test("does not wait in the work queue", () => {
+    const http = swift("HTTPServer.swift")
+    const connection = http.slice(http.indexOf("private func handleConnection("))
+    const end = connection.indexOf("if Self.isSessionEnd(route, body)")
+    expect(end).toBeGreaterThan(0)
+    expect(end).toBeLessThan(connection.indexOf("work.async"))
+  })
+
+  test("comes for a read whose client is gone", () => {
+    expect(swift("Router.swift")).toContain("read(id: id, clientGone: clientGone,")
+  })
+})
+
+describe("each write to an app", () => {
+  test("has a checkpoint immediately before it", () => {
+    const ax = lines("AXService.swift")
+    const writes = [
+      "app.activate(options",
+      "AXUIElementSetAttributeValue(",
+      "w.set(attr",
+      'w.perform("AXRaise")',
+      "= el.set(attr",
+      "= el.perform(action)",
+    ]
+    for (const write of writes) {
+      const at = ax.flatMap((l, i) => (l.includes(write) ? [i] : []))
+      expect(at, write).toHaveLength(1)
+      expect(ax[(at[0] ?? 0) - 1], write).toStartWith("guard checkpoint() == nil")
+    }
+  })
+})
+
+describe("the helper exit", () => {
+  test("releases the input when AppKit terminates the helper", () => {
+    const main = lines("main.swift").join("\n")
+    expect(main).toMatch(
+      /forName: NSApplication\.willTerminateNotification, object: nil, queue: nil\n\) \{ _ in\nInputSessionStore\.shared\.shutDown\(\)/,
+    )
+    expect(main.indexOf("willTerminateNotification")).toBeLessThan(main.indexOf("app.run()"))
+  })
+
+  test("releases the input before each other step", () => {
+    const main = swift("main.swift")
+    const release = main.indexOf("InputSessionStore.shared.shutDown()")
+    expect(release).toBeGreaterThan(main.lastIndexOf("shutdownLock.unlock()"))
+    for (const later of [
+      "terminateActiveWorker()",
+      "srv?.stop()",
+      "terminate(nil)\n",
+      "exit(0)\n    }",
+    ]) {
+      expect(main.lastIndexOf(later), later).toBeGreaterThan(release)
+    }
+  })
+})

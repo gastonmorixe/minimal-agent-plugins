@@ -51,6 +51,15 @@ const MUTATING_ROUTES: ReadonlySet<string> = new Set<Route>([
   "activate",
 ])
 
+/**
+ * True when the route posts input or changes an app. Only these routes stop
+ * when the user is active, so only these need an input session. `perms` with a
+ * prompt is not one of them, but {@link isMutatingRequest} includes it.
+ */
+export function isInputRequest(route: string): boolean {
+  return MUTATING_ROUTES.has(route)
+}
+
 /** True when a daemon request can change state, so it must not run two times. */
 export function isMutatingRequest(route: string, body?: Record<string, unknown>): boolean {
   if (route === "perms") return Boolean(body?.prompt)
@@ -257,6 +266,9 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
   for (const [k, v] of Object.entries(o)) {
     if (k === "action") continue
     if (BLOCKED_KEYS.has(k)) return { ok: false, error: `${action}: the key '${k}' is not allowed` }
+    // The plugin itself adds the session id to the requests of a batch.
+    if (k === "inputSession")
+      return { ok: false, error: `${action}: inputSession is not supported. Remove it.` }
     if (v !== undefined && v !== null) body[k] = v
   }
 

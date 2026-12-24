@@ -25,6 +25,7 @@ import {
 } from "../handlers/computer.ts"
 
 import { HELPER_PROTOCOL, HELPER_VERSION, HelperTimeoutError, type SocketFetch } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import type { ToolRecoveryContext, TUIContext, TUIResult } from "./types.ts"
 
 let dir = ""
@@ -71,7 +72,7 @@ function deps(socketFetch: SocketFetch, more: Partial<HandlerDeps> = {}): Handle
     ensure: async () => ({ ok: true }),
     lease: false,
     env: { CUD_DIR: dir },
-    socketFetch,
+    socketFetch: withFakeInputSession(socketFetch),
     ...more,
   }
 }

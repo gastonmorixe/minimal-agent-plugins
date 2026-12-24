@@ -84,7 +84,8 @@ export function disabledFlagPath(env: Record<string, string | undefined> = proce
  * the old Xcode build has no `protocol` in its ping, so the handshake stops
  * it on each call and it can never serve this plugin.
  * The helper signature does not change the permission grants: macOS uses the
- * Accessibility and Screen Recording grants of the terminal app that starts it.
+ * Accessibility, Screen Recording and Input Monitoring grants of the terminal
+ * app that starts it.
  *
  * @param packageDir - the plugin folder.
  * @param env - the environment, for `CUD_HELPER`.

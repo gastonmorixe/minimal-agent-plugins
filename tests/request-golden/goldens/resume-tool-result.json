@@ -579,7 +579,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "Necessary. Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. The text of each other field gives its operations.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.",
+                "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `ping`: daemon and permission status.\n- `apps`: GUI apps with `pid` and `bundleId`.\n- `activate`: move an app to the front for input.\n- `targets`: display and window ids.\n- `snapshot`: read the tree and get element ids.\n- `focused`: the element with the keyboard input.",
                 "enum": [
                   "ping",
                   "perms",
@@ -650,11 +650,11 @@
                 "type": "number"
               },
               "el": {
-                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). A window `el` from `windows` also selects the window for a `window` screenshot. For `stale:true` or the code `stale_element` after a UI change, use `find` or `snapshot` again.",
+                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an element id (`e7`) from `snapshot`, `find`, `elementAtPoint` or `focused`. `snapshot` and `find` give each id with role, title, value and area (`bbox: [x,y,w,h]`). For `stale:true` or the code `stale_element` after a UI change, use `find` or `snapshot` again.",
                 "type": "string"
               },
               "flatten": {
-                "description": "For `snapshot`: `true` gives a flat sequence, `false` the tree. The default is `true`.",
+                "description": "For `snapshot`: `true` (default) gives a flat sequence, `false` the tree.",
                 "type": "boolean"
               },
               "for": {
@@ -680,7 +680,7 @@
                 "type": "number"
               },
               "holdMs": {
-                "description": "For `key`: the time to hold the key down, in milliseconds. The default is 0.",
+                "description": "For `key`: the time to hold the key, in milliseconds. The default is 0.",
                 "type": "number"
               },
               "identifier": {
@@ -688,7 +688,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "For `key`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`. You can add `modifiers`.",
+                "description": "For `key`: one key name, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`.",
                 "type": "string"
               },
               "limit": {
@@ -700,15 +700,15 @@
                 "type": "number"
               },
               "maxNodes": {
-                "description": "For `snapshot`: the maximum nodes. The default is 2000. Decrease it for a smaller result.",
+                "description": "For `snapshot`: the maximum nodes. The default is 2000.",
                 "type": "number"
               },
               "maxSize": {
-                "description": "For `screenshot`: the maximum width or height in pixels, 64 or more. Set it for a small image.",
+                "description": "For `screenshot`: the maximum width or height in pixels, 64 or more.",
                 "type": "number"
               },
               "mode": {
-                "description": "For `screenshot`: `screen` (a display, the default), `area` (`x`, `y`, `w`, `h`), `window` (also the parts below other windows) or `app` (`pid` or `bundleId`). For `window`, give `windowId` or `el`. If the window is occluded, use `activate` before a click.",
+                "description": "For `screenshot`: `screen` (a display, the default), `area` (`x`, `y`, `w`, `h`), `window` (also the parts below other windows) or `app` (`pid` or `bundleId`). For `window`, give `windowId` or an `el` from `windows`. If the window is occluded, use `activate` before a click.",
                 "enum": [
                   "screen",
                   "area",
@@ -725,7 +725,7 @@
                 "type": "array"
               },
               "op": {
-                "description": "For `mouse`: the operation. The default is `move`.",
+                "description": "For `mouse`: the operation. The default is `move`. Use `down` only in a `batch` that also has the `up`.",
                 "enum": [
                   "move",
                   "click",
@@ -744,7 +744,7 @@
                 "type": "string"
               },
               "pane": {
-                "description": "For `perms`: also show this pane. The `input` permission is optional.",
+                "description": "For `perms`: also show this pane. The `input` permission is necessary for `mouse`, `type`, `key`, `activate`, `setValue` and `perform`.",
                 "enum": [
                   "ax",
                   "screen",
@@ -753,7 +753,7 @@
                 "type": "string"
               },
               "pid": {
-                "description": "The app process id for `windows`, `snapshot`, `find`, `targets` and `screenshot`. For `windows`, `snapshot` and `find`, the default is the front app.",
+                "description": "The app process id for `targets`, `screenshot`, `windows`, `snapshot` and `find`. For the last three, the default is the front app.",
                 "type": "number"
               },
               "pollMs": {
@@ -761,7 +761,7 @@
                 "type": "number"
               },
               "prompt": {
-                "description": "For `perms`: if `true`, show the missing `ax` and `screen` prompts and open the permission pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission in that pane. Tell the user which permission to give.",
+                "description": "For `perms`: if `true`, show the missing `ax` and `screen` prompts and open the permission pane. For the `input` prompt, also set `pane` to `input`. Only the user can give a permission: tell the user which one.",
                 "type": "boolean"
               },
               "role": {
@@ -769,7 +769,7 @@
                 "type": "string"
               },
               "sequence": {
-                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`.",
+                "description": "For `batch`: 1 to 20 operation objects to run in sequence. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x` and `$0.matches[0].center[1]` for `y`. `yielded_to_human` always stops the sequence.",
                 "items": {
                   "additionalProperties": true,
                   "type": "object"
@@ -777,7 +777,7 @@
                 "type": "array"
               },
               "steps": {
-                "description": "For `drag`: the number of mouse positions between the start and the end. More positions give a smoother line. The default is 20.",
+                "description": "For `drag`: the number of mouse positions between the start and the end. The default is 20.",
                 "type": "number"
               },
               "stopOnError": {
@@ -785,7 +785,7 @@
                 "type": "boolean"
               },
               "text": {
-                "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. The tool does not type into a password field.",
+                "description": "For `type`: the text, also emoji and CJK, in all keyboard languages. A password field gives `[redacted]`, and the tool does not type into it: the user must type passwords. For `text_too_long_for_time`, no text was typed: send it in parts.",
                 "type": "string"
               },
               "timeoutMs": {
@@ -824,11 +824,11 @@
                 "type": "number"
               },
               "x": {
-                "description": "The X coordinate in points from the left, on all displays. To click an AX element, use `bbox[0]+bbox[2]/2`. A screenshot pixel `px` is the point `bbox[0]+px/scale`.",
+                "description": "The X coordinate in points from the left, on all displays. For an AX element, use `bbox[0]+bbox[2]/2`. A screenshot pixel `px` is the point `bbox[0]+px/scale`.",
                 "type": "number"
               },
               "y": {
-                "description": "The Y coordinate in points from the top. To click an AX element, use `bbox[1]+bbox[3]/2`.",
+                "description": "The Y coordinate in points from the top. For an AX element, use `bbox[1]+bbox[3]/2`.",
                 "type": "number"
               }
             },

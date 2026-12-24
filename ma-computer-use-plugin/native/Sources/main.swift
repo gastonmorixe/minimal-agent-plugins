@@ -7,7 +7,8 @@ import Foundation
 /// accessory process, listens on a unix domain socket and serves the
 /// computer-use route set (AX inspect/interact, CGEvent mouse/keyboard,
 /// and isolated ScreenCaptureKit capture workers). When a terminal starts it,
-/// macOS uses the Accessibility and Screen Recording grants of that terminal app.
+/// macOS uses the Accessibility, Screen Recording and Input Monitoring grants of
+/// that terminal app.
 ///
 /// Modes:
 ///   ComputerUseHelper              -> run the daemon (default)
@@ -74,6 +75,9 @@ func shutdownDaemon(reason: String) {
     shutdownLock.unlock()
 
     logLine("shutting down: \(reason)")
+    // First: release the button, and let `keyPress` release its keys (200 ms
+    // maximum), before the exit timer starts.
+    InputSessionStore.shared.shutDown()
     SCKWorkerClient.terminateActiveWorker()
     srv?.stop()
     DispatchQueue.main.async {
@@ -85,11 +89,21 @@ func shutdownDaemon(reason: String) {
     }
 }
 
+// A logout or a quit event terminates the app with no call of `shutdownDaemon`.
+// A second `shutDown()` is safe.
+retainedSources.append(NotificationCenter.default.addObserver(
+    forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+) { _ in
+    InputSessionStore.shared.shutDown()
+})
+
 let server = HTTPServer(
     socketPath: sock,
     pingHandler: { Router.pingResponse() },
     onSocketLost: { reason in shutdownDaemon(reason: reason) },
-    handler: { route, body in Router.handle(route: route, rawBody: body) }
+    handler: { route, body, clientGone, endsAt in
+        Router.handle(route: route, rawBody: body, clientGone: clientGone, endsAt: endsAt)
+    }
 )
 serverRef = server
 

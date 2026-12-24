@@ -16,6 +16,7 @@ import { pluginSideband } from "../../tests/support/sideband.ts"
 import { type HandlerDeps, runWithDeps } from "../handlers/computer.ts"
 
 import { type DaemonResponse, HelperTimeoutError, type SocketFetch } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import { validateToolInput } from "./routes.ts"
 import type { TUIContext, TUIResult } from "./types.ts"
 
@@ -55,10 +56,10 @@ async function run(
       sleep: async (ms) => {
         t += ms
       },
-      socketFetch: async (route, body, opts) => {
+      socketFetch: withFakeInputSession(async (route, body, opts) => {
         seen.push({ route, body: body ?? {} })
         return socketFetch(route, body, opts)
-      },
+      }),
       ...more,
     },
   )

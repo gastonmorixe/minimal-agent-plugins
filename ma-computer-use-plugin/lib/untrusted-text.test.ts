@@ -12,6 +12,7 @@ import { pluginSideband } from "../../tests/support/sideband.ts"
 import { runWithDeps } from "../handlers/computer.ts"
 
 import { type DaemonResponse, HelperTimeoutError, type SocketFetch } from "./client.ts"
+import { withFakeInputSession } from "./fake-input-session.ts"
 import type { TUIContext, TUIResult } from "./types.ts"
 
 type Body = Record<string, unknown>
@@ -40,7 +41,7 @@ async function run(
     extract: () => ({ ok: true, path: "/bin/helper" }),
     ensure: async () => ({ ok: true }),
     lease: false,
-    socketFetch,
+    socketFetch: withFakeInputSession(socketFetch),
   })
   if (r.kind !== "tool_result") throw new Error(`unexpected kind ${r.kind}`)
   return r
