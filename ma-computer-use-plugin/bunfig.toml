@@ -1,0 +1,4 @@
+# For `bun test` in this package. It keeps the tests away from the live helper
+# of the user. The root bunfig.toml has the same preload.
+[test]
+preload = ["./tests-preload.ts"]

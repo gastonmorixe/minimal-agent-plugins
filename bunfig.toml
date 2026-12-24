@@ -3,3 +3,5 @@
 # https://bun.com/docs/runtime/bunfig#test-pathignorepatterns
 [test]
 pathIgnorePatterns = ["tmp/**"]
+# Keeps every test away from the live computer-use helper of the user.
+preload = ["./ma-computer-use-plugin/tests-preload.ts"]
