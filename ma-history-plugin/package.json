@@ -1,6 +1,6 @@
 {
   "name": "ma-history-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "scripts": {
     "typecheck": "bun run ../scripts/typecheck.ts",

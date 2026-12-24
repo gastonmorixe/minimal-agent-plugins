@@ -1,6 +1,6 @@
 {
   "name": "ma-computer-use-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External user plugin for minimal-agent: full control of the Mac via a Swift helper binary (Accessibility inspect/interact + CGEvent mouse/keyboard + ScreenCaptureKit), driven over a unix socket. Tool: Computer.",
   "type": "module",

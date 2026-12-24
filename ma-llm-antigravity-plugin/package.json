@@ -1,6 +1,6 @@
 {
   "name": "ma-llm-antigravity-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External provider plugin for minimal-agent: Google Antigravity (Cloud Code Assist) models over Google OAuth, with no telemetry.",
   "type": "module",

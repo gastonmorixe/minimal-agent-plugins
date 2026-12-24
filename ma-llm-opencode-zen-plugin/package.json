@@ -1,6 +1,6 @@
 {
   "name": "ma-llm-opencode-zen-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External provider plugin for minimal-agent: OpenCode Zen (OpenAI-compatible gateway).",
   "type": "module",

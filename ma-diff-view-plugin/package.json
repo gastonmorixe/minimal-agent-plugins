@@ -1,6 +1,6 @@
 {
   "name": "ma-diff-view-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Renders unified diffs with ANSI colors and exposes a ShowDiff tool.",
   "type": "module",

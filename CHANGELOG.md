@@ -6,6 +6,10 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-24
+
+The `Computer` input changes in this version are tested offline only. No live input test ran.
+
 ### Security
 
 - `todo 003` **Plugin subprocesses read the project folder from
@@ -39,36 +43,74 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   `MINIMAL_AGENT_BG_RUNTIME` or `MINIMAL_AGENT_BIN` must carry the flags
   itself. Bun does not install a missing package for these scripts: run `bun
   install` in the plugin. Needs a core with `BUN_ISOLATION_FLAGS`.
+- `17:39:41 -0500` **A project skill no longer runs its `scripts/register.ts`
+  at session start** (`ma-skills-plugin`, todo 011). The import ran project
+  code in the agent process. It is skipped for skills in `.agents/skills` and
+  `.claude/skills` of the project, with one warning in the log and a note in
+  `Skill info`. The skill and its `metadata.tools` still load. There is no
+  approval step yet: to load the script, move the skill to `~/.agents/skills`.
+- `18:50:50 -0500` **`Computer` protects passwords and marks screen text as
+  untrusted** (`ma-computer-use-plugin`). The value of a password field is
+  always `[redacted]`, and `setValue` on it fails with `secure_field`. The
+  action log keeps no typed text, value or character key. Text from the screen is
+  marked as untrusted for the model. Not filtered: screenshots, window titles
+  and a field that shows its password.
 
-### Fixed
+### Added
 
-- `todo 005` **A complete reply is not sent again when the connection resets
-  or stays open.** All provider adapters stop at the end event of their
-  stream (chat, Responses, Anthropic, Gemini, Ollama, delta) and pass the
-  request signal, so a user stop is still a stop. The generic endpoint sends
-  `message_stop` before it waits for `delta.done`, keeps content that comes
-  after `finish_reason`, and uses the 4 s wait only for a server that sends
-  the `x-delta-proxy` header.
-- `19:49:34-0500` **A complete reply on a connection the provider kept open is no longer retried (todo 005).** The plain chat stream (`parseSse` in core) now stops a short grace after `finish_reason` and cancels the wire; the delta stream (`parseDeltaSse` in this plugin) ends at `delta.done`, or after a short grace from `[DONE]`. Before, both waited for EOF, the stream watchdog fired `stream_idle`, and the request was sent again (the provider can bill it twice). A stream cut before its end event still fails and is retried. Every plain-chat provider passes the stop condition (`chatReplyComplete`).
+- `17:28:44 -0500` **Thinking-history keep mode Phase 2**
+  (`ma-llm-anthropic-plugin`, `ma-sub-agents-plugin`). `thinkingHistoryKeep:
+  true` is an explicit 5.x allowlist: Opus 5/5.5/5.6, Sonnet 5/5.5/5.6,
+  Haiku 5.5 and Fable 5.2; 4.x models (including Opus 4.8), Fable 5/5.1 and
+  all ad-hoc fallbacks stay false. The `withoutThinkingBlocks` heal tags
+  `message_start` with `thinkingStripped: true` (stateless plugin, no plugin
+  latch). `ma-sub-agents-plugin` overrides `--thinking-history` to `strip`
+  when the lead session has a persisted failure latch. On an older core
+  without this record, the plugin still loads and changes nothing. Added real
+  `claude-opus-5-6` HTTP 400 fixtures and tests.
+- `18:14:59 -0500` **Cache misses are sorted by cause and one summary is
+  reported** (`ma-cache-plugin`, todo 009). Each break is sorted into the
+  action group `fixable`, `expected`, `external` or `unknown` (new
+  `summary.ts`). A miss is a cost, not an error: the per-turn
+  `cache.anomaly` lines for `prefix_changed` and `server_miss` are now info.
+  Each session says ONE `cache.didSummary` bus event and ONE `cache.summary`
+  diagnostic at 1, 3, 10, 30, 100, ... misses, loud only for a `fixable`
+  miss with a cost of 0.5 USD or more. After 3 `fixable` misses with the same
+  cause, one log line names the intended strategy: `keep_thinking_history` for
+  a thinking cause, `inspected_by_owner` for any other cause. It is recorded
+  only: nothing saves or applies it, and there is no resend.
+  `ma-acp-plugin` sends a warning notice for a loud `cache.summary`, one for
+  each top cause on a connection. A quiet summary gives no notice.
+  Needs the `cache.didSummary` contract of core.
 
-- `13:10:23 -0500` **Claude 5.6 self-heal** (`ma-llm-anthropic-plugin`). On the
-  400 "thinking block is bound to a different conversation", the adapter sends
-  again one time with `thinking.block_binding.prefix_mismatch_behavior:
-  "drop_block"` and the `thinking-binding-controls-2026-08-01` beta (also on
-  api-key auth). The session stays latched, so each later request sends
-  `drop_block` too. A second such 400 on a latched session does not loop.
-  `ma-acp-plugin` maps the new `schema_enforcement_failed` stop reason.
-
-- `15:06:34 -0500` Core `9bde081` restores child process launches after a Bun upgrade.
-
-- `14:51:57 -0500` ChromeCDP now finds headless Chrome on a fixed port and falls back to `DevToolsActivePort`. After a disconnect, the daemon reconnects on the next request without repeating the failed command.
-
-- 2026-12-12: **Task TUI spacing** (`ma-tasks-plugin`). Removed the extra
-  leading spaces from `renderTopLevelRowBody`, `renderSubtaskRowBody`, the
-  empty list hint, and the footer in `lib/render.ts`. Each body row and
-  closer now starts one space after the tool chrome (`╭ `, `│ `, `╰ `),
-  instead of two or three spaces. Both `renderToolDisplay` (agent
-  transcript) and `renderBlock` (standalone CLI) match.
+- `13:28:26 -0500` **Config hooks on plugin events** (`ma-hooks-plugin`).
+  `hooks.json` accepts `event.NAME` keys, for example `event.title.saved`,
+  for a public EventBus event. Five events at the start or the end of a session
+  are not supported, for example `agent.willStart`. These hooks only observe: they cannot block,
+  rewrite or add context. Runs of one hook in one session keep their order, and
+  at most 32 wait (then the oldest is dropped). `/hooks list` shows private and unsupported events with a
+  reason, and the exit code of a hook that failed. `examples/rex` sets the
+  label of a Rex block from the session title. Needs a core with
+  `ctx.hookEvents`. On an older core, event hooks show as unsupported.
+  Config warnings and hook errors now reach the log also when `startup.rows`
+  builds the engine first, so an existing hook that fails can now show
+  warnings.
+- `19:06:06 -0500` **`Computer` stops when the user touches the Mac**
+  (`ma-computer-use-plugin`). Before its first input, a call waits for 2 s with
+  no user input, 5 s at most. A key, click, scroll or mouse move of the user
+  stops the input with `yielded_to_human`, and this always stops a `batch`. The
+  helper keeps no key and no pointer position. Trackpad gestures and media keys
+  do not stop it.
+- `17:03:03 -0500` **`Computer` gets `batch`, `wait` and viewable screenshots**
+  (`ma-computer-use-plugin`). `batch` runs 1 to 20 steps, and a step can use a
+  result of an earlier step, for example `$prev.el`. `wait` waits for
+  `element`, `gone`, `title` or `focused` (default 5 s, at most 30 s). A
+  screenshot is attached as a PNG image of at most 32 MiB, and a `batch` gives
+  its last 3 images. `windowId` now also works for `activate`, `snapshot`,
+  `find`, `mouse`, `type` and `key`.
+- `20:01:16 -0500` **Notice for removed media** (`ma-acp-plugin`). When a model
+  rejects media and core sends the turn again with text in its place, the
+  editor shows the notice "Media input replaced with text".
 
 ### Changed
 
@@ -90,6 +132,92 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   default model is now `claude-opus-5-6`, and the `balanced` and `deep`
   sub-agent roles resolve to the 5.6 models. The per-turn-control and
   mid-conversation tool-change betas include the 5.6 ids (live probe passed).
+- `19:06:06 -0500` **`Computer` input needs the Input Monitoring permission**
+  (`ma-computer-use-plugin`). Give it to the terminal app, or `mouse`, `type`,
+  `key`, `activate`, `setValue` and `perform` fail. The helper protocol is now
+  3 and the helper version 6, so an older helper is replaced: from source, run
+  `bun run bin/cud.ts build`. A mouse `down` works only in a `batch` that also
+  has the `up`. Numeric fields have limits, and `type` takes at most 10,000
+  characters.
+
+### Fixed
+
+- `todo 005` **A complete reply is not sent again when the connection resets
+  or stays open.** The provider adapters stop at the end event of their
+  stream (chat, Responses, Anthropic, Gemini, Ollama, delta) and pass the
+  request signal, so a user stop is still a stop. Cursor does not change. The
+  generic endpoint sends `message_stop` before it waits for `delta.done` and
+  keeps content that comes after `finish_reason`. It uses the 4 s wait only for
+  a server that sends the `x-delta-proxy` header.
+- `19:49:34 -0500` **A complete reply on a connection the provider kept open is
+  no longer retried (todo 005).** Before, the chat stream and the delta stream
+  waited for EOF, the stream watchdog fired `stream_idle`, and the request was
+  sent again (the provider can bill it twice). Now a chat stream (`parseSse` in
+  core, with `chatReplyComplete`) stops at most 250 ms after `finish_reason`
+  and cancels the wire. The delta stream (`readDeltaSse`) ends at `delta.done`,
+  or when a wait from the first `finish_reason` or `[DONE]` ends: 4 s for the
+  delta proxy, else at most 2 s for usage or `[DONE]` and then 250 ms. After
+  one 4 s wait with no `delta.done`, the next turns of the session use the
+  short wait. A stream cut before its end is still an error.
+- `14:53:53 -0500` **Delta proxy errors, cut streams and resume**
+  (`ma-llm-generic-endpoint-plugin`). An SSE `error` frame is now an error, and
+  a stream that closes with no `finish_reason` and no `delta.done` counts as
+  cut. Before, both looked like a normal end. An error after a complete reply
+  keeps the reply. The client resumes from the stored prefix only when the
+  tool call ids, names and arguments match, and when the image type and
+  `detail` did not change. When the proxy stored nothing (`prefix_len` 0), the
+  next turn sends the full history.
+- `17:49:25 -0500` **Limited retries for an unknown provider error**
+  (`ma-llm-generic-endpoint-plugin`, todo 004). An `error` frame of the delta
+  stream with a code that core does not know is retried 3 times at most, then
+  the run stops with a message that names the code. Known temporary errors, for
+  example `overloaded_error` and `upstream_timeout`, still have no limit.
+- `08:53:14 -0500` **Images in a failed tool result no longer break the
+  request** (`ma-llm-opencode-zen-plugin`, `ma-llm-opencode-go-plugin`). The
+  Anthropic Messages API takes only text in an error `tool_result`. Images and
+  documents now go after the tool results, with a text marker in their place.
+
+- `13:10:23 -0500` **Self-heal of a thinking-binding error**
+  (`ma-llm-anthropic-plugin`, Claude 5.5, 5.6, Haiku 5.5, Fable 5.1 and 5.2). On the
+  400 "thinking block is bound to a different conversation", the adapter sends
+  again one time with `thinking.block_binding.prefix_mismatch_behavior:
+  "drop_block"` and the `thinking-binding-controls-2026-08-01` beta (also on
+  api-key auth). The session stays latched, so each later request sends
+  `drop_block` too. A second such 400 on a latched session does not loop. When
+  `drop_block` cannot apply (another model, or thinking is off), the adapter
+  sends again one time without the old thinking blocks.
+  `ma-acp-plugin` maps the new `schema_enforcement_failed` stop reason.
+- `18:38:31 -0500` **`Computer` sends input only to the named target**
+  (`ma-computer-use-plugin`). A `windowId` or `el` must select exactly one
+  window. The point of a click or scroll, and the keyboard focus for keys, must
+  be in the target. If not, the call fails and sends no input. A stale element
+  id gives `stale_element`.
+- `17:44:54 -0500` **`Computer` never repeats a click or typed text after a
+  timeout** (`ma-computer-use-plugin`). Core ran the same call again after a
+  recovery. A call that sent input is now not run again. One call has a
+  budget of 35 s.
+- `15:20:08 -0500` **A more stable `Computer` helper**
+  (`ma-computer-use-plugin`). Screen capture runs in a short-lived worker, only
+  one helper runs for each socket, and a helper that hangs is restarted. It
+  stops after 10 minutes with no request and no live session
+  (`CUD_IDLE_MS` changes the time).
+
+## [0.1.1] - 2026-12-23 and earlier
+
+### Fixed
+
+- `15:06:34 -0500` Core `9bde081` restores child process launches after a Bun upgrade.
+
+- `14:51:57 -0500` ChromeCDP now finds headless Chrome on a fixed port and falls back to `DevToolsActivePort`. After a disconnect, the daemon reconnects on the next request without repeating the failed command.
+
+- 2026-12-12: **Task TUI spacing** (`ma-tasks-plugin`). Removed the extra
+  leading spaces from `renderTopLevelRowBody`, `renderSubtaskRowBody`, the
+  empty list hint, and the footer in `lib/render.ts`. Each body row and
+  closer now starts one space after the tool chrome (`╭ `, `│ `, `╰ `),
+  instead of two or three spaces. Both `renderToolDisplay` (agent
+  transcript) and `renderBlock` (standalone CLI) match.
+
+### Changed
 
 - 2026-12-12: **Refresh LLM model catalogs from live lists**
   (`ma-llm-ollama-plugin`, `ma-llm-openai-plugin`,
@@ -124,39 +252,6 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   tree.
 
 ### Added
-
-- `17:28:44 -0500` **Thinking-history keep mode Phase 2**
-  (`ma-llm-anthropic-plugin`, `ma-sub-agents-plugin`). `thinkingHistoryKeep:
-  true` is an explicit 5.x allowlist: Opus 5/5.5/5.6, Sonnet 5/5.5/5.6,
-  Haiku 5.5 and Fable 5.2; 4.x models (including Opus 4.8), Fable 5/5.1 and
-  all ad-hoc fallbacks stay false. The `withoutThinkingBlocks` heal tags
-  `message_start` with `thinkingStripped: true` (stateless plugin, no plugin
-  latch). `ma-sub-agents-plugin` overrides `--thinking-history` to `strip`
-  when the lead session has a persisted failure latch. Added real
-  `claude-opus-5-6` HTTP 400 fixtures and tests.
-- `18:14:59 -0500` **Cache misses are sorted by cause and one summary is
-  reported** (`ma-cache-plugin`, todo 009). Each break is sorted into the
-  action group `fixable`, `expected`, `external` or `unknown` (new
-  `summary.ts`). A miss is a cost, not an error: the per-turn
-  `cache.anomaly` lines for `prefix_changed` and `server_miss` are now info.
-  Each session says ONE `cache.didSummary` bus event and ONE `cache.summary`
-  diagnostic at 1, 3, 10, 30, 100, ... misses, loud only for a `fixable`
-  miss with a cost of 0.5 USD or more. After 3 `fixable` misses with the same
-  cause, the strategy is `keep_thinking_history` (one log line, no resend).
-  `ma-acp-plugin` sends a warning notice for a loud `cache.summary` only.
-  Needs the `cache.didSummary` contract of core.
-
-- `13:28:26 -0500` **Config hooks on plugin events** (`ma-hooks-plugin`).
-  `hooks.json` accepts `event.NAME` keys, for example `event.title.saved`,
-  for each public EventBus event. These hooks only observe: they cannot block,
-  rewrite or add context. Runs of one hook in one session keep their order, and
-  at most 32 wait. `/hooks list` shows private and unsupported events with a
-  reason, and the exit code of a hook that failed. `examples/rex` sets the
-  label of a Rex block from the session title. Needs a core with
-  `ctx.hookEvents`. On an older core, event hooks show as unsupported.
-  Config warnings and hook errors now reach the log also when `startup.rows`
-  builds the engine first, so an existing hook that fails can now show
-  warnings.
 
 `ma-sub-agents-plugin` now supports `--subagent-unclamped-tools` on the lead.
 It lets specialists use their role tools outside the lead's list on spawn

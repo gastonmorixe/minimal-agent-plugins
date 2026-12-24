@@ -1,6 +1,6 @@
 {
   "name": "ma-paste-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Text paste refs: a paste goes to a session file, the editor holds a short ref, and each send expands the ref to the file content.",
   "type": "module",

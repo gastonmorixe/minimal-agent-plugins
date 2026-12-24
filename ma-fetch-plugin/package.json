@@ -1,6 +1,6 @@
 {
   "name": "ma-fetch-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External user plugin for minimal-agent: Fetch tool backed by a real headless browser.",
   "type": "module",

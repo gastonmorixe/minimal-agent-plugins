@@ -1,6 +1,6 @@
 {
   "name": "minimal-agent-plugins",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External user plugins for minimal-agent. Each subdirectory is one plugin package.",
   "homepage": "https://github.com/gastonmorixe/minimal-agent-plugins",

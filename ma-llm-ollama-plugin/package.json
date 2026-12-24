@@ -1,6 +1,6 @@
 {
   "name": "ma-llm-ollama-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External provider plugin for minimal-agent: Ollama Cloud (native /api/chat NDJSON streaming).",
   "type": "module",

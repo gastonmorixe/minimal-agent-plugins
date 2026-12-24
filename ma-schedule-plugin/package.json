@@ -1,6 +1,6 @@
 {
   "name": "ma-schedule-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Run prompts on a schedule: the ScheduleCron* tools, /loop and /schedule commands, and a heartbeat that injects due tasks between turns.",
   "type": "module",

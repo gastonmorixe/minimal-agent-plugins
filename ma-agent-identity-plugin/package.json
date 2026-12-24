@@ -1,6 +1,6 @@
 {
   "name": "ma-agent-identity-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "External user plugin for minimal-agent: emits a system-prompt line naming the agent session.",
   "type": "module",
