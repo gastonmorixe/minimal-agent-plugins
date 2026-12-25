@@ -67,6 +67,7 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   The line says what to do: `To get points, multiply each pixel position by 0.65934.` When the
   scale is not proved, `(can be wrong for this model: check the first click)` comes before the
   period. With no scale, the line says `No scale: do not calculate click positions from this image.` The text of each other image does not change.
+  After the scale, the line says `Pixel positions and points start at the top left corner of this image.`
 - `21:55:53 -0500` **Voice input rules: small corrections** (`ma-voice-plugin`). While
   work runs or waits, the agent name joined to a word by a hyphen ("Tyler-stop") is a
   stop. A sentence with a wrong start time is not sent. After speech, `Read` also refuses

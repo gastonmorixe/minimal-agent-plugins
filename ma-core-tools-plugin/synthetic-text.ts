@@ -272,7 +272,7 @@ function scaleText(facts: SyntheticFacts): string {
   const scale = optNum(facts, "scale")
   if (scale === undefined) return ". No scale: do not calculate click positions from this image."
   const doubt = proved ? "" : " (can be wrong for this model: check the first click)"
-  return `. To get points, multiply each pixel position by ${scale}${doubt}.`
+  return `. To get points, multiply each pixel position by ${scale}${doubt}. Pixel positions and points start at the top left corner of this image.`
 }
 
 function imageSummary(facts: SyntheticFacts): string {
