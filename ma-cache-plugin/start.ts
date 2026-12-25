@@ -45,7 +45,7 @@ import {
 import type { CacheDiagData, RequestFacts } from "./detector.ts"
 import { CacheAnomalyDetector, type CacheWarnSink, isStreakMilestone } from "./detector.ts"
 import strategyMd from "./prompts/strategy.md" with { type: "text" }
-import { type CacheRates, CacheSummaryTracker, STRATEGY_AFTER } from "./summary.ts"
+import { type CacheRates, CacheSummaryTracker } from "./summary.ts"
 import { createWireWatch, type WireObserver, type WireRequest } from "./wire-watch.ts"
 
 /** The slice of the fragment context this module reads. */
@@ -59,7 +59,11 @@ export interface StartContext {
     models?: {
       find(idOrAlias: string):
         | {
-            capabilities?: { caching?: { minPrefixTokens?: number } }
+            capabilities?: {
+              caching?: { minPrefixTokens?: number; explicit?: boolean }
+              thinkingHistoryKeep?: boolean
+              priorThinking?: "keep-all" | "last-turn-only"
+            }
             pricing?: { cacheWriteUSD: number; cacheWrite1hUSD?: number }
           }
         | undefined
@@ -180,6 +184,15 @@ export function start(ctx: StartContext): (() => void) | undefined {
   // A ModelInfo pricing object has exactly the CacheRates fields; a model
   // switch inside one session then gives each miss its own rate.
   const ratesFor = (model: string): CacheRates | undefined => models?.find(model)?.pricing
+  const supportsKeepThinking = (model: string): boolean | undefined => {
+    const caps = models?.find(model)?.capabilities
+    if (!caps) return undefined
+    return (
+      caps.thinkingHistoryKeep === true &&
+      (caps.priorThinking === undefined || caps.priorThinking === "keep-all") &&
+      (caps.caching?.explicit === undefined || caps.caching.explicit === true)
+    )
+  }
   const trackerFor = (sessionId: string): CacheSummaryTracker => {
     const k = sessionId || "\u0000"
     let t = trackers.get(k)
@@ -191,7 +204,7 @@ export function start(ctx: StartContext): (() => void) | undefined {
         const oldest = trackers.keys().next().value
         if (oldest !== undefined) trackers.delete(oldest)
       }
-      t = new CacheSummaryTracker({ ratesFor })
+      t = new CacheSummaryTracker({ ratesFor, supportsKeepThinking })
     }
     trackers.set(k, t)
     return t
@@ -212,22 +225,27 @@ export function start(ctx: StartContext): (() => void) | undefined {
         onBreak: (payload: CacheBreakPayload) => {
           ctx.emit?.(CACHE_DID_BREAK, payload)
           const tracker = trackerFor(payload.sessionId)
+          const hadStrategy = tracker.strategyChange() !== undefined
+          const hadKeep = tracker.hasKeepThinkingStrategy()
           const summary = tracker.add(payload)
           // The intended strategy change: one log line when 3 fixable misses
-          // had the same cause. Never a resend. This version only records and
-          // logs it; nothing saves it and core does not read it yet.
+          // reach the threshold. Never a resend. This version only records and
+          // logs it, and nothing saves it.
           const change = tracker.strategyChange()
-          if (change && change.count === STRATEGY_AFTER) {
+          if (!hadStrategy && change) {
             ctx.log.info?.(SUMMARY_SOURCE, strategyLine(change), {
               cause: change.cause,
               count: change.count,
               strategy: change.strategy,
             })
           }
-          // A miss is a cost, never an error. The one summary goes out at the
-          // milestones (1, 3, 10, 30, ...); it is loud only for a fixable miss
-          // with a real cost.
-          if (isStreakMilestone(summary.misses)) {
+          // A miss is a cost, never an error. Emit the summary at milestones
+          // (1, 3, 10, 30, ...) and when fixable thinking misses first reach
+          // the keep_thinking_history threshold.
+          if (
+            isStreakMilestone(summary.misses) ||
+            (!hadKeep && summary.strategy === "keep_thinking_history")
+          ) {
             ctx.emit?.(CACHE_DID_SUMMARY, summary)
             if (summary.loud) {
               ctx.log.warn?.(SUMMARY_SOURCE, summary.message, summaryDiagData(summary))

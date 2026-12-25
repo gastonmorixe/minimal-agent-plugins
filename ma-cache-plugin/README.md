@@ -211,15 +211,24 @@ to info: a miss is a cost, not an error. The cold codes
 `lost`, `costUSD`, `changed`, `changedIndex`, `serverReason`,
 `serverMissedTokens`, `at`), `message` and `at`. The message looks like
 `Cache: 18 misses (2,500,000 tok), about $40, cause thinking_older_entry`.
+Two fields are optional: `strategy` (see below) and `modelSupportsKeepThinking`
+(true when the model of the newest miss can use `keep`, absent when the model
+is not known).
 
 The strategy change is recorded, not applied. After 3 `fixable` misses with
 the same cause, the tracker records the intended strategy: `keep_thinking_history`
 (append-only thinking, no strip) for `thinking_older_entry` or
 `thinking_lookback`, and `inspected_by_owner` for any other fixable cause (a
-changed message, a missing marker). The plugin logs one line with the data
-`{cause, count, strategy}`. Nothing saves it and core does not read it, and
-the plugin does not change a request or ask for a resend. Applying it is a
-follow-up.
+changed message, a missing marker). The two thinking causes count together.
+The plugin logs one line with the data `{cause, count, strategy}`. Nothing
+saves it and core does not read it, and the plugin does not change a request
+or ask for a resend.
+
+The default thinking history stays `strip` (todo 010). The summary also goes
+out when the thinking misses reach 3, also between two milestones. The TUI
+then shows a hint below the summary row that tells the user how to set `keep`.
+The TUI makes the last decision, because only the host knows the mode of the
+session and if a fallback is active.
 
 `cache.summary` has the source `cache.summary`, the summary level (`warn`
 when loud, `notice` otherwise) and the data `{misses, tokensLost, costUSD,

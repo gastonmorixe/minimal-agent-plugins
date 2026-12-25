@@ -22,6 +22,7 @@ import type {
   CacheMissCategory,
   CacheSummaryMiss,
   CacheSummaryPayload,
+  CacheSummaryStrategy,
 } from "@minimal-agent/core/plugin-api"
 
 /** How many misses with the same cause record an intended strategy. */
@@ -104,6 +105,11 @@ export interface CacheSummaryOptions {
   ratesFor?: (model: string) => CacheRates | undefined
   /** A miss with a cost at or above this USD is a "real" cost. Default 0.5. */
   realCostUSD?: number
+  /**
+   * Check whether a model supports keeping thinking history. Return `undefined`
+   * when model capabilities are not known.
+   */
+  supportsKeepThinking?: (model: string) => boolean | undefined
 }
 
 /**
@@ -121,7 +127,7 @@ export interface CacheStrategyChange {
    * `inspected_by_owner` for any other fixable cause (a changed message, a
    * missing marker): the strategy is not a thinking setting.
    */
-  strategy: "keep_thinking_history" | "inspected_by_owner"
+  strategy: CacheSummaryStrategy
 }
 
 /** Default floor of a "real" cost, in USD. */
@@ -138,10 +144,12 @@ export const DEFAULT_REAL_COST_USD = 0.5
 export class CacheSummaryTracker {
   private readonly items: CacheSummaryMiss[] = []
   private readonly byCause = new Map<string, number>()
+  private thinkingMisses = 0
   private strategy: CacheStrategyChange | undefined
   private readonly realCostUSD: number
   private readonly rates: CacheSummaryOptions["rates"]
   private readonly ratesFor: CacheSummaryOptions["ratesFor"]
+  private readonly supportsKeepThinking: CacheSummaryOptions["supportsKeepThinking"]
   /** Session, model, origin and time of the newest miss. */
   private newest: Pick<CacheBreakPayload, "sessionId" | "model" | "origin" | "at"> | undefined
 
@@ -149,6 +157,7 @@ export class CacheSummaryTracker {
     this.realCostUSD = opts.realCostUSD ?? DEFAULT_REAL_COST_USD
     this.rates = opts.rates
     this.ratesFor = opts.ratesFor
+    this.supportsKeepThinking = opts.supportsKeepThinking
   }
 
   /**
@@ -175,14 +184,23 @@ export class CacheSummaryTracker {
     if (category === "fixable") {
       const n = (this.byCause.get(p.cause) ?? 0) + 1
       this.byCause.set(p.cause, n)
-      if (!this.strategy && n >= STRATEGY_AFTER) {
-        const thinking = p.cause === "thinking_older_entry" || p.cause === "thinking_lookback"
-        this.strategy = {
-          cause: p.cause,
-          count: n,
-          strategy: thinking ? "keep_thinking_history" : "inspected_by_owner",
+      const thinking = p.cause === "thinking_older_entry" || p.cause === "thinking_lookback"
+      if (thinking) this.thinkingMisses++
+      if (!this.strategy) {
+        if (thinking && this.thinkingMisses >= STRATEGY_AFTER) {
+          this.strategy = {
+            cause: p.cause,
+            count: this.thinkingMisses,
+            strategy: "keep_thinking_history",
+          }
+        } else if (n >= STRATEGY_AFTER) {
+          this.strategy = {
+            cause: p.cause,
+            count: n,
+            strategy: "inspected_by_owner",
+          }
+          // (inspected_by_owner: not a thinking setting, nothing applies it)
         }
-        // (inspected_by_owner: not a thinking setting; nothing applies it)
       }
     }
     return this.summary()
@@ -191,6 +209,11 @@ export class CacheSummaryTracker {
   /** The strategy change that repeated evidence asked for, if any. */
   strategyChange(): CacheStrategyChange | undefined {
     return this.strategy
+  }
+
+  /** True when fixable thinking-strip misses reached {@link STRATEGY_AFTER}. */
+  hasKeepThinkingStrategy(): boolean {
+    return this.thinkingMisses >= STRATEGY_AFTER
   }
 
   /** True when the summary has a fixable miss with a real cost. */
@@ -209,6 +232,12 @@ export class CacheSummaryTracker {
     const topCause = mostFrequent(items, (m) => m.cause) ?? ""
     const topCategory = mostFrequent(items, (m) => m.category) ?? "unknown"
     const at = this.newest?.at ?? 0
+    const strategy: CacheSummaryStrategy | undefined =
+      this.thinkingMisses >= STRATEGY_AFTER ? "keep_thinking_history" : this.strategy?.strategy
+    const modelSupportsKeepThinking =
+      this.newest?.model && this.supportsKeepThinking
+        ? this.supportsKeepThinking(this.newest.model)
+        : undefined
     const payload: CacheSummaryPayload = {
       v: 1,
       sessionId: this.newest?.sessionId ?? "",
@@ -223,6 +252,8 @@ export class CacheSummaryTracker {
       items,
       message: summaryText(misses, tokensLost, costUSD, topCause),
       at,
+      ...(strategy !== undefined ? { strategy } : {}),
+      ...(modelSupportsKeepThinking !== undefined ? { modelSupportsKeepThinking } : {}),
     }
     payload.loud = this.isLoud(payload)
     return payload

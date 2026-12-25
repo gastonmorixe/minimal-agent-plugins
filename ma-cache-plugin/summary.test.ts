@@ -1,8 +1,24 @@
 import { describe, expect, it } from "bun:test"
 
-import type { CacheBreakPayload, CacheMissCategory } from "@minimal-agent/core/plugin-api"
+import {
+  CACHE_DID_SUMMARY,
+  type CacheBreakPayload,
+  type CacheMissCategory,
+  type CacheSummaryPayload,
+} from "@minimal-agent/core/plugin-api"
 
-import { drive, MARKED, recorder, usageSse } from "./__fixtures__/cache-test-kit.ts"
+import {
+  drive,
+  MARKED,
+  missSse,
+  recorder,
+  SYSTEM,
+  TOOLS,
+  thinking,
+  toolResult,
+  toolUse,
+  usageSse,
+} from "./__fixtures__/cache-test-kit.ts"
 import { start } from "./start.ts"
 import { CacheSummaryTracker, classifyMiss } from "./summary.ts"
 import type { WireObserver } from "./wire-watch.ts"
@@ -120,6 +136,219 @@ describe("CacheSummaryTracker", () => {
     expect(s.message).toContain("Cache: 18 misses")
     expect(s.message).toContain("cause thinking_older_entry")
     expect(s.message).toContain("about $")
+  })
+
+  it("sets summary.strategy to keep_thinking_history at 3 fixable thinking misses, including mixed causes", () => {
+    const t = new CacheSummaryTracker()
+    const s1 = t.add(brk({ cause: "thinking_older_entry", actionable: true }))
+    const s2 = t.add(brk({ cause: "thinking_lookback", actionable: true }))
+    expect(s1.strategy).toBeUndefined()
+    expect(Object.hasOwn(s1, "strategy")).toBe(false)
+    expect(s2.strategy).toBeUndefined()
+    expect(t.hasKeepThinkingStrategy()).toBe(false)
+
+    const s3 = t.add(brk({ cause: "thinking_older_entry", actionable: true }))
+    expect(s3.strategy).toBe("keep_thinking_history")
+    expect(t.hasKeepThinkingStrategy()).toBe(true)
+    expect(t.strategyChange()).toEqual({
+      cause: "thinking_older_entry",
+      count: 3,
+      strategy: "keep_thinking_history",
+    })
+  })
+
+  it("sets summary.strategy to keep_thinking_history even if 3 prefix_changed misses happened first", () => {
+    const t = new CacheSummaryTracker()
+    const pChanged = brk({ cause: "prefix_changed", changed: "message" })
+    t.add(pChanged)
+    t.add(pChanged)
+    const s3 = t.add(pChanged)
+    expect(s3.strategy).toBe("inspected_by_owner")
+    expect(t.hasKeepThinkingStrategy()).toBe(false)
+
+    t.add(brk({ cause: "thinking_older_entry", actionable: true }))
+    const s5 = t.add(brk({ cause: "thinking_lookback", actionable: true }))
+    expect(s5.strategy).toBe("inspected_by_owner")
+
+    const s6 = t.add(brk({ cause: "thinking_older_entry", actionable: true }))
+    expect(s6.strategy).toBe("keep_thinking_history")
+    expect(t.hasKeepThinkingStrategy()).toBe(true)
+    expect(t.strategyChange()).toEqual({
+      cause: "prefix_changed",
+      count: 3,
+      strategy: "inspected_by_owner",
+    })
+  })
+
+  it("does not set keep_thinking_history for expected thinking, ttl_expired, server_miss, or prefix_changed", () => {
+    for (const p of [
+      brk({ cause: "thinking_older_entry", actionable: false }),
+      brk({ cause: "thinking_lookback", actionable: false }),
+      brk({ cause: "ttl_expired", idle: true }),
+      brk({ cause: "server_miss" }),
+    ]) {
+      const t = new CacheSummaryTracker()
+      t.add(p)
+      t.add(p)
+      const s = t.add(p)
+      expect(s.strategy).toBeUndefined()
+      expect(t.hasKeepThinkingStrategy()).toBe(false)
+    }
+
+    const prefixTracker = new CacheSummaryTracker()
+    const pPrefix = brk({ cause: "prefix_changed", changed: "message" })
+    prefixTracker.add(pPrefix)
+    prefixTracker.add(pPrefix)
+    const sPrefix = prefixTracker.add(pPrefix)
+    expect(sPrefix.strategy).toBe("inspected_by_owner")
+    expect(sPrefix.strategy).not.toBe("keep_thinking_history")
+    expect(prefixTracker.hasKeepThinkingStrategy()).toBe(false)
+  })
+
+  it("populates modelSupportsKeepThinking from supportsKeepThinking or omits it when undefined", () => {
+    const tTrue = new CacheSummaryTracker({ supportsKeepThinking: () => true })
+    expect(tTrue.add(brk({ model: "m-keep" })).modelSupportsKeepThinking).toBe(true)
+
+    const tFalse = new CacheSummaryTracker({ supportsKeepThinking: () => false })
+    expect(tFalse.add(brk({ model: "m-strip" })).modelSupportsKeepThinking).toBe(false)
+
+    const tUndef = new CacheSummaryTracker({ supportsKeepThinking: () => undefined })
+    const sUndef = tUndef.add(brk({ model: "m-unknown" }))
+    expect(sUndef.modelSupportsKeepThinking).toBeUndefined()
+    expect(Object.hasOwn(sUndef, "modelSupportsKeepThinking")).toBe(false)
+  })
+})
+
+/** Build a request body where only the latest assistant turn keeps its thinking block. */
+function thinkingTurnBody(step: number, model = "m-keep") {
+  const messages: unknown[] = [{ role: "user", content: "start" }]
+  for (let i = 0; i < step; i++) {
+    messages.push({ role: "assistant", content: [toolUse(`t${i}`)] })
+    messages.push({ role: "user", content: [toolResult(`t${i}`)] })
+  }
+  messages.push({ role: "assistant", content: [thinking(`plan ${step}`), toolUse(`t${step}`)] })
+  messages.push({ role: "user", content: [toolResult(`t${step}`, true)] })
+  return { model, tools: TOOLS, system: SYSTEM, messages }
+}
+
+describe("start(): thinking strategy emission and capability wiring", () => {
+  it("wires host.models.find capabilities and emits on the 3rd thinking miss even at total miss 4", () => {
+    const realNow = Date.now
+    let now = 1_000_000
+    Date.now = () => now
+    let stop: (() => void) | undefined
+    try {
+      let observer: WireObserver | undefined
+      const sink = recorder()
+      const emitted: CacheSummaryPayload[] = []
+      stop = start({
+        log: sink,
+        emit: (channel, payload) => {
+          if (channel === CACHE_DID_SUMMARY) emitted.push(payload as CacheSummaryPayload)
+        },
+        host: {
+          network: { observe: (o: WireObserver) => ((observer = o), () => {}) },
+          models: {
+            find: (id) => {
+              if (id === "m-keep") {
+                return {
+                  capabilities: {
+                    thinkingHistoryKeep: true,
+                    priorThinking: "keep-all",
+                    caching: { explicit: true },
+                  },
+                }
+              }
+              if (id === "m-last-turn") {
+                return {
+                  capabilities: {
+                    thinkingHistoryKeep: true,
+                    priorThinking: "last-turn-only",
+                  },
+                }
+              }
+              if (id === "m-implicit") {
+                return {
+                  capabilities: {
+                    thinkingHistoryKeep: true,
+                    caching: { explicit: false },
+                  },
+                }
+              }
+              return undefined
+            },
+          },
+        },
+      })
+      if (!observer || !stop) throw new Error("no observer")
+      const wire = observer
+
+      // Turn 1 writes the cache.
+      drive(wire, {
+        id: "1",
+        body: thinkingTurnBody(0, "m-keep"),
+        sse: usageSse(0, 50_000),
+        session: "s-keep",
+      })
+      // Turn 2 expires after 6 minutes: miss #1 (ttl_expired), milestone 1.
+      now += 360_000
+      drive(wire, {
+        id: "2",
+        body: thinkingTurnBody(0, "m-keep"),
+        sse: usageSse(0, 50_000),
+        session: "s-keep",
+      })
+      // Turns 3..6 strip prior thinking with a large write each turn (misses #2..#5).
+      for (let step = 1; step <= 4; step++) {
+        now += 1_000
+        drive(wire, {
+          id: `strip-${step}`,
+          body: thinkingTurnBody(step, "m-keep"),
+          sse: missSse(5_000, 50_000, "messages_changed", 50_000),
+          session: "s-keep",
+        })
+      }
+
+      // Summary emits at miss 1 (milestone), miss 3 (milestone), and miss 4 (3rd thinking miss).
+      // Miss 5 does not emit again.
+      expect(emitted.map((s) => [s.misses, s.strategy, s.modelSupportsKeepThinking])).toEqual([
+        [1, undefined, true],
+        [3, undefined, true],
+        [4, "keep_thinking_history", true],
+      ])
+      // The strategy info line logs once at miss 4, not again at miss 5.
+      const strategyLogs = sink.infos.filter((i) => i.source === "summary")
+      expect(strategyLogs.length).toBe(1)
+
+      // Check capability gating for false and unknown models.
+      const checkModel = (model: string, session: string) => {
+        const before = emitted.length
+        drive(wire, {
+          id: `${session}-1`,
+          body: { ...MARKED, model },
+          sse: usageSse(5_000, 100),
+          session,
+        })
+        now += 1_000
+        drive(wire, {
+          id: `${session}-2`,
+          body: { ...MARKED, model },
+          sse: usageSse(0, 5_100),
+          session,
+        })
+        return emitted[before]
+      }
+
+      expect(checkModel("m-last-turn", "s-last-turn")?.modelSupportsKeepThinking).toBe(false)
+      expect(checkModel("m-implicit", "s-implicit")?.modelSupportsKeepThinking).toBe(false)
+      const unknownSummary = checkModel("m-unknown", "s-unknown")
+      if (!unknownSummary) throw new Error("expected summary for unknown model")
+      expect(unknownSummary.modelSupportsKeepThinking).toBeUndefined()
+      expect(Object.hasOwn(unknownSummary, "modelSupportsKeepThinking")).toBe(false)
+    } finally {
+      stop?.()
+      Date.now = realNow
+    }
   })
 })
 
