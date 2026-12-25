@@ -214,6 +214,8 @@ const STE_SYNTHETIC: ReadonlyArray<readonly [string | RegExp, string]> = [
     /image is too large to embed even after resizing \(per-item cap (\S+) encoded for/g,
     "image is too large to embed, also after resizing (limit per item: $1 encoded for",
   ],
+  // The caption is written before the send, and the provider can refuse the image.
+  [" shown to the model below", " attached below"],
   // tool_text.Write.* / Edit.* / Glob.*
   [/` must be a string, got (\w+)\./g, "` must be a string. Received type: $1."],
   ["Edit error: old_string not found in ", "Edit error: old_string does not occur in "],

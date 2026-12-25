@@ -267,9 +267,10 @@ function globSkippedDirs(facts: SyntheticFacts): string {
 
 function imageSummary(facts: SyntheticFacts): string {
   const k = "tool_text.Read.image_summary"
+  // Written before the send: the provider can refuse the image, so do not say that the model saw it.
   const dims =
     facts.width !== undefined ? `${str(k, facts, "width")}x${str(k, facts, "height")} ` : ""
-  const base = `[${str(k, facts, "subtype")} image ${dims}${formatBytes(num(k, facts, "sizeBytes"))} shown to the model below]`
+  const base = `[${str(k, facts, "subtype")} image ${dims}${formatBytes(num(k, facts, "sizeBytes"))} attached below]`
   const fitted = facts.fittedStrategy
   if (fitted) return `${base.slice(0, -1)}, resized to fit (${String(fitted)})]`
   return base
