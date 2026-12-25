@@ -1,9 +1,9 @@
 {
   "en": {
     "anywhere": ["stop", "cancel"],
-    "fullSentence": ["wait", "hold on", "wait a minute"],
+    "fullSentence": ["wait", "hold on", "hold it"],
     "polite": ["please", "no", "ok", "okay", "hey"],
-    "tail": ["it", "that", "this", "now"],
+    "tail": ["it", "that", "this", "now", "right now", "there", "a second", "a minute", "a moment"],
     "dont": ["don't", "do not"],
     "goOn": ["continue", "go on"]
   },
@@ -13,17 +13,42 @@
       "detente",
       "detén",
       "detenlo",
+      "detenla",
+      "detenlos",
+      "detenlas",
       "cancela",
       "cancélalo",
+      "cancélala",
+      "cancélalos",
+      "cancélalas",
       "basta",
-      "párate",
       "stop",
+      "párate",
       "páralo",
-      "espérate"
+      "párala",
+      "páralos",
+      "páralas",
+      "que pares",
+      "no sigas",
+      "espérate",
+      "espera no"
     ],
-    "fullSentence": ["para", "espera", "espera un momento"],
+    "fullSentence": ["para", "espera"],
     "polite": ["por favor", "please", "no", "ok", "okay", "hey", "oye", "ya"],
-    "tail": ["eso", "ahora", "ahora mismo", "it", "that", "this", "now"],
+    "tail": [
+      "eso",
+      "ahora",
+      "ahora mismo",
+      "ahí",
+      "todo",
+      "un momento",
+      "un segundo",
+      "inmediatamente",
+      "it",
+      "that",
+      "this",
+      "now"
+    ],
     "dont": ["don't", "do not"],
     "goOn": ["sigue", "continúa"]
   }

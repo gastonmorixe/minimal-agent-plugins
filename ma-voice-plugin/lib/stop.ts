@@ -5,13 +5,13 @@
  * @module lib/stop
  */
 
-import { phraseAt, phraseAtEnd, spokenWords, type VoiceWords } from "./words.ts"
+import { phraseAt, phraseAtEnd, type SpokenWord, spokenWords, type VoiceWords } from "./words.ts"
 
 /** The time that a stop word must stay the last word (rule B). */
 export const LAST_WORD_WAIT_MS = 250
 
-/** The rule that caused a stop. */
-export type StopRule = "first-word" | "last-word" | "full-sentence"
+/** The rule that caused a stop. `named`: the agent name came first while work ran or waited (`lib/hold`). */
+export type StopRule = "first-word" | "last-word" | "full-sentence" | "named"
 
 /** The names and the words of the voice session. */
 export interface VoiceSetup {
@@ -34,6 +34,8 @@ export interface Sentence {
   readonly stopped: boolean
   /** The final text came. */
   readonly ended: boolean
+  /** The work ended after the start of the sentence. */
+  readonly inWork?: boolean
   readonly lastWord?: LastWord
 }
 
@@ -54,10 +56,43 @@ export interface StopResult {
 /** The end of a part of a sentence. A stop word can come first in each part. */
 const PART_END = /[.,;:!?¡¿…]/
 
+/** The position after all the phrases that follow each other from `at`. */
+function skip(words: readonly SpokenWord[], phrases: readonly string[], at: number): number {
+  const length = phraseAt(words, phrases, at)
+  return length > 0 ? skip(words, phrases, at + length) : at
+}
+
+/** What a stop word at `at` does. */
+interface StopWord {
+  readonly anywhere: boolean
+  /** Only names, polite words, `tail` words and `fullSentence` words follow it. */
+  readonly toEnd: boolean
+  /** A `dont` phrase follows it: "wait, don't click that". */
+  readonly beforeDont: boolean
+}
+
+/** Read the stop word at one position, or undefined when there is none. */
+function stopWordAt(
+  words: readonly SpokenWord[],
+  at: number,
+  { names, words: lists }: VoiceSetup,
+): StopWord | undefined {
+  const anywhere = phraseAt(words, lists.anywhere, at)
+  const length = anywhere || phraseAt(words, lists.fullSentence, at)
+  if (length === 0) return undefined
+  const known = [...names, ...lists.polite, ...lists.tail, ...lists.fullSentence]
+  const end = skip(words, known, at + length)
+  return {
+    anywhere: anywhere > 0,
+    toEnd: end === words.length,
+    beforeDont: phraseAt(words, lists.dont, end) > 0,
+  }
+}
+
 /**
  * The stop rule of one part. It skips names and polite words. Then a stop word
  * that comes first counts, also in a partial text. A `fullSentence` word counts
- * only in the final text, when the part has no other words.
+ * only before a `dont` phrase, or when the final part has no other words.
  */
 function partRule(part: string, final: boolean, setup: VoiceSetup): StopRule | undefined {
   const words = spokenWords(part)
@@ -67,25 +102,41 @@ function partRule(part: string, final: boolean, setup: VoiceSetup): StopRule | u
     return name > 0 ? [i + name] : []
   })
   for (const start of [0, ...starts]) {
-    let at = start
-    for (let n = phraseAt(words, skipped, at); n > 0; n = phraseAt(words, skipped, at)) at += n
-    if (phraseAt(words, setup.words.anywhere, at) > 0) return "first-word"
-    if (!final || phraseAt(words, setup.words.fullSentence, at) === 0) continue
-    const known = [...skipped, ...setup.words.fullSentence]
-    for (let n = phraseAt(words, known, at); n > 0; n = phraseAt(words, known, at)) at += n
-    if (at === words.length) return "full-sentence"
+    // "no" is a polite word, and "no sigas" is a stop phrase. So look before each skip.
+    for (let at = start, length = 1; length > 0; at += length) {
+      const stop = stopWordAt(words, at, setup)
+      if (stop?.anywhere || stop?.beforeDont) return "first-word"
+      if (final && stop?.toEnd) return "full-sentence"
+      length = phraseAt(words, skipped, at)
+    }
   }
   return undefined
 }
 
-/** True when the text ends with a stop word. In the final text, `tail` words can follow it. */
-function endsWithStop(text: string, final: boolean, { names, words }: VoiceSetup): boolean {
-  let rest = spokenWords(text)
-  const tail = final ? [...names, ...words.polite, ...words.tail] : []
-  for (let n = phraseAtEnd(rest, tail); n > 0; n = phraseAtEnd(rest, tail)) rest = rest.slice(0, -n)
-  const stops = final ? [...words.anywhere, ...words.fullSentence] : words.anywhere
-  const last = phraseAtEnd(rest, stops)
-  return last > 0 && phraseAtEnd(rest.slice(0, -last), words.dont) === 0
+/**
+ * True when a final text has a stop word at its end or before a `dont` phrase.
+ * After a `dont` phrase, a stop word does not count.
+ */
+function finalStop(text: string, setup: VoiceSetup): boolean {
+  const words = spokenWords(text)
+  return words.some((_, at) => {
+    const stop = stopWordAt(words, at, setup)
+    const counts = stop?.toEnd || stop?.beforeDont
+    return counts && phraseAtEnd(words.slice(0, at), setup.words.dont) === 0
+  })
+}
+
+/** True when a text has a stop word at any position. */
+export function hasStopWord(text: string, setup: VoiceSetup): boolean {
+  const words = spokenWords(text)
+  return words.some((_, at) => stopWordAt(words, at, setup) !== undefined)
+}
+
+/** True when a partial text ends with an `anywhere` word that has no `dont` phrase before it. */
+function endsWithStop(text: string, { words: lists }: VoiceSetup): boolean {
+  const words = spokenWords(text)
+  const last = phraseAtEnd(words, lists.anywhere)
+  return last > 0 && phraseAtEnd(words.slice(0, -last), lists.dont) === 0
 }
 
 /** Stop the sentence. It cannot stop again. */
@@ -101,19 +152,21 @@ function stopped(sentence: Sentence, rule: StopRule): StopResult {
  * @param setup - The names and the words.
  */
 export function hearSentence(sentence: Sentence, heard: HeardText, setup: VoiceSetup): StopResult {
-  const next: Sentence = { id: sentence.id, stopped: sentence.stopped, ended: heard.final }
+  const { lastWord: before, ...rest } = sentence
+  const next: Sentence = { ...rest, ended: heard.final }
   if (sentence.stopped) return { sentence: next }
 
   for (const part of heard.text.split(PART_END)) {
     const rule = partRule(part, heard.final, setup)
     if (rule !== undefined) return stopped(next, rule)
   }
-  if (!endsWithStop(heard.text, heard.final, setup)) return { sentence: next }
-  if (heard.final) return stopped(next, "last-word")
+  if (heard.final) {
+    return finalStop(heard.text, setup) ? stopped(next, "last-word") : { sentence: next }
+  }
+  if (!endsWithStop(heard.text, setup)) return { sentence: next }
 
   // A repeated partial has the same number of words, so the wait continues.
   const count = spokenWords(heard.text).length
-  const before = sentence.lastWord
   const since = before?.count === count ? before.since : heard.at
   return { sentence: { ...next, lastWord: { count, since } } }
 }

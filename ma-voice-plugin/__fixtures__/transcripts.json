@@ -1,5 +1,5 @@
 {
-  "about": "Invented transcripts. `partials` is [arrival ms, text so far]. `final` is the arrival of the final text, which is `finalText` or the last partial. `ended` is the end of the speech, by default the last partial. `expect` has every effect in time order.",
+  "about": "Invented transcripts. `partials` is [arrival ms, text so far]. `final` is the arrival of the final text, which is `finalText` or the last partial. `idle` has the times when the host has no work. `ended` is the end of the speech, by default the last partial. `expect` has every effect in time order.",
   "names": ["Tyler", "Taylor"],
   "cases": [
     {
@@ -371,7 +371,7 @@
       "mode": "listening"
     },
     {
-      "name": "the third stop in 60 s needs no name",
+      "name": "each stop holds",
       "language": "en",
       "heard": [
         {
@@ -503,6 +503,7 @@
     {
       "name": "a slash is plain text after the mark",
       "language": "en",
+      "idle": [1000, 2000, 3000],
       "heard": [
         {
           "id": 1,

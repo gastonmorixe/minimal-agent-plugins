@@ -4,6 +4,8 @@
  *
  * Only a typed line, or the agent name with a continue word, ends a hold.
  *
+ * While work runs or waits, a sentence with the agent name is a stop, not a request.
+ *
  * The turn that runs has the voice limits, not the last sentence. The caller must
  * do each point of the list "Step 3 must" in `VOICE-DESIGN.md`.
  *
@@ -12,6 +14,7 @@
 
 import { type AcceptRefusal, acceptSentence } from "./accept.ts"
 import {
+  hasStopWord,
   hearSentence,
   lastWordDue,
   type Sentence,
@@ -33,8 +36,14 @@ export interface VoiceState {
   readonly held: boolean
   /** The time of the last voice stop. */
   readonly heldAt: number
+  /** A turn runs, or a request waits for its turn. Only the event `idle` makes it false. */
+  readonly running: boolean
   /** Who gave the turn that runs. */
   readonly origin: "typed" | "voice"
+  /** The origin to use when the host removes the turn that runs. */
+  readonly before: "typed" | "voice"
+  /** The texts of the saved queue that started no turn until now. */
+  readonly restored: readonly string[]
   /** The typed lines that started no turn until now. */
   readonly typed: readonly string[]
   readonly sentences: readonly Sentence[]
@@ -49,6 +58,12 @@ export type VoiceEvent =
   | { readonly type: "typed"; readonly text: string }
   | { readonly type: "tick"; readonly at: number }
   | { readonly type: "turn-started"; readonly text: string; readonly source?: string }
+  /** No turn runs, and no request waits in the host. */
+  | { readonly type: "idle" }
+  /** The last turn left the history, for example after Esc, or a hook refused it. */
+  | { readonly type: "turn-removed" }
+  /** The host cut the history at an earlier point, or it does not know what it removed. */
+  | { readonly type: "rewound" }
   | {
       readonly type: "heard"
       /** The number of the sentence. It increases. Each partial text and the final text have the same one. */
@@ -59,8 +74,12 @@ export type VoiceEvent =
       readonly at: number
     }
 
-/** The reason why a final text is not sent. `hold`: it is not a continue word. */
-export type VoiceRefusal = AcceptRefusal | "hold"
+/**
+ * The reason why a final text is not sent. `hold`: it is not a continue word.
+ * `running`: it is a continue word, and the work runs. `idle`: he said a
+ * stop word while work ran or waited, and it ended before the final text.
+ */
+export type VoiceRefusal = AcceptRefusal | "hold" | "running" | "idle"
 
 /** Something that the caller must do now, in this sequence. */
 export type VoiceEffect =
@@ -80,7 +99,10 @@ export const START: VoiceState = {
   hearing: false,
   held: false,
   heldAt: 0,
+  running: false,
   origin: "typed",
+  before: "typed",
+  restored: [],
   typed: [],
   sentences: [],
   oldId: -1,
@@ -90,10 +112,13 @@ export const START: VoiceState = {
  * The state after a start of the host. A spoken request can still run after a
  * resume, for example by `/continue`, so its limits stay until a typed line.
  *
- * @param texts - The texts of the history and of the saved queue.
+ * @param history - The user texts of the full session log. A compact removes the
+ *   mark from the history of the model, so that history is not sufficient.
+ * @param queue - The texts of the saved queue, in sequence.
  */
-export function startState(texts: readonly string[]): VoiceState {
-  return texts.some(isSpoken) ? { ...START, origin: "voice" } : START
+export function startState(history: readonly string[], queue: readonly string[]): VoiceState {
+  const origin = [...history, ...queue].some(isSpoken) ? "voice" : "typed"
+  return { ...START, running: queue.length > 0, origin, before: origin, restored: queue }
 }
 
 /** The number of old sentences to keep, so that a second final text has no effect. */
@@ -168,11 +193,18 @@ function hear(
     effects: [{ type: "refused", reason }],
   })
   const accepted = acceptSentence(heard, setup.names)
+  const goOn = accepted.ok && isGoOn(accepted.text, setup)
+  if (state.running && !state.held && (accepted.ok || accepted.reason !== "no-name")) {
+    // A request cannot wait behind the work, because it can be a stop with other words.
+    if (goOn) return refuse("running")
+    return { state: hold(state, heard.at), effects: [{ type: "stop", rule: "named" }] }
+  }
   if (!accepted.ok) return refuse(accepted.reason)
   if (state.held && heard.endedAt <= state.heldAt) return refuse("late")
-  if (state.held && !isGoOn(accepted.text, setup)) return refuse("hold")
+  if (state.held && !goOn) return refuse("hold")
+  if (!state.held && sentence.inWork && hasStopWord(heard.text, setup)) return refuse("idle")
   return {
-    state: { ...state, held: false },
+    state: { ...state, held: false, running: true },
     effects: [{ type: "send", text: spokenText(accepted.text) }],
   }
 }
@@ -181,12 +213,28 @@ function hear(
  * Set who gave the turn that starts. A turn that he did not type, for example a
  * retry, a wake or an expanded command, keeps the origin of the turn before it.
  */
-function startTurn(state: VoiceState, text: string, source: string | undefined): VoiceState {
-  if (source === VOICE_SOURCE || isSpoken(text)) return { ...state, origin: "voice" }
-  const line = source === undefined ? state.typed.indexOf(text) : -1
-  if (line < 0) return state
+function startTurn(start: VoiceState, text: string, source: string | undefined): VoiceState {
+  // The host runs the saved queue first and in sequence. So a saved text is not a line that
+  // he typed now, and after a text that is not in the queue, no saved text can come.
+  const saved = source === undefined ? start.restored.indexOf(text) : -1
+  const rest = saved < 0 ? [] : start.restored.slice(saved + 1)
+  const restored = source === undefined ? rest : start.restored
+  const state = { ...start, running: true, restored }
+  if (source === VOICE_SOURCE || isSpoken(text)) {
+    return { ...state, origin: "voice", before: state.origin }
+  }
+  const line = source === undefined && saved < 0 ? state.typed.indexOf(text) : -1
+  // It can be a retry of the same prompt or a new turn, so one spoken turn is sufficient.
+  if (line < 0) return state.origin === "voice" ? { ...state, before: "voice" } : state
   // The host keeps the sequence, so an older line can start no turn now.
-  return { ...state, origin: "typed", typed: state.typed.slice(line + 1) }
+  return { ...state, origin: "typed", before: state.origin, typed: state.typed.slice(line + 1) }
+}
+
+/** The work ended. A sentence that he says now started before this end. */
+function endWork(state: VoiceState): VoiceState {
+  if (!state.running) return state
+  const sentences = state.sentences.map((s) => (s.ended ? s : { ...s, inWork: true }))
+  return { ...state, running: false, sentences }
 }
 
 /** A blank line and a slash command are not requests. A path such as `/a/b` can start one. */
@@ -213,10 +261,29 @@ export function step(state: VoiceState, event: VoiceEvent, setup: VoiceSetup): V
     case "typed": {
       if (!isRequest(event.text)) return { state, effects: [] }
       const lines = [...state.typed, event.text]
-      return { state: { ...state, held: false, typed: lines }, effects: [] }
+      return { state: { ...state, held: false, running: true, typed: lines }, effects: [] }
     }
     case "turn-started":
       return { state: startTurn(state, event.text, event.source), effects: [] }
+    case "idle":
+      return { state: endWork(state), effects: [] }
+    case "turn-removed":
+      // The host can remove only a late note and keep a spoken prompt, so `voice` stays.
+      // What came before that is not known, so a second removal gives `voice`.
+      return {
+        state: {
+          ...state,
+          origin: state.origin === "voice" ? "voice" : state.before,
+          before: "voice",
+        },
+        effects: [],
+      }
+    case "rewound":
+      // The host also emptied its queue.
+      return {
+        state: { ...state, origin: "voice", before: "voice", restored: [], typed: [] },
+        effects: [],
+      }
     case "tick":
       return tick(state, event.at)
     case "heard": {

@@ -21,21 +21,37 @@ export type ToolVerdict =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: ToolRefusal }
 
+/** What the host knows about the file of a `Read` call. This module has no I/O. */
+export interface ReadTarget {
+  /** The permitted folders, absolute. Give a folder that has links in both forms, as typed and resolved. */
+  readonly roots: readonly string[]
+  /** The path after the host resolved each symlink. Absent when the host cannot resolve it. */
+  readonly realPath?: string
+}
+
 /** The names of a text, with white space between them. */
 function names(text: string): string[] {
   return text.trim().split(/\s+/)
 }
 
 /**
- * The folders and files that `Read` refuses, as patterns of full names in lower
- * case. `tokenizer.ts` is permitted.
+ * The folders and files that `Read` refuses also inside a permitted root, as
+ * patterns of full names after {@link foldName}. `.*` stays in one name. A
+ * `.key` file with the name "slides" is a presentation.
  */
 const KEY_NAMES = names(String.raw`
-  \.ssh \.gnupg \.aws \.kube \.netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent \.env.*
-  \.config/(gh|op) \.docker/config\.json \.codex/auth\.json keychains login\s+data.* chat\.db.*
-  id_.* .*\.(pem|key|p12|pfx) .*_history \.z?hist.*
-  .*(api[-_]?key|token(?!i[sz])|credential|secret|password).*`)
-const KEY_PLACE = new RegExp(`/(${KEY_NAMES.join("|")})/`, "s")
+  \.ssh \.gnupg \.aws \.kube \.netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent keychains
+  \.git/config \.htpasswd secrets\.py \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
+  logins.*\.json key\d\.db.* cookies(-.*|\.(txt|json|sqlite|binarycookies).*)? fish_variables.* .*_history \.z?hist.*
+  .*\.env(rc.*|(?!\.(example|sample|template)/)[^a-z/].*)? .*\.tfstate.*
+  id_[^./]*(?=/$) id_(rsa|dsa|ecdsa|ed25519).*
+  .*\.(pem|p8|p12|pfx|jks|kdbx|ppk|ovpn)([.~].*)? (?!(.*[-_\s])?slides\.key/).*\.key([.~].*)?`)
+const KEY_PLACE = new RegExp(`/(${KEY_NAMES.join("|").replaceAll(".*", "[^/]*")})/`)
+
+/** A file with one of these words in its path holds a secret, but not when it is source code. */
+const KEY_WORD =
+  /(api|private)[-_\s]?key|service[-_\s]?account|kubeconfig|token(?!i[sz])|credential|secret(?!ar)|password|contraseña|recovery[-_\s]?code/
+const SOURCE_FILE = /\.([cm]?[jt]sx?|s?css|html|vue|svelte|swift|py|go|rs|rb|java|kt|c|h|cpp|mm?)$/
 
 /** The `Computer` actions that only read. They also run in a hold. */
 export const COMPUTER_READS: readonly string[] = names(`
@@ -78,14 +94,36 @@ function fieldsPermitted(call: Readonly<Record<string, unknown>>): boolean {
 }
 
 /**
- * True when `Read` may open the file. The path must be absolute, with no `..`,
- * because this module cannot resolve it.
+ * Fold a name with the full case fold after NFKC, so that two names of one file on a
+ * macOS disk are equal here. `toLowerCase` alone keeps `\u00DF`, but the disk
+ * reads it as `ss`. The upper case has the full form.
  */
-function readPermitted(input: unknown): boolean {
-  if (!isRecord(input) || typeof input.file_path !== "string") return false
-  const path = input.file_path.normalize("NFKC").toLowerCase()
+export function foldName(name: string): string {
+  const plain = name.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+  return plain.toLowerCase().toUpperCase().toLowerCase()
+}
+
+/** An absolute path with no empty part and no `.`, or undefined. This module cannot resolve `..`. */
+function cleanPath(path: unknown): string | undefined {
+  if (typeof path !== "string" || !path.startsWith("/")) return undefined
   const parts = path.split("/").filter((part) => part !== "" && part !== ".")
-  return path.startsWith("/") && !parts.includes("..") && !KEY_PLACE.test(`/${parts.join("/")}/`)
+  return parts.length === 0 || parts.includes("..") ? undefined : `/${parts.join("/")}`
+}
+
+/** True when a path is inside a permitted root and is not a key place. */
+function pathPermitted(input: unknown, roots: readonly string[]): boolean {
+  const path = cleanPath(input)
+  if (path === undefined) return false
+  const inRoot = roots.map(cleanPath).some((root) => root && path.startsWith(`${root}/`))
+  const name = foldName(path)
+  const secret = KEY_PLACE.test(`${name}/`) || (KEY_WORD.test(name) && !SOURCE_FILE.test(name))
+  return inRoot && !secret
+}
+
+/** True when `Read` may open the file. The path as typed and the real path must pass. */
+function readPermitted(input: unknown, file: ReadTarget | undefined): boolean {
+  if (!isRecord(input) || file === undefined) return false
+  return [input.file_path, file.realPath].every((path) => pathPermitted(path, file.roots))
 }
 
 /** True when one `Computer` call, or one step of a `batch`, is permitted. */
@@ -114,13 +152,19 @@ function computerPermitted(call: unknown, onlyReads: boolean, inBatch = false): 
  * @param tool - The wire name of the tool.
  * @param input - The input of the call.
  * @param context - The state of the voice session.
+ * @param file - The roots and the real path of a `Read` call. Without it, `Read` is refused.
  */
-export function checkTool(tool: string, input: unknown, context: ToolContext): ToolVerdict {
+export function checkTool(
+  tool: string,
+  input: unknown,
+  context: ToolContext,
+  file?: ReadTarget,
+): ToolVerdict {
   if (context.held || context.origin === "voice") {
     const permitted =
       tool === "Computer"
         ? computerPermitted(input, context.held)
-        : tool === "Read" && readPermitted(input)
+        : tool === "Read" && readPermitted(input, file)
     return permitted ? { ok: true } : { ok: false, reason: context.held ? "hold" : "voice" }
   }
   // The microphone can hear the agent, so it does not speak.

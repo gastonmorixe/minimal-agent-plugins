@@ -10,13 +10,16 @@ import data from "../words.json" with { type: "json" }
 export interface VoiceWords {
   /** Stop words that act on a partial text, as the first or the last word. */
   readonly anywhere: readonly string[]
-  /** Stop words that act only in the final text, as a full part or as the last word. */
+  /**
+   * Stop words that act in the final text, as a full part or as the last word.
+   * They also act directly before a `dont` phrase.
+   */
   readonly fullSentence: readonly string[]
   /** Words that can come before or after a stop word. */
   readonly polite: readonly string[]
-  /** Words that can come after the last stop word of the final text: "I said stop it now". */
+  /** Words that can come after a stop word at the end: "stop it now", "para un momento". */
   readonly tail: readonly string[]
-  /** Directly before the last word, they make it no stop word: "don't stop". */
+  /** Directly before a stop word, they cancel it: "don't stop". After "wait", they are a stop. */
   readonly dont: readonly string[]
   /** They end a hold, directly after the agent name. */
   readonly goOn: readonly string[]

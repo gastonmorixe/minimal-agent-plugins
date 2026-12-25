@@ -8,6 +8,7 @@ import {
   COMPUTER_FIELDS,
   checkTool,
   MOUSE_ALLOWED,
+  type ReadTarget,
   type ToolContext,
 } from "./policy.ts"
 
@@ -61,11 +62,18 @@ const AFTER_VOICE: ToolContext = { held: false, hearing: true, origin: "voice" }
 const TYPED: ToolContext = { held: false, hearing: true, origin: "typed" }
 const HOLD: ToolContext = { held: true, hearing: true, origin: "typed" }
 
-/** The reason of a refusal, or `ok`. */
-function verdict(tool: string, input: unknown, ctx: ToolContext): string {
-  const r = checkTool(tool, input, ctx)
+/** The folders that the host permits in these tests. */
+const ROOTS = ["/a", "/Users/me"]
+
+/** The reason of a refusal, or `ok`. By default, the real path is the path as typed. */
+function verdict(tool: string, input: unknown, ctx: ToolContext, file?: ReadTarget): string {
+  const realPath = (input as { file_path?: string } | null | undefined)?.file_path
+  const r = checkTool(tool, input, ctx, file ?? { roots: ROOTS, realPath })
   return r.ok ? "ok" : r.reason
 }
+/** The answer for `Read` of one path after speech. */
+const read = (path: string, file?: ReadTarget): string =>
+  verdict("Read", { file_path: path }, AFTER_VOICE, file)
 const computer = (input: unknown, ctx = AFTER_VOICE): string => verdict("Computer", input, ctx)
 
 describe("the lists agree with the Computer manifest", () => {
@@ -196,6 +204,122 @@ describe("after a spoken request", () => {
     }
     for (const input of [undefined, null, {}, { file_path: 1 }, { file_path: ["/a"] }]) {
       expect([input, verdict("Read", input, AFTER_VOICE)]).toEqual([input, "voice"])
+    }
+  })
+
+  test("Read compares names with a full case fold, as the macOS disk does", () => {
+    for (const path of [
+      "/Users/me/.ßh/id",
+      "/Users/me/.\u1E9Eh/id",
+      "/a/paßwords.txt",
+      "/a/PA\u1E9EWORDS.TXT",
+      "/a/con\uFB01g/../x",
+      "/Users/me/.con\uFB01g/gh/hosts.yml",
+      "/Users/me/.config/\uFF47h/hosts.yml",
+      "/a/\uFB01sh_variables",
+      "/Users/me/.\u{1D412}sh/id",
+      "/Users/me/.s\u200Dsh/id",
+    ]) {
+      expect([path, read(path)]).toEqual([path, "voice"])
+    }
+  })
+
+  test("Read opens only a path inside a permitted root", () => {
+    const inside = "/a/project/src/x.ts"
+    const roots = ["/a/project"]
+    expect(read(inside, { roots, realPath: inside })).toBe("ok")
+    expect(read(inside, { roots: ["/a/project/"], realPath: inside })).toBe("ok")
+    expect(read("/a/project/./src//x.ts", { roots, realPath: inside })).toBe("ok")
+    const refused: Array<[path: string, file: ReadTarget]> = [
+      [inside, { roots: [], realPath: inside }],
+      [inside, { roots }],
+      [inside, { roots, realPath: "" }],
+      [inside, { roots, realPath: "src/x.ts" }],
+      // A link goes out of the root, or to a key place in the root.
+      [inside, { roots, realPath: "/Users/me/notes.txt" }],
+      [inside, { roots, realPath: "/a/project/.env" }],
+      [inside, { roots, realPath: "/a/project/../x.ts" }],
+      // The path as typed is not in the root, or is a key place.
+      ["/Users/me/notes.txt", { roots, realPath: inside }],
+      ["/a/project/.env", { roots, realPath: inside }],
+      ["/a/project/../project/x.ts", { roots, realPath: "/a/project/x.ts" }],
+      ["/a/project-other/x.ts", { roots, realPath: "/a/project-other/x.ts" }],
+      ["/a/project-other/x.ts", { roots, realPath: inside }],
+      [inside, { roots, realPath: "/a/project-other/x.ts" }],
+      // These roots give no limit.
+      [inside, { roots: ["/"], realPath: inside }],
+      [inside, { roots: [""], realPath: inside }],
+      [inside, { roots: ["a/project"], realPath: inside }],
+      [inside, { roots: ["/a/x/../project"], realPath: inside }],
+    ]
+    for (const [path, file] of refused) {
+      expect([path, file, read(path, file)]).toEqual([path, file, "voice"])
+    }
+    const r = checkTool("Read", { file_path: inside }, AFTER_VOICE)
+    expect(r).toEqual({ ok: false, reason: "voice" })
+  })
+
+  test("Read refuses key files inside a root, and permits source files with such a word", () => {
+    for (const name of [
+      "AuthKey_1.p8",
+      "release.jks",
+      "vault.kdbx",
+      "server.pem.bak",
+      "server.key.old",
+      "private_key",
+      "private-key.txt",
+      "service-account.json",
+      "my-service-account-prod.json",
+      "kubeconfig",
+      "prod.kubeconfig",
+      "kubeconfig.yaml",
+      "auth.json",
+      "api keys",
+      "API Keys.txt",
+      "prod.env",
+      ".env.production",
+      ".envrc",
+      "terraform.tfstate",
+      "terraform.tfstate.backup",
+      ".claude.json",
+      "fish_variables",
+      "Cookies",
+      "Cookies-journal",
+      "logins.json",
+      "key4.db",
+      "id_rsa.bak",
+      "id_github",
+      "passwords.md",
+      "secrets/bank.txt",
+      "token/value",
+      ".git/config",
+      "vendor/lib/.git/config",
+      ".htpasswd",
+      "my.ppk",
+      "office.ovpn",
+      "recovery-codes.txt",
+      "github-recovery-codes",
+      "Mis contraseñas.txt",
+      "CONTRASEN\u0303A.txt",
+      "secrets.py",
+    ]) {
+      expect([name, read(`/a/${name}`)]).toEqual([name, "voice"])
+    }
+    for (const name of [
+      "tokens.css",
+      "token-count.ts",
+      "src/token/index.ts",
+      "PasswordField.swift",
+      "password-reset.tsx",
+      "secretary.md",
+      "id_card.png",
+      "id_map.ts",
+      "Slides.key",
+      ".env.example",
+      "cookies.ts",
+      "auth.ts",
+    ]) {
+      expect([name, read(`/a/${name}`)]).toEqual([name, "ok"])
     }
   })
 

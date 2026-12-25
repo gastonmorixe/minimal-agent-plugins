@@ -1,1 +1,1 @@
-This request came by voice. After a voice request, you can only use `Read`, and `Computer` to read the screen or to show an app with `bundleId`. Tell the user which operation you want to do, then end your turn. The user must type a message after that.
+This request came by voice. After a voice request, you can only use `Read` in some folders, and `Computer` to read the screen or to show an app with `bundleId`. Tell the user which operation you want to do, then end your turn. The user must type a message after that.

@@ -26,6 +26,8 @@ interface Case {
   language: "en" | "es"
   heard: Heard[]
   typed?: Array<[at: number, text: string]>
+  /** The times when the host has no work. A request that was sent is work until then. */
+  idle?: number[]
   expect: Array<[at: number, type: string, detail: string]>
   mode: string
 }
@@ -44,6 +46,7 @@ function eventsOf(c: Case): Array<{ at: number; event: VoiceEvent }> {
     out.push({ at, event: { type: "heard", id: h.id, text, final: true, endedAt, at } })
   }
   for (const [at, text] of c.typed ?? []) out.push({ at, event: { type: "typed", text } })
+  for (const at of c.idle ?? []) out.push({ at, event: { type: "idle" } })
   return out.sort((a, b) => a.at - b.at)
 }
 
