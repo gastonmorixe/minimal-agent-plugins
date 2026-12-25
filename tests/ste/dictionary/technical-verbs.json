@@ -45,6 +45,11 @@
     "reason": "get a file from a network into local storage"
   },
   {
+    "word": "draw",
+    "category": "2c",
+    "reason": "make lines on a canvas with a pen or a pointer"
+  },
+  {
     "word": "enable",
     "category": "2b",
     "reason": "set a plugin, a tool or a function so that it operates"

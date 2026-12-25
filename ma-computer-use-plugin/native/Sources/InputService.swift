@@ -191,22 +191,29 @@ enum InputService {
         return mouseUp(at: b, call: call)
     }
 
-    /// The pause after each move of a `path`, in microseconds. An app that reads one
-    /// move for each frame can lose points at this speed: that is not tested live.
-    static let pathPointPause: useconds_t = 8_000
+    /// The pause after a move of a `path` to a given point, in microseconds. AppKit and
+    /// browsers can join the moves of one frame and keep only the last one. So the next
+    /// event must come more than one frame later: 16.7 ms at 60 Hz, plus a reserve.
+    static let pathPointPause = Paths.pathPointPause()
+
+    /// The pause after a move to a point that the curve added, and after the up. A lost
+    /// point of the curve changes the line by a small distance only.
+    static let curvePointPause: useconds_t = 8_000
 
     /// The time between the down and the first move of a stroke, as in `drag`.
     static let pressPause: useconds_t = 10_000
 
-    /// The number of moves between two checks of the window in a long stroke.
-    static let strokeCheckInterval = 25
+    /// The number of moves between two checks of the window in a long stroke. With the
+    /// long pause, 11 moves take about the same time as 25 moves with 8 ms.
+    static let strokeCheckInterval = 11
 
-    /// Draw one stroke of a `path` through `points`. After a stop or an error, the
+    /// Draw one stroke of a `path`. After a stop or an error, the
     /// button is up. `completed` is 1 only for a full stroke.
     /// - goesOn: checks the time and the window again in a long stroke, and also as soon
     ///   as no time is left. False ends the stroke.
-    static func stroke(_ points: [CGPoint], button: CGMouseButton, call: InputCall, out: StrokeOut,
+    static func stroke(_ stroke: PathStroke, button: CGMouseButton, call: InputCall, out: StrokeOut,
                        goesOn: () -> Bool) -> Outcome {
+        let points = stroke.points
         guard let first = points.first, let last = points.last else { return Outcome() }
         let down = out.down(first, button, call)
         guard down.completed == 1 else { return down }
@@ -226,11 +233,11 @@ enum InputService {
                 out.release(call)
                 return ended(Outcome(failure: .noEvent))
             }
-            out.sleep(pathPointPause)
+            out.sleep(stroke.pause(after: i + 1))
         }
         let raised = out.up(last, call)
         // Also after the last stroke, so the app has time for the up.
-        out.sleep(pathPointPause)
+        out.sleep(curvePointPause)
         // A stop released the button after the last move, thus at the last point: the
         // stroke is complete.
         return ended(raised.failure == nil ? Outcome(completed: 1) : raised)

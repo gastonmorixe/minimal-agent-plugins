@@ -524,7 +524,7 @@
           "name": "CompactContext"
         },
         {
-          "description": "Control this Mac with the Accessibility tree or mouse and keyboard input. Use the tree first: its elements have names. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
+          "description": "Control this Mac with the Accessibility tree first, then with mouse and keyboard input. To draw, obey the steps in `op`. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -698,7 +698,7 @@
                 "type": "array"
               },
               "op": {
-                "description": "For `mouse`: the operation (default `move`). `path` makes many lines in one operation. Use `down` only in a `batch` that also has the `up`.",
+                "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`. To draw:\n1. Push the key of the pen: this can open a panel.\n2. Then make a `screenshot`, and find the free canvas between each toolbar and panel. Keep each line in it.\n3. Draw one object in each `path`, with 10 to 30 lines. Do not open a color menu or a panel.\n4. Examine a `screenshot` after each `path`, then draw the next object.",
                 "enum": [
                   "move",
                   "click",
@@ -759,7 +759,7 @@
                 "type": "boolean"
               },
               "strokes": {
-                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there.",
+                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. After an error, `completed` gives the number of full lines: continue from there.",
                 "items": {
                   "items": {
                     "type": "number"
@@ -2512,7 +2512,7 @@
           "name": "CompactContext"
         },
         {
-          "description": "Control this Mac with the Accessibility tree or mouse and keyboard input. Use the tree first: its elements have names. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
+          "description": "Control this Mac with the Accessibility tree first, then with mouse and keyboard input. To draw, obey the steps in `op`. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -2686,7 +2686,7 @@
                 "type": "array"
               },
               "op": {
-                "description": "For `mouse`: the operation (default `move`). `path` makes many lines in one operation. Use `down` only in a `batch` that also has the `up`.",
+                "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`. To draw:\n1. Push the key of the pen: this can open a panel.\n2. Then make a `screenshot`, and find the free canvas between each toolbar and panel. Keep each line in it.\n3. Draw one object in each `path`, with 10 to 30 lines. Do not open a color menu or a panel.\n4. Examine a `screenshot` after each `path`, then draw the next object.",
                 "enum": [
                   "move",
                   "click",
@@ -2747,7 +2747,7 @@
                 "type": "boolean"
               },
               "strokes": {
-                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there.",
+                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. After an error, `completed` gives the number of full lines: continue from there.",
                 "items": {
                   "items": {
                     "type": "number"

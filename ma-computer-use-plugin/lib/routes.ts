@@ -120,6 +120,8 @@ export interface ValidationOk {
 export interface ValidationErr {
   ok: false
   error: string
+  /** The strokes of a `path` that has no target, in screen points. */
+  noTarget?: number[][]
 }
 export type ValidationResult = ValidationOk | ValidationErr
 
@@ -376,6 +378,30 @@ function openError(body: Record<string, unknown>): string | null {
   return ok ? null : "open: url must start with http:// or https:// and have no spaces."
 }
 
+/** The operations of `mouse` that a model can give as the action by mistake. */
+const MOUSE_OPS: ReadonlySet<unknown> = new Set(
+  "move click doubleclick rightclick middleclick down up drag path scroll".split(" "),
+)
+
+/**
+ * Change the action `click` to `mouse` with the operation `click`. A model gives
+ * it frequently, and it has only one meaning. With a different `op` it stays the
+ * same, and is an error.
+ */
+function withMouseClick(input: Record<string, unknown>): Record<string, unknown> {
+  const isClick = input.action === "click" && (input.op ?? "click") === "click"
+  return isClick ? { ...input, action: "mouse", op: "click" } : input
+}
+
+/** True for an object that can be a step of a `batch`. */
+const isStep = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v)
+
+/** The end of an error for an unknown action: the correct call, when it is known. */
+function actionHint(action: string): string {
+  return MOUSE_OPS.has(action) ? `. Use the action \`mouse\` with \`op\` \`${action}\`.` : ""
+}
+
 /**
  * Validate the raw tool input. The tool takes `action` plus action-specific
  * params; we forward everything except `action` as the daemon body.
@@ -385,10 +411,11 @@ function openError(body: Record<string, unknown>): string | null {
  */
 export function validateToolInput(input: unknown, paths: PathContext = {}): ValidationResult {
   if (!input || typeof input !== "object") return { ok: false, error: "input must be an object" }
-  const o = input as Record<string, unknown>
+  const o = withMouseClick(input as Record<string, unknown>)
   const action = o.action
   if (typeof action !== "string") return { ok: false, error: "missing required 'action'" }
-  if (!isRoute(action)) return { ok: false, error: `unknown action '${action}'` }
+  if (!isRoute(action))
+    return { ok: false, error: `unknown action '${action}'${actionHint(action)}` }
 
   // Build the body from the remaining keys.
   const body: Record<string, unknown> = {}
@@ -522,7 +549,10 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       ]
       if (needsXY.includes(op)) {
         if (!NUM(body.x) || !NUM(body.y))
-          return { ok: false, error: `mouse ${op} requires numeric x and y` }
+          return {
+            ok: false,
+            error: `mouse ${op} requires numeric x and y${STR(body.el) ? ". For an `el`, use `perform` with `axAction` `AXPress`." : ""}`,
+          }
       }
       if (op === "drag" && (!NUM(body.toX) || !NUM(body.toY)))
         return { ok: false, error: "mouse drag requires numeric toX and toY" }
@@ -532,6 +562,9 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
         // The helper gets only screen points.
         for (const field of PATH_ONLY_FIELDS) delete body[field]
         body.strokes = path.strokes
+        // The helper gives these points more time than the points of the curve.
+        delete body.given
+        if (path.given) body.given = path.given
       }
       break
     }
@@ -595,13 +628,19 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       break
     }
     case "batch": {
-      const rawSeq = Array.isArray(body.sequence) ? body.sequence : null
+      const rawSeq = Array.isArray(body.sequence)
+        ? body.sequence.map((s) => (isStep(s) ? withMouseClick(s) : s))
+        : null
       if (!rawSeq || rawSeq.length === 0)
         return { ok: false, error: "batch requires a non-empty 'sequence' array of steps." }
       if (rawSeq.length > MAX_BATCH_STEPS)
-        return { ok: false, error: `batch supports at most ${MAX_BATCH_STEPS} steps.` }
+        return {
+          ok: false,
+          error: `batch has ${rawSeq.length} steps, and the maximum is ${MAX_BATCH_STEPS}. No step ran. Send the first ${MAX_BATCH_STEPS} steps, then the others in a new \`batch\`. For a drawing, put all the lines in one \`path\`.`,
+        }
       if (body.stopOnError !== undefined && typeof body.stopOnError !== "boolean")
         return { ok: false, error: "batch: stopOnError must be a boolean." }
+      body.sequence = rawSeq
       for (let i = 0; i < rawSeq.length; i++) {
         const step = rawSeq[i]
         if (!step || typeof step !== "object" || Array.isArray(step))
@@ -612,7 +651,10 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
         if (stepAction === "batch")
           return { ok: false, error: `batch step ${i} cannot nest 'batch'.` }
         if (!isRoute(stepAction))
-          return { ok: false, error: `batch step ${i} has unknown action '${stepAction}'.` }
+          return {
+            ok: false,
+            error: `batch step ${i} has unknown action '${stepAction}'${actionHint(stepAction) || "."}`,
+          }
         const keyError = stepKeyError(step as Record<string, unknown>)
         if (keyError) return { ok: false, error: `batch step ${i} ${keyError}` }
       }

@@ -288,7 +288,7 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           type: "array",
           items: { type: "array", items: { type: "number" } },
           description:
-            "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there.",
+            "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. After an error, `completed` gives the number of full lines: continue from there.",
         },
       },
       {

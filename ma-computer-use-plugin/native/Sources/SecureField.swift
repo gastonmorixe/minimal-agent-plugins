@@ -372,6 +372,7 @@ enum SecureField {
         if body["text"] != nil { out["text"] = logRedacted }
         for name in ["value", "valueContains", "url"] where body[name] != nil { out[name] = logRedacted }
         // The drawing of the agent: only the counts.
+        out["given"] = nil
         if let strokes = body["strokes"] {
             let list = strokes as? [Any] ?? []
             out["strokes"] = list.count

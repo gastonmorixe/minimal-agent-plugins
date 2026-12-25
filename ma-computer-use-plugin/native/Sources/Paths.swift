@@ -103,6 +103,15 @@ enum Paths {
         return Int(Bridge.defaultTimeout * 1000)
     }
 
+    /// The pause after a given point of a `path`, in microseconds. For a live test,
+    /// `CUD_PATH_PAUSE_MS` (8 to 50) changes it, but only with a `CUD_SOCK` that is not
+    /// the shared socket. The time plan reads the same value.
+    static func pathPointPause(env: [String: String] = ProcessInfo.processInfo.environment) -> useconds_t {
+        guard socketPath(env: env) != socketPath(env: [:]),
+              let ms = env["CUD_PATH_PAUSE_MS"].flatMap(useconds_t.init), (8...50).contains(ms) else { return 20_000 }
+        return ms * 1000
+    }
+
     /// Idle exit threshold in ms (`CUD_IDLE_MS`, default 600_000 ms).
     /// `explicit` is true when `CUD_IDLE_MS` is set to a positive integer.
     static func idleTimeoutMs(env: [String: String] = ProcessInfo.processInfo.environment) -> (ms: Int64, explicit: Bool) {

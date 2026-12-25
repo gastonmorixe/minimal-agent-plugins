@@ -84,8 +84,19 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   refuses a plan that does not fit in the window or in the time before the first stroke.
   It checks the window and password fields before each stroke, and stops when the user is
   active. The result gives the number of completed strokes, also after a stop.
-  `helperVersion` is `14`. Not proven: if an app such as Excalidraw gets each point with
-  the pause of 8 ms. The live test is not complete.
+  It came with helper 14, which lost points in its live test: see "Fixed" for helper 15.
+- **`Computer` tells the model how to draw, and refuses a stroke that starts on a tool**
+  (`ma-computer-use-plugin`). Not live tested with this code. No change of the helper.
+  1. The `op` text has the steps: the pen key, a screenshot, the free canvas, one object in each
+     `path`, and a look after each one.
+  2. A `path` whose stroke starts on a control or in a panel draws nothing and gives
+     `path_starts_on_control`, with the stroke indexes and `freeArea`. When the check could not
+     run, the path runs and the result has `startCheck`. Known limit: a control that is not in the
+     Accessibility tree is not found.
+  3. Each stroke end gets 9 small steps and each sharp corner 3, because Excalidraw smooths the
+     pointer and cut them. A plan of more than 20 s gets fewer steps, so it still fits in the time.
+  4. A `path` with no target names the front window at its points. The action `click` runs as
+     `mouse` with `op: "click"`. A `batch` with more than 20 steps tells what to do.
 
 - **`Computer` can start an app and open a page** (`ma-computer-use-plugin`). `open` takes
   `bundleId`, `url` or both, waits for a window that answers, and gives its `windowId`
@@ -146,11 +157,12 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   as before. On a synthetic tree of 459 nodes, the list has about 2,700 characters,
   and the JSON 105,000. `find` by title also matches the description, and the help of
   an element with no other label. `matchedBy` says which one agreed.
-- **The helper version is now 14** (`ma-computer-use-plugin`). Versions 10 to 13 were
-  never installed alone, so 14 is the first version for installation after 9. Its offline
-  checks passed. Its live test is not complete. In the first live test of 10, 10 of 12 cases
-  passed, one case had a wrong expectation and one did not run. The version 9 control did
-  not run. From source, run
+- **The helper version is now 15** (`ma-computer-use-plugin`). Versions 10 to 13 were
+  never installed alone. Live test of 14, 2026-12-24, 20:01 to 20:05 EST: a held Fn key
+  and the stop on a mouse movement passed (button up after 11 ms), and 13 of 13 password
+  cases passed. The version 9 control failed, as it must. No picture proves the text of the
+  status badge. `path` lost 31 of 120 points in a test window and 35 of 120 in Excalidraw.
+  Version 15 changes the timing of `path`, and it has no live test yet. From source, run
   `bun run bin/cud.ts build --if-needed`. The next `Computer` call then replaces an
   older helper.
 - **The kill switch error tells the agent to ask the user**
@@ -188,6 +200,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   file and renamed, so another session that shows the jobs gets the old list or the new one.
   Not fixed: two processes with one session id can still lose records, or use one job id two
   times.
+- **`Computer` `path` gives each point more time** (`ma-computer-use-plugin`). Helper 14
+  waited 8 ms after each point, and apps lost about a quarter of the points. The probable
+  cause, not proven: moves that come in one frame are joined. Now the pause is 20 ms after each
+  point that the model gave, and 8 ms after a point that `curve` adds. The time plan uses the
+  same pauses, so fewer strokes fit in one call: 60 strokes of 12 points need 17.4 s, and
+  9.5 s before (calculated). In a long stroke, the helper checks the window after each 11
+  moves, about as often in time as before. `helperVersion` is `15`. Not live tested.
 - `17:45:59 -0500` **The status file of a background job is never half written**
   (`ma-background-plugin`). The runner now writes a temporary file in the same folder and
   renames it. Before, it wrote into the file, so a reader could find it empty. This failed

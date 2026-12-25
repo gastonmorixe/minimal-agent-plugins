@@ -18,6 +18,7 @@ import {
   type InputSessionDeps,
   isInputStop,
 } from "./input-session.ts"
+import { pathTargetHint } from "./path-target.ts"
 import {
   compactText,
   errorBody,
@@ -34,6 +35,7 @@ import {
   isMutatingRequest,
   type PathContext,
   type Route,
+  type ValidationResult,
   validateToolInput,
 } from "./routes.ts"
 import type { ToolAttachment } from "./types.ts"
@@ -620,6 +622,8 @@ export interface BatchStepSummary {
   held?: unknown[]
   /** The full warning of the helper, because `summary` cuts it. */
   warning?: string
+  /** The check of the starts of a `path` did not run (lib/path-start.ts). */
+  startCheck?: string
   el?: string
   /** The helper could not check for a password field. The other fields of the body come with it. */
   focusUnknown?: boolean
@@ -766,9 +770,13 @@ async function runSteps(
     const rawAction = typeof rawStep.action === "string" ? rawStep.action : "unknown"
 
     const resolved = resolveStepRefs(rawStep, rawBodies, moved)
-    const v = resolved.ok ? validateToolInput(resolved.resolved, deps.paths) : resolved
+    const v: ValidationResult = resolved.ok
+      ? validateToolInput(resolved.resolved, deps.paths)
+      : resolved
     if (!v.ok || v.route === "batch") {
-      const msg = !v.ok ? v.error : "nested batch is not allowed"
+      const msg = v.ok
+        ? "nested batch is not allowed"
+        : `${v.error}${await pathTargetHint(v.noTarget, deps.socketFetch, deps.signal)}`
       addFailure(i, rawAction, msg)
       lastBody = { error: `step ${i} (${rawAction}): ${msg}` }
       rawBodies.push(FAILED_STEP)
@@ -839,7 +847,7 @@ async function runSteps(
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
     const matchedBy = !stepErr ? primaryMatchedBy(stepBody) : undefined
     const held = stepErr ? asRecord(stepBody)?.held : undefined
-    const { warning, error } = asRecord(stepBody) ?? {}
+    const { warning, error, startCheck } = asRecord(stepBody) ?? {}
     const summary: BatchStepSummary = {
       ...focusUnknownFields(stepBody),
       index: i,
@@ -849,6 +857,7 @@ async function runSteps(
       ...(stepErr ? { error: String(asRecord(stepBody)?.error) } : {}),
       ...(Array.isArray(held) ? { held } : {}),
       ...(typeof warning === "string" && warning !== error ? { warning } : {}),
+      ...(typeof startCheck === "string" ? { startCheck } : {}),
       ...(el !== undefined ? { el } : {}),
       ...(matchedBy ? { matchedBy } : {}),
       ...(shot?.warning !== undefined ? { imageWarning: shot.warning } : {}),

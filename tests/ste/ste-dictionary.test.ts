@@ -309,11 +309,11 @@ describe("allow lists are pinned (REVIEW-C2 D3)", () => {
   const data = readDictionaryData()
   test("technical nouns", () => {
     const words = data.technicalNouns.map((e) => e.word)
-    expect([words.length, fingerprint(words)]).toEqual([268, "ad0377cd322efe5d"])
+    expect([words.length, fingerprint(words)]).toEqual([271, "06a956c2aacb185b"])
   })
   test("technical verbs", () => {
     const words = data.technicalVerbs.map((e) => e.word)
-    expect([words.length, fingerprint(words)]).toEqual([24, "7824b9f909dfcd6b"])
+    expect([words.length, fingerprint(words)]).toEqual([25, "048444afe7d7ff49"])
   })
   test("compounds", () => {
     const words = data.compounds.map((e) => e.word)

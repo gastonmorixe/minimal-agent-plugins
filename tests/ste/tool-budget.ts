@@ -88,7 +88,7 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  * 2026-12-23 Computer P0-3 (`wait`, `batch`, `sequence`, `stopOnError`, `for`,
  * `timeoutMs`, `pollMs`, `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
  */
-export const TOOL_BLOCK_WORDS = 7883
+export const TOOL_BLOCK_WORDS = 7928
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -118,7 +118,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   CloudPush: 65,
   CloudStatus: 58,
   CompactContext: 162,
-  Computer: 1085,
+  Computer: 1130,
   DiffViewerShowDiff: 111,
   Edit: 24,
   Fetch: 439,
@@ -489,6 +489,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "the `path` operation of `mouse`: `strokes`, `box`, `view` and `curve`, the rule to put many lines in one operation, and the `completed` count after an error (973 to 1085)",
   },
+  {
+    tool: "Computer",
+    from: 647,
+    to: 1130,
+    date: "2026-12-24",
+    reason:
+      "the steps of a drawing in `op`: push the key of the pen, find the free canvas, draw one object in each `path`, no color menu. With no steps, a model used 37 rounds and drew nothing (1085 to 1130, after a cut of repeated text)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -598,6 +606,12 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-12-24",
     reason:
       "Computer 973 to 1085 (+112 words: the `path` operation with `strokes`, `box`, `view` and `curve`). See the RAISES row",
+  },
+  {
+    from: 6842,
+    to: 7928,
+    date: "2026-12-24",
+    reason: "Computer 1085 to 1130 (+45 words: the steps of a drawing in `op`). See the RAISES row",
   },
 ]
 

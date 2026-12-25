@@ -74,6 +74,7 @@ import {
 import { goodStamp } from "../lib/helper-stamp.ts"
 import { END_SESSION_TIMEOUT_MS } from "../lib/input-session.ts"
 import { buildHint, isSourceCheckout, missingHelperText } from "../lib/missing-helper.ts"
+import { pathTargetHint, withPathStart } from "../lib/path-start.ts"
 import { logPath, socketPath, spawnLockPath, supportDir } from "../lib/paths.ts"
 import {
   type DraftResult,
@@ -512,7 +513,6 @@ async function runCall(
   const env = deps.env ?? process.env
   const sock = socketPath(env)
   const daemonLog = logPath(env)
-  const lockFile = spawnLockPath(env)
 
   if (ctx.abort?.aborted) {
     return abortedResult(ctx.abort, sock, trigger)
@@ -522,7 +522,7 @@ async function runCall(
   if (!v.ok) {
     return {
       kind: "tool_result",
-      content: `Computer: ${v.error}`,
+      content: `Computer: ${v.error}${await pathTargetHint(v.noTarget, deps.socketFetch ?? makeBunSocketFetch(sock), ctx.abort)}`,
       is_error: true,
       displayHeader: red("invalid input"),
       display: dim(v.error),
@@ -591,7 +591,7 @@ async function runCall(
   } else {
     up = await (deps.ensure ?? ensureDaemon)({
       sock,
-      lockPath: lockFile,
+      lockPath: spawnLockPath(env),
       probe,
       spawn: () => doSpawn(bin),
       logPath: daemonLog,
@@ -664,7 +664,7 @@ async function runCall(
     return res
   }
   // The second guard for an older helper: also a request that the check above missed.
-  const socketFetch = up.ok ? trackedFetch : readsOnly(trackedFetch, up.error)
+  const socketFetch = withPathStart(up.ok ? trackedFetch : readsOnly(trackedFetch, up.error))
 
   /**
    * End the input session of a batch. It uses `rawFetch` with no abort signal,

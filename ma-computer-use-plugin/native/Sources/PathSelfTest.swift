@@ -34,6 +34,7 @@ extension SelfTest {
         pathCursorChecks()
         pathPointerChecks()
         pathReadTimeChecks()
+        pathPauseChecks()
     }
 
     private static func badPathChecks() {
@@ -52,6 +53,12 @@ extension SelfTest {
             (path([line, [1, 2]]), "stroke 1 needs 2 points"),
             (path([line, [1, 1, 5000, 1]]), "stroke 1, point 1 must be on-screen"),
             (path(Array(repeating: line, count: PathPlan.maxStrokes + 1)), "strokes maximum"),
+            (path([line], ["given": 1]), "given must have"),
+            (path([line], ["given": [[0, 1], [0, 1]]]), "given must have"),
+            (path([line, line], ["given": [[0, 1], [0, 2]]]), "given must have"),
+            (path([line], ["given": [[-1]]]), "given must have"),
+            (path([line], ["given": [[0.5]]]), "given must have"),
+            (path([line], ["given": [[true]]]), "given must have"),
         ]
         for (body, text) in bad {
             let rig = RouteRig()
@@ -384,13 +391,17 @@ extension SelfTest {
     }
 
     private static func pathTimeChecks() {
-        // 10 ms, 2 moves of 8 + 2 ms, and 8 ms.
-        check(abs(PathPlan.strokeTime(3) - 0.038) < 0.000_1, "path: the planned time of a stroke")
-        check(abs(PathPlan.strokeTime(27) - PathPlan.strokeTime(26) - 0.02) < 0.000_1, "path: the plan has the checks of a long stroke")
-        let one = PathPlan.checkTime + PathPlan.strokeTime(3)
-        check(PathPlan.strokesThatFit([3, 3, 3], seconds: 3 * one) == 3
-              && PathPlan.strokesThatFit([3, 3, 3], seconds: 3 * one - 0.001) == 2
-              && PathPlan.strokesThatFit([3], seconds: 0) == 0 && PathPlan.strokesThatFit([], seconds: 0) == 0,
+        func plain(_ count: Int) -> PathStroke { PathStroke(points: Array(repeating: .zero, count: count)) }
+        // 10 ms, 2 moves of 20 + 2 ms, and 8 ms.
+        check(abs(PathPlan.strokeTime(plain(3)) - 0.062) < 0.000_1, "path: the planned time of a stroke")
+        let long = InputService.strokeCheckInterval + 2
+        check(abs(PathPlan.strokeTime(plain(long)) - PathPlan.strokeTime(plain(long - 1)) - 0.032) < 0.000_1,
+              "path: the plan has the checks of a long stroke")
+        let one = PathPlan.checkTime + PathPlan.strokeTime(plain(3))
+        let same = [plain(3), plain(3), plain(3)]
+        check(PathPlan.strokesThatFit(same, seconds: 3 * one) == 3
+              && PathPlan.strokesThatFit(same, seconds: 3 * one - 0.001) == 2
+              && PathPlan.strokesThatFit([plain(3)], seconds: 0) == 0 && PathPlan.strokesThatFit([], seconds: 0) == 0,
               "path: the count of strokes that fit")
 
         // 1.5 s, minus the margin of 1 s and the quiet wait of 0.4 s.
@@ -400,11 +411,11 @@ extension SelfTest {
               && r.body["completed"] as? Int == 0 && (r.body["error"] as? String)?.contains("only 1 of 3 strokes fit") == true
               && short.mouse.isEmpty, "path: a plan that does not fit draws nothing: \(r.body)")
         // A plan that is longer than each session gets the count, not a display error.
-        let long = RouteRig()
+        let tooLong = RouteRig()
         let huge = Array(repeating: Array(repeating: 5.0, count: 400), count: 100)
-        let h = long.send("mouse", path(huge))
+        let h = tooLong.send("mouse", path(huge))
         check(h.body["code"] as? String == "path_too_long_for_time" && (1..<100).contains(h.body["fits"] as? Int ?? 0)
-              && long.mouse.isEmpty, "path: a very long plan gives the count that fits")
+              && tooLong.mouse.isEmpty, "path: a very long plan gives the count that fits")
         // The checks take longer than planned.
         let slow = RouteRig()
         // Less than `InputCall.pointTime`, which has its own error.
@@ -428,8 +439,65 @@ extension SelfTest {
         let id = sixty.open()
         let start = sixty.now
         let done = sixty.send("mouse", path(Array(repeating: stroke, count: 60), ["inputSession": id]))
-        let planned = 60 * (PathPlan.checkTime + PathPlan.strokeTime(12))
-        check(done.body["completed"] as? Int == 60 && abs(sixty.now - start - 6.36) < 0.001 && abs(planned - 9.48) < 0.001,
+        let planned = 60 * (PathPlan.checkTime + PathPlan.strokeTime(plain(12)))
+        check(done.body["completed"] as? Int == 60 && abs(sixty.now - start - 14.28) < 0.001 && abs(planned - 17.4) < 0.001,
               "path: 60 strokes of 12 points: \(sixty.now - start) s of pauses, \(planned) s planned")
+    }
+
+    /// No given point is lost: the next event comes more than one frame of 60 Hz later.
+    private static func pathPauseChecks() {
+        let frame = 1.0 / 60
+        /// Draw, and give the time from each event to the next one of its stroke, in ms.
+        func gaps(_ body: [String: Any]) -> (gaps: [Int], pauses: TimeInterval, status: Int) {
+            let rig = RouteRig()
+            var times: [TimeInterval] = []
+            rig.onMouse = { [unowned rig] in times.append(rig.now) }
+            // The up of a stroke has no hook, so read the clock at the release.
+            let up = rig.strokeOut.up
+            rig.strokeOut.up = { [unowned rig] p, call in
+                times.append(rig.now)
+                return up(p, call)
+            }
+            let id = rig.open()
+            let start = rig.now
+            let r = rig.send("mouse", body.merging(["inputSession": id]) { a, _ in a })
+            return (zip(times.dropFirst(), times).map { Int((($0 - $1) * 1000).rounded()) }, rig.now - start, r.status)
+        }
+        // A down, 3 moves and an up.
+        let all = gaps(path([line(4)]))
+        check(all.status == 200 && all.gaps == [10, 20, 20, 20] && all.gaps.dropFirst().allSatisfy { Double($0) / 1000 > frame },
+              "path: each given point has more than one frame: \(all.gaps)")
+        // The points 1, 2 and 4 come from the curve.
+        let curve = gaps(path([line(7)], ["given": [[0, 3, 5, 6]]]))
+        check(curve.status == 200 && curve.gaps == [10, 8, 8, 20, 8, 20, 20], "path: an added point is faster: \(curve.gaps)")
+        // The last point is the end of the line, also when the list does not have it.
+        check(gaps(path([line(3)], ["given": [[0]]])).gaps == [10, 8, 20], "path: the last point has the long pause")
+
+        // The plan has the same pauses as the drawing, plus only its budgets.
+        for (strokes, given) in [([12], nil), ([2, 40, 7], nil), ([30, 5], [[0, 9, 18, 29], [0, 4]])] as [([Int], [[Int]]?)] {
+            let real = gaps(path(strokes.map(line), given.map { ["given": $0] } ?? [:]))
+            var planned: TimeInterval = 0
+            for (i, count) in strokes.enumerated() {
+                let points = Array(repeating: CGPoint.zero, count: count)
+                planned += PathPlan.strokeTime(PathStroke(points: points, given: given.map { Set($0[i]) }))
+                    - Double(count - 1) * PathPlan.moveTime
+                    - Double((count - 2) / InputService.strokeCheckInterval) * PathPlan.windowCheckTime
+            }
+            check(real.status == 200 && abs(real.pauses - planned) < 0.000_01,
+                  "path: the pauses of the plan and of the drawing agree: \(planned) s, \(real.pauses) s")
+        }
+
+        // Only a helper with its own socket reads the test value, and only in its limits.
+        let own = "/private/x.sock"
+        let cases: [([String: String], useconds_t)] = [
+            ([:], 20_000), (["CUD_PATH_PAUSE_MS": "25"], 20_000), (["CUD_SOCK": own], 20_000),
+            (["CUD_SOCK": Paths.socketPath(env: [:]), "CUD_PATH_PAUSE_MS": "25"], 20_000),
+            (["CUD_SOCK": own, "CUD_PATH_PAUSE_MS": "25"], 25_000), (["CUD_SOCK": own, "CUD_PATH_PAUSE_MS": "17"], 17_000),
+            (["CUD_SOCK": own, "CUD_PATH_PAUSE_MS": "7"], 20_000), (["CUD_SOCK": own, "CUD_PATH_PAUSE_MS": "51"], 20_000),
+            (["CUD_SOCK": own, "CUD_PATH_PAUSE_MS": "x"], 20_000),
+        ]
+        for (env, want) in cases {
+            check(Paths.pathPointPause(env: env) == want, "path: the pause for \(env.keys.sorted()) is \(want)")
+        }
     }
 }

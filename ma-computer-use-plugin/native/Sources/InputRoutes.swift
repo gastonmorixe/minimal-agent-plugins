@@ -13,7 +13,7 @@ enum InputRequest {
     case down(at: CGPoint, button: CGMouseButton)
     case up(at: CGPoint)
     case drag(from: CGPoint, to: CGPoint, button: CGMouseButton, steps: Int)
-    case path(strokes: [[CGPoint]], button: CGMouseButton)
+    case path(strokes: [PathStroke], button: CGMouseButton)
     case scroll(dy: Int32, dx: Int32, at: CGPoint?)
     case type(String)
     case key(code: CGKeyCode, flags: CGEventFlags, holdMs: Int)
@@ -67,7 +67,7 @@ enum InputRequest {
         case .move(let p), .click(let p, _, _), .down(let p, _), .up(let p): return (p, p)
         case let .drag(from, to, _, _): return (from, to)
         // `runPath` tells the end of each stroke.
-        case let .path(strokes, _): return (strokes.first?.first, nil)
+        case let .path(strokes, _): return (strokes.first?.points.first, nil)
         // No start: `moving` must not come between two scroll steps.
         case .scroll(_, _, let p): return (nil, p)
         default: return (nil, nil)
@@ -142,7 +142,7 @@ struct InputEffects {
     var windowFrame: (inout AXService.InputTarget, _ limit: TimeInterval?) -> CGRect?
     /// Draw one stroke of a `path`: down, moves, up.
     /// - goesOn: false ends a long stroke, with the button up.
-    var stroke: ([CGPoint], CGMouseButton, InputCall, _ goesOn: () -> Bool) -> InputService.Outcome
+    var stroke: (PathStroke, CGMouseButton, InputCall, _ goesOn: () -> Bool) -> InputService.Outcome
     /// Run all strokes of a `path`, then put the pointer of the user back.
     /// - trail: each point where the agent can have left the pointer.
     var aroundPath: (_ call: InputCall, _ trail: () -> [CGPoint], _ run: () -> InputService.Outcome) -> InputService.Outcome

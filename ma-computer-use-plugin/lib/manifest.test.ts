@@ -92,11 +92,19 @@ describe("the Computer manifest", () => {
     expect(text("action")).toContain("It gives `pid` and usually `windowId`.")
     expect(text("windowId")).toContain("For `open`, `ok:true` can have `front:false`")
     expect(text("url")).toContain('`page:"new"` shows only a UI change')
-    // A drawing: many strokes in one call, then one look.
+    // A drawing: the free canvas, the pen, the full scene in large calls, then a look.
+    expect(tool.description).toContain("To draw, obey the steps in `op`.")
+    expect(text("op")).toContain(
+      "Then make a `screenshot`, and find the free canvas between each toolbar and panel",
+    )
+    expect(text("op")).toContain("1. Push the key of the pen")
+    expect(text("op")).toContain("one object in each `path`, with 10 to 30 lines")
+    expect(text("op")).toContain("Do not open a color menu or a panel")
+    expect(text("op")).toContain(
+      "Examine a `screenshot` after each `path`, then draw the next object.",
+    )
     expect(props.op?.enum).toContain("path")
     expect(text("strokes")).toContain(`1 to ${MAX_PATH_STROKES} lines`)
-    expect(text("strokes")).toContain("Put many lines in one operation")
-    expect(text("strokes")).toContain("make a `screenshot` the last step of the `batch`")
     expect(text("strokes")).toContain("`completed`")
     for (const name of PATH_ONLY_FIELDS) expect(text(name)).toContain("For `path`")
     // Facts that a shorter text must not lose.

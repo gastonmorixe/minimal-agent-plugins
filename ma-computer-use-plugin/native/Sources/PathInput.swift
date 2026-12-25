@@ -9,6 +9,20 @@ import Foundation
 // checks of the window, the element and the time, and each event has the
 // checkpoint of `InputService`. No text and no log line has a point.
 
+/// One stroke of a `path`, in screen points.
+struct PathStroke {
+    var points: [CGPoint]
+    /// The indexes of the points that the model gave. Nil: all of them. The others come
+    /// from the curve.
+    var given: Set<Int>?
+
+    /// The pause after the move to point `i`, in microseconds. The up comes after the last
+    /// point, which is the end of the line, so that point always has the long pause.
+    func pause(after i: Int) -> useconds_t {
+        i == points.count - 1 || given?.contains(i) ?? true ? InputService.pathPointPause : InputService.curvePointPause
+    }
+}
+
 /// The time plan of a `path`. Pure.
 enum PathPlan {
     /// The most strokes of one request. `MAX_PATH_STROKES` in lib/strokes.ts.
@@ -29,30 +43,32 @@ enum PathPlan {
     /// stroke ends.
     static let windowCheckLimit: TimeInterval = 0.25
 
-    /// The planned time of one stroke with `count` points, with no checks.
-    static func strokeTime(_ count: Int) -> TimeInterval {
-        let pause = Double(InputService.pathPointPause) / 1_000_000
-        let press = Double(InputService.pressPause) / 1_000_000
+    /// The planned time of one stroke, with the pauses of `InputService.stroke` and with
+    /// no checks before the press.
+    static func strokeTime(_ stroke: PathStroke) -> TimeInterval {
+        let count = stroke.points.count
+        let moves = stroke.points.indices.dropFirst()
+        // One pause comes after the down, and one after the up.
+        let pauses = moves.reduce(InputService.pressPause + InputService.curvePointPause) { $0 + stroke.pause(after: $1) }
         let checks = Double(max(0, count - 2) / InputService.strokeCheckInterval) * windowCheckTime
-        // One pause comes after the up.
-        return press + Double(max(0, count - 1)) * (pause + moveTime) + checks + pause
+        return Double(pauses) / 1_000_000 + Double(moves.count) * moveTime + checks
     }
 
     /// The number of strokes, from the first one, that fit in `seconds`.
-    static func strokesThatFit(_ counts: [Int], seconds: TimeInterval) -> Int {
+    static func strokesThatFit(_ strokes: [PathStroke], seconds: TimeInterval) -> Int {
         var used: TimeInterval = 0
-        for (i, count) in counts.enumerated() {
-            used += checkTime + strokeTime(count)
+        for (i, stroke) in strokes.enumerated() {
+            used += checkTime + strokeTime(stroke)
             // The small part is for the rounding of the sum.
             if used > seconds + 0.000_001 { return i }
         }
-        return counts.count
+        return strokes.count
     }
 
     /// A point outside `frame`, as the index of its stroke and of the point.
-    static func outside(_ strokes: [[CGPoint]], _ frame: CGRect) -> (stroke: Int, point: Int)? {
-        for (i, points) in strokes.enumerated() {
-            if let p = points.firstIndex(where: { !frame.contains($0) }) { return (i, p) }
+    static func outside(_ strokes: [PathStroke], _ frame: CGRect) -> (stroke: Int, point: Int)? {
+        for (i, stroke) in strokes.enumerated() {
+            if let p = stroke.points.firstIndex(where: { !frame.contains($0) }) { return (i, p) }
         }
         return nil
     }
@@ -71,20 +87,33 @@ extension Router {
         guard list.count <= PathPlan.maxStrokes else {
             return .bad("mouse path accepts \(PathPlan.maxStrokes) strokes maximum")
         }
-        var strokes: [[CGPoint]] = []
+        var strokes: [PathStroke] = []
         for (i, item) in list.enumerated() {
             guard let flat = item as? [Any] else { return .bad("stroke \(i) must be a flat list of numbers") }
             let numbers = flat.compactMap(finiteNumber)
             guard numbers.count == flat.count else { return .bad("stroke \(i) has a value that is not a finite number") }
             guard numbers.count % 2 == 0 else { return .bad("stroke \(i) has a point with no y") }
             guard numbers.count >= 4 else { return .bad("stroke \(i) needs 2 points or more") }
-            strokes.append(stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) })
+            let points = stride(from: 0, to: numbers.count, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
+            strokes.append(PathStroke(points: points))
+        }
+        // Only for a curve: the points that need the long pause.
+        if let value = body.any("given") {
+            let lists = value as? [Any] ?? []
+            guard lists.count == strokes.count else { return .bad("given must have one list of indexes for each stroke") }
+            for (i, item) in lists.enumerated() {
+                let indexes = (item as? [Any])?.map { finiteNumber($0).flatMap(Int.init(exactly:)) } ?? [nil]
+                guard indexes.allSatisfy({ $0.map(strokes[i].points.indices.contains) ?? false }) else {
+                    return .bad("given must have only indexes of points: see stroke \(i)")
+                }
+                strokes[i].given = Set(indexes.compactMap { $0 })
+            }
         }
         // A plan longer than a session is refused for its time later. So do not ask
         // macOS for the displays of each point after that limit.
-        let possible = PathPlan.strokesThatFit(strokes.map(\.count), seconds: InputSessionStore.maxAge)
-        for (i, points) in strokes.prefix(possible).enumerated() {
-            if let p = points.firstIndex(where: { clamp($0) == nil }) {
+        let possible = PathPlan.strokesThatFit(strokes, seconds: InputSessionStore.maxAge)
+        for (i, stroke) in strokes.prefix(possible).enumerated() {
+            if let p = stroke.points.firstIndex(where: { clamp($0) == nil }) {
                 return .bad("stroke \(i), point \(p) must be on-screen")
             }
         }
@@ -101,7 +130,7 @@ extension Router {
 
     /// Draw the strokes. The caller activated the target. After a stop of the call,
     /// `handleInput` sends the stop, with `total` and `partial` of this reply.
-    static func runPath(_ strokes: [[CGPoint]], button: CGMouseButton, target: AXService.InputTarget?,
+    static func runPath(_ strokes: [PathStroke], button: CGMouseButton, target: AXService.InputTarget?,
                         call: InputCall, effects: InputEffects) -> (reply: Reply, completed: Int) {
         let total = strokes.count
         var completed = 0
@@ -130,7 +159,7 @@ extension Router {
             return (refusal(409, "point_not_in_window",
                             "stroke \(bad.stroke), point \(bad.point) is outside the target window; nothing was drawn"), 0)
         }
-        let fits = PathPlan.strokesThatFit(strokes.map(\.count), seconds: call.secondsLeft())
+        let fits = PathPlan.strokesThatFit(strokes, seconds: call.secondsLeft())
         if fits < total {
             return (refusal(400, "path_too_long_for_time",
                             "only \(fits) of \(total) strokes fit in the time that remains; nothing was drawn. "
@@ -154,7 +183,8 @@ extension Router {
             return nil
         }
         /// The checks immediately before the press of one stroke.
-        func check(_ points: [CGPoint]) -> Reply? {
+        func check(_ stroke: PathStroke) -> Reply? {
+            let points = stroke.points
             if let changed = windowRefusal() { return changed }
             // Each stroke has its own time for these reads, as one click.
             call.restartPointTime()
@@ -169,7 +199,7 @@ extension Router {
                                "stroke \(completed) starts on a secure (password) field; \(progress())")
             }
             // The checks can take longer than planned.
-            guard call.secondsLeft() >= PathPlan.strokeTime(points.count) else {
+            guard call.secondsLeft() >= PathPlan.strokeTime(stroke) else {
                 return refusal(409, "path_too_long_for_time", "the time of the request ended; \(progress())")
             }
             // As for a click: the password check possibly got no answer.
@@ -185,9 +215,10 @@ extension Router {
         /// The end of the last full stroke, and the points of a stroke that did not end.
         var trail: [CGPoint] = []
         let outcome = effects.aroundPath(call, { trail }) {
-            for points in strokes {
+            for stroke in strokes {
+                let points = stroke.points
                 guard call.checkpoint() == nil else { break }
-                if let reply = check(points) {
+                if let reply = check(stroke) {
                     // An active user wins over a window that the user moved.
                     _ = call.checkpoint()
                     refused = reply
@@ -196,7 +227,7 @@ extension Router {
                 // Not after an act of the user, or "Paused" would change to "on".
                 call.unlessHumanActive { effects.cursor(.begin(.drawing, at: points.last)) }
                 trail += points
-                let drawn = effects.stroke(points, button, call) {
+                let drawn = effects.stroke(stroke, button, call) {
                     partial = true
                     // A slow app must not keep the button down until the client stops to wait.
                     refused = call.secondsLeft() > 0 ? windowRefusal(limit: PathPlan.windowCheckLimit)

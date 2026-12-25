@@ -144,7 +144,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `14`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `15`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -241,22 +241,57 @@ is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
 2. `curve: true` gives a smooth curve through the points. The plugin calculates it and adds
    points where the curve bends, so the drawing takes more time.
 3. `windowId` or `pid` is necessary. With only a `pid`, the focused window of the app is the target.
+   With none, nothing is drawn, and the error names the front window at the points. The plugin does
+   not fill it in, because a different window can be in front now.
 4. The helper refuses the full plan before the first stroke when a point is outside the window
    (`point_not_in_window`), or when the time is too short (`path_too_long_for_time`, with `fits`).
 5. The result gives `completed` and `total`, also after a stop. `partial: true` means that a part
    of the next stroke is drawn too. After a stop the button is up.
 6. Before each stroke, the helper checks the kill switch, the front app, the window frame, the
    element at the first point and the time that remains. In a long stroke it checks the app and
-   the window again after each 25 moves, and it stops when the window gives no answer in 0.25 s or
+   the window again after each 11 moves, and it stops when the window gives no answer in 0.25 s or
    the time ends. `window_changed` means that the window moved, closed or
    lost its place. A stroke that starts on a password field gives `secure_field`.
 7. One `path` is one entry of the rate limit, the same as one `drag` or one `type`.
 8. The action log has the number of strokes and points, not the points.
 
+Before the first stroke, the plugin reads the controls of the window (`lib/path-start.ts`):
+
+1. When a stroke starts on or near a control, or in a panel, nothing is drawn. The error
+   `path_starts_on_control` has the stroke indexes and, when the tree is complete, `freeArea`. With
+   one open dialog, `freeArea` is in it when all starts are in it. If not, or with two open
+   dialogs, there is none.
+2. A panel is 3 rows of controls or more, one below the other, 250 points wide or less. A dialog is
+   not a control, so a drawing can start in it. For such a start, only the controls of that dialog
+   and all menu items of the window count, not the rest of the page behind it.
+3. For a start on a control on purpose, for example on a slider, use `drag`, or `down`, `move` and
+   `up` in a `batch`. They have no such check, and keep the checks of the helper.
+4. With only a `pid`, it reads the window of the app that is in front at the starts. The helper
+   draws in the focused window, and refuses a start that a different window covers.
+5. The check never stops a drawing because it could not run. Then the result has `startCheck`, for
+   example when the app gives no answer in 1 s, or when the starts are in two windows. A `batch` has
+   one read only, so there it also comes when windows of the app overlap at a start.
+6. It does not find a panel or a button that is not in the Accessibility tree, or a popover
+   above a dialog when it is smaller than 100 x 100 or has no dialog role.
+
+The plugin also adds small steps of 1 or 2 points (`SETTLE_STEPS`), because a drawing app that smooths
+the pointer cuts ends and corners: 9 at the end of each stroke, and 3 at each corner of 45 degrees or
+more. They get the 8 ms pause. When the time plan is more than 20 s, corners get no steps, and then
+ends get none.
+
 Known limits: the helper checks only the first point of a stroke for a cover or a password field,
 so start with a small call and look at a screenshot.
-The pause between points is 8 ms (`InputService.pathPointPause`). An app that reads one move for
-each frame can lose points at this speed. The live test is not complete.
+
+The pause after each given point is 20 ms (`InputService.pathPointPause`), more than one frame at
+60 Hz. The pause after a point that `curve` adds is 8 ms (`curvePointPause`), because a lost one
+changes the line by a small distance only. So 60 strokes of 12 points take about 14.3 s of
+pauses, and the time plan needs 17.4 s (calculated). For a live test, `CUD_PATH_PAUSE_MS` (8 to
+50) changes the first pause, only in a helper with its own `CUD_SOCK`.
+
+Live test of helper 14, 2026-12-24, 20:01 to 20:05 EST, with 8 ms after each point: `path` lost
+31 of 120 points in a test window and 35 of 120 in Excalidraw. The stop passed: the button came
+up 11 ms after the first mouse movement. Helper 15 has the longer pause. It has no live test yet,
+and the cause of the loss is not proven.
 
 ### Open an app or a page
 
@@ -615,7 +650,7 @@ The fastlane equivalent is `cd native && fastlane mac notarize`.
 manifest.json            # declares the Computer tool
 handlers/computer.ts     # tool handler (thin unix-socket client)
 bin/cud.ts               # control CLI + auto-spawn
-lib/{badge-style,build-helper,client,embedded-helper,helper-stamp,missing-helper,paths,render,routes,spawn-lock,strokes,style,types}.ts
+lib/{badge-style,build-helper,client,embedded-helper,helper-stamp,missing-helper,path-start,path-target,paths,render,routes,spawn-lock,strokes,style,types}.ts
 ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 native/
   Sources/*.swift        # the daemon (build compiles these with swiftc)
