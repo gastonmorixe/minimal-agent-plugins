@@ -148,6 +148,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `18:47:50 -0500` **A reader never sees a part of the job list**
+  (`ma-background-plugin`). The job index `<sid>.bgjobs.jsonl` is now written to a temporary
+  file and renamed, so another session that shows the jobs gets the old list or the new one.
+  Not fixed: two processes with one session id can still lose records, or use one job id two
+  times.
 - `17:45:59 -0500` **The status file of a background job is never half written**
   (`ma-background-plugin`). The runner now writes a temporary file in the same folder and
   renames it. Before, it wrote into the file, so a reader could find it empty. This failed

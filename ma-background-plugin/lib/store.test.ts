@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -115,6 +115,28 @@ describe("BgJobStore", () => {
     store.upsert(rec("j1", running))
     store.replaceAll([rec("j9", exited)])
     expect(store.all().map((r) => String(r.id))).toEqual(["j9"])
+  })
+
+  test("replaceAll replaces the file, never writes into it", () => {
+    // A hard link keeps the old file. A rename leaves its text as it was. A write
+    // in place changes it, and a reader can then see a part of the new list.
+    const store = new BgJobStore("sid1", { sessionsDir: dir })
+    store.upsert(rec("j1", running))
+    const before = join(dir, "before")
+    linkSync(store.filePath(), before)
+    store.upsert(rec("j2", running))
+    expect(store.all().map((r) => String(r.id))).toEqual(["j1", "j2"])
+    expect(parseRecords(readFileSync(before, "utf-8")).map((r) => String(r.id))).toEqual(["j1"])
+    // No temporary file stays behind.
+    expect(readdirSync(dir).sort()).toEqual(["before", "sid1.bgjobs.jsonl"])
+  })
+
+  test("a failed write throws and leaves no temporary file", () => {
+    const store = new BgJobStore("sid1", { sessionsDir: dir })
+    // A file cannot replace a directory.
+    mkdirSync(store.filePath())
+    expect(() => store.replaceAll([rec("j1", running)])).toThrow()
+    expect(readdirSync(dir)).toEqual(["sid1.bgjobs.jsonl"])
   })
 
   test("file path is colocated and named per session", () => {

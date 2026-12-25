@@ -3,9 +3,9 @@
  *
  * Mirrors minimal-agent's sub-agents store: pure {@link parseRecords} /
  * {@link serializeRecords} (no IO) under a thin {@link BgJobStore} imperative
- * shell that reads/writes the file. One writer per session by construction (the
- * harness), so a full rewrite per mutation is fine: the file is tiny (one line
- * per job).
+ * shell that reads/writes the file. One writer per session (the harness) is
+ * expected, not enforced: see {@link BgJobStore.replaceAll}. A full rewrite per
+ * mutation is fine: the file is tiny (one line per job).
  *
  * Collection-like (Repository pattern): `all`, `get`, `upsert`, `replaceAll`.
  * Id minting ({@link nextId}) is pure and monotonic so handles stay stable
@@ -14,7 +14,7 @@
  * @module lib/store
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 
 import { indexPath } from "./paths.ts"
@@ -132,10 +132,22 @@ export class BgJobStore {
     return this.all().find((r) => r.id === id) ?? null
   }
 
-  /** Replace the entire index (used by the reconcile pass). */
+  /**
+   * Replace the entire index (used by the reconcile pass). It writes a temporary
+   * file in the same directory and renames it, so a reader in another process gets
+   * the old list or the new one, never a part. It is no lock: when two processes
+   * write the index of one session, the last write wins and records can be lost.
+   */
   replaceAll(records: readonly JobRecord[]): void {
     mkdirSync(dirname(this.path), { recursive: true })
-    writeFileSync(this.path, serializeRecords(records))
+    const tmp = `${this.path}.${process.pid}.tmp`
+    try {
+      writeFileSync(tmp, serializeRecords(records))
+      renameSync(tmp, this.path)
+    } catch (err) {
+      rmSync(tmp, { force: true })
+      throw err
+    }
   }
 
   /**
