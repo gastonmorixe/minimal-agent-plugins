@@ -324,13 +324,17 @@ The plugin also adds small steps, because a drawing app that smooths the pointer
    a `wait` between two paths counts with its full time limit, and a `find` or a `snapshot` with 8 s.
    A `type` counts with the time of its characters, and a `key` with its `holdMs`. Known limit: each
    other slow step between two paths can still give `path_too_long_for_time` for the second path,
-   for example `activate`, `screenshot`, `perform`, `setValue` or a click that must activate its app.
+   for example `activate`, `screenshot`, `perform`, `setValue`, or a click, a `type` or a `key` with a
+   target that must activate its app.
    So can a `find` or a `snapshot` of more than 8 s: `json`, or each one in a very slow app.
 6. Known limit: the plan keeps 4 s for the start check and to activate the app, but the helper permits
    8 s to activate. So a long `path` can get this error before its first stroke when the quiet wait
-   and the activation are slow, also with no slow step before it.
+   and the activation are slow, also with no slow step before it. A refused `path` before it makes
+   this more probable, because the next `path` then gets more slow corners and needs more time.
 
-The slow corners have no live test.
+The slow corners had one live run for each shape in Excalidraw (2026-12-25, helper 16). The worst
+distance from a corner was 1.11 px for a single shape, 1.65 px for 8 strokes after a slow step, and
+5.06 px for 3 paths of 25 strokes. A `type` between two paths has no live test.
 
 Known limits: the helper checks only the first point of a stroke for a cover or a password field,
 so start with a small call and look at a screenshot.

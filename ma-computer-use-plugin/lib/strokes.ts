@@ -429,10 +429,12 @@ const KEY_GAP_SECONDS = 0.02
  * each character, and a focus check of 20 ms after 25 of them. In the 0.5 s after the start,
  * a Return or a Tab, each character has a check of 3 ms, 0.21 s maximum in total. It is too
  * low after a click on a password field: the helper then checks each character for up to 5 s.
+ * An emoji family or a `\r\n` is one character, as in Swift.
  */
 function typeSeconds(text: string): number {
   const controls = text.match(/\r\n|[\r\n\t]/g)?.length ?? 0
-  const checked = Math.min(text.length * 0.007, text.length * 0.0048 + (controls + 1) * 0.21)
+  const count = Array.from(new Intl.Segmenter().segment(text)).length
+  const checked = Math.min(count * 0.007, count * 0.0048 + (controls + 1) * 0.21)
   return checked + controls * (KEY_GAP_SECONDS + FOCUS_SECONDS)
 }
 
@@ -477,6 +479,7 @@ export function settlePlanner(
     return got.ok ? settleLevels(got.lines, body.curve === true).map(linesSeconds) : undefined
   })
   const end = plans.findLastIndex((p) => p !== undefined) + 1
+  const times = steps.slice(0, end).map(stepSeconds)
   /** The level with no slow corners. */
   const fast = SLOW_CORNER_STEPS.length
   /** The planned seconds of each path that started. */
@@ -490,13 +493,18 @@ export function settlePlanner(
       if (!undrawn.has(i)) drawn += planned
     }
     const open = plans.slice(index).filter((p) => p !== undefined)
-    const later = steps.slice(index + 1, end).reduce((sum, s) => sum + stepSeconds(s), 0)
+    const later = times.slice(index + 1).reduce((sum, s) => sum + s, 0)
     const levelFor = (left: number, before: number): number =>
       shareLevels(open, Math.min(left, MAX_SETTLED_SECONDS - before))[0] ?? 0
     // The later steps can be faster than their limit, so they take only the slow corners.
     const usual = Math.max(levelFor(seconds, used), Math.min(fast, levelFor(seconds - later, used)))
-    // The time of a path that drew nothing adds steps only when all later steps still fit.
-    const level = Math.min(usual, levelFor(seconds - later, drawn))
+    // The time of a path that drew nothing adds steps only when all later steps still fit. The
+    // two limits, because `shareLevels` can give the first path a better level for less time.
+    // With no such path, `drawn` is `used`, and the result is always `usual`.
+    const level = Math.min(
+      usual,
+      Math.max(levelFor(seconds, drawn), levelFor(seconds - later, drawn)),
+    )
     const limit = own[level] ?? 0
     started.set(index, limit)
     return limit

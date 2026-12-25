@@ -182,15 +182,18 @@ describe("path: the time that earlier work used", () => {
     expect(input).toContain("static let focusWatch: TimeInterval = 0.5\n")
     // The seconds of `charactersThatFit` with these numbers, and 0.1 s for the focus before it.
     const [full = 0, second = 0] = [drawing(1), gentle(1)].map((p) => settlePlanner([p])(0, 20))
-    for (const [length, helper] of [
-      [50, 0.447],
-      [1700, 8.413],
+    // An emoji of a family: 1 character in Swift, and 8 UTF-16 units.
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}"
+    for (const [char, length, helper] of [
+      ["a", 50, 0.447],
+      ["a", 1700, 8.413],
+      [family, 1700, 8.413],
     ] as const) {
-      const steps = [drawing(1), { action: "type", text: "a".repeat(length) }, gentle(1)]
+      const steps = [drawing(1), { action: "type", text: char.repeat(length) }, gentle(1)]
       /** The plan of the first path when the `type` has this time. */
       const planFor = (typing: number) => settlePlanner(steps)(0, full + 1 + typing + second)
-      expect(planFor(helper - 0.001), `${length} letters`).toBeLessThan(full)
-      expect(planFor(helper + 0.1), `${length} letters`).toBe(full)
+      expect(planFor(helper - 0.001), `${length} of ${char}`).toBeLessThan(full)
+      expect(planFor(helper + 0.1), `${length} of ${char}`).toBe(full)
     }
     const cases: Array<[steps: Array<Record<string, unknown>>, ms: number]> = [
       [[{ action: "type", text: "a".repeat(1700) }], 8000],
@@ -230,6 +233,30 @@ describe("path: the time that earlier work used", () => {
       const got = await w.batch([drawing(8), drawing(8)], false)
       expect(got[1]?.points, JSON.stringify(part)).toBeLessThan(full)
     }
+  })
+
+  test("no path loses the corners that all paths can have in the 20 s", async () => {
+    const levels = [8, 6].map((slow) => 12 + 10 * slow + 9)
+    /** The best points that each path can have, when slow corners fit for all of them. */
+    const common = (counts: number[]): number | undefined =>
+      levels.find((n) => {
+        const given = Array.from({ length: n - 9 }, (_, i) => i)
+        const one = pathSeconds([Array(2 * n).fill(0)], [given])
+        return counts.reduce((sum, count) => sum + count, 0) * one <= 20
+      })
+    const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+    const pairs = upTo(14).flatMap((a) => upTo(14).map((b) => [a, b]))
+    const triples = upTo(6).flatMap((a) => upTo(6).flatMap((b) => upTo(6).map((c) => [a, b, c])))
+    expect((await world({}).batch([drawing(6), drawing(5)])).map((p) => p.points)).toEqual([81, 81])
+    for (const counts of [...pairs, ...triples]) {
+      const got = await world({}).batch(counts.map(drawing))
+      const lowest = Math.min(...got.map((p) => p.points))
+      expect(lowest, counts.join("+")).toBeGreaterThanOrEqual(common(counts) ?? 0)
+    }
+    // The same after a path that drew nothing.
+    const w = world({ open: 8000 }, [{ completed: 0 }])
+    const after = await w.batch([OPEN, drawing(1), drawing(3), drawing(6)], false)
+    expect(after.slice(1).map((p) => p.points)).toEqual([81, 81])
   })
 
   test("the time of a path that drew nothing does not make a later path fail", async () => {
