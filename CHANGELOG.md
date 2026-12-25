@@ -59,10 +59,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 - `15:10:59 -0500` **The cache summary tells when `keep` can stop repeated misses**
   (`ma-cache-plugin`). `cache.didSummary` has two new optional fields: `strategy` and
-  `modelSupportsKeepThinking`. The two thinking causes now count together to the limit of
-  3 `fixable` misses. The summary also goes out when that limit is reached, not only at the
-  milestones. The strategy log line now comes one time only. Before, it came again at each
-  miss after the third.
+  `modelSupportsKeepThinking`. For `strategy`, the two thinking causes count together to the
+  limit of 3 `fixable` misses, and only for a model that supports `keep`. The summary also
+  goes out when that limit is reached, not only at the milestones. A later summary asks for
+  `keep` again only after a new miss of this type. The strategy log line now comes one time
+  only. Before, it came again at each miss after the third.
 - `08:37:02 -0500` **Each Claude model in the catalog says at which size it sees an image**
   (`ma-llm-anthropic-plugin`). `mediaLimits(model).seen` is 2576 px and 4784 tokens for
   Claude 4.7 and later, and 1568 px and 1568 tokens for the older models. It is absent for a

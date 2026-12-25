@@ -219,14 +219,17 @@ The strategy change is recorded, not applied. After 3 `fixable` misses with
 the same cause, the tracker records the intended strategy: `keep_thinking_history`
 (append-only thinking, no strip) for `thinking_older_entry` or
 `thinking_lookback`, and `inspected_by_owner` for any other fixable cause (a
-changed message, a missing marker). The two thinking causes count together.
+changed message, a missing marker).
 The plugin logs one line with the data `{cause, count, strategy}`. Nothing
 saves it and core does not read it, and the plugin does not change a request
 or ask for a resend.
 
-The default thinking history stays `strip` (todo 010). The summary also goes
-out when the thinking misses reach 3, also between two milestones. The TUI
-then shows a hint below the summary row that tells the user how to set `keep`.
+The default thinking history stays `strip` (todo 010). For the `strategy` field
+of the summary, the two thinking causes count together, and only the misses of
+a model that supports `keep` count. When they reach 3, the summary goes out,
+also between two milestones. A later summary has `keep_thinking_history` again
+only when a new miss of this type came after the last one. The TUI then shows a
+hint below the summary row that tells the user how to set `keep`.
 The TUI makes the last decision, because only the host knows the mode of the
 session and if a fallback is active.
 

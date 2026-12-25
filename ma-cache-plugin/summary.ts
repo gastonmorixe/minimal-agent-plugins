@@ -144,7 +144,10 @@ export const DEFAULT_REAL_COST_USD = 0.5
 export class CacheSummaryTracker {
   private readonly items: CacheSummaryMiss[] = []
   private readonly byCause = new Map<string, number>()
-  private thinkingMisses = 0
+  /** Fixable thinking misses of models that support keep. */
+  private keepMisses = 0
+  /** The value of `keepMisses` when the last keep summary went out. */
+  private keepMissesSent = 0
   private strategy: CacheStrategyChange | undefined
   private readonly realCostUSD: number
   private readonly rates: CacheSummaryOptions["rates"]
@@ -185,22 +188,16 @@ export class CacheSummaryTracker {
       const n = (this.byCause.get(p.cause) ?? 0) + 1
       this.byCause.set(p.cause, n)
       const thinking = p.cause === "thinking_older_entry" || p.cause === "thinking_lookback"
-      if (thinking) this.thinkingMisses++
-      if (!this.strategy) {
-        if (thinking && this.thinkingMisses >= STRATEGY_AFTER) {
-          this.strategy = {
-            cause: p.cause,
-            count: this.thinkingMisses,
-            strategy: "keep_thinking_history",
-          }
-        } else if (n >= STRATEGY_AFTER) {
-          this.strategy = {
-            cause: p.cause,
-            count: n,
-            strategy: "inspected_by_owner",
-          }
-          // (inspected_by_owner: not a thinking setting, nothing applies it)
+      // Keep cannot stop the misses of a model that does not support it.
+      const canKeep = this.supportsKeepThinking ? this.supportsKeepThinking(p.model) === true : true
+      if (thinking && canKeep) this.keepMisses++
+      if (!this.strategy && n >= STRATEGY_AFTER) {
+        this.strategy = {
+          cause: p.cause,
+          count: n,
+          strategy: thinking ? "keep_thinking_history" : "inspected_by_owner",
         }
+        // (inspected_by_owner: not a thinking setting, nothing applies it)
       }
     }
     return this.summary()
@@ -211,9 +208,20 @@ export class CacheSummaryTracker {
     return this.strategy
   }
 
-  /** True when fixable thinking-strip misses reached {@link STRATEGY_AFTER}. */
+  /** True when the misses that keep can stop reached {@link STRATEGY_AFTER}. */
   hasKeepThinkingStrategy(): boolean {
-    return this.thinkingMisses >= STRATEGY_AFTER
+    return this.keepMisses >= STRATEGY_AFTER
+  }
+
+  /**
+   * Record that a summary went out. After a summary that asks for keep, the
+   * next one asks again only when a new miss came that keep can stop.
+   */
+  markSent(sent: Pick<CacheSummaryPayload, "strategy" | "modelSupportsKeepThinking">): void {
+    // A host shows no hint for a model without keep, so that summary does not count.
+    if (sent.strategy !== "keep_thinking_history" || sent.modelSupportsKeepThinking === false)
+      return
+    this.keepMissesSent = this.keepMisses
   }
 
   /** True when the summary has a fixable miss with a real cost. */
@@ -221,6 +229,14 @@ export class CacheSummaryTracker {
     return summary.items.some(
       (m) => m.category === "fixable" && (m.costUSD ?? 0) >= this.realCostUSD,
     )
+  }
+
+  /** The `strategy` field of the summary at this time. */
+  private summaryStrategy(): CacheSummaryStrategy | undefined {
+    if (this.hasKeepThinkingStrategy() && this.keepMisses > this.keepMissesSent) {
+      return "keep_thinking_history"
+    }
+    return this.strategy?.strategy === "inspected_by_owner" ? "inspected_by_owner" : undefined
   }
 
   /** The summary of every miss so far. Empty before the first `add`. */
@@ -232,8 +248,7 @@ export class CacheSummaryTracker {
     const topCause = mostFrequent(items, (m) => m.cause) ?? ""
     const topCategory = mostFrequent(items, (m) => m.category) ?? "unknown"
     const at = this.newest?.at ?? 0
-    const strategy: CacheSummaryStrategy | undefined =
-      this.thinkingMisses >= STRATEGY_AFTER ? "keep_thinking_history" : this.strategy?.strategy
+    const strategy = this.summaryStrategy()
     const modelSupportsKeepThinking =
       this.newest?.model && this.supportsKeepThinking
         ? this.supportsKeepThinking(this.newest.model)

@@ -229,7 +229,7 @@ export function start(ctx: StartContext): (() => void) | undefined {
           const hadKeep = tracker.hasKeepThinkingStrategy()
           const summary = tracker.add(payload)
           // The intended strategy change: one log line when 3 fixable misses
-          // reach the threshold. Never a resend. This version only records and
+          // had the same cause. Never a resend. This version only records and
           // logs it, and nothing saves it.
           const change = tracker.strategyChange()
           if (!hadStrategy && change) {
@@ -240,13 +240,14 @@ export function start(ctx: StartContext): (() => void) | undefined {
             })
           }
           // A miss is a cost, never an error. Emit the summary at milestones
-          // (1, 3, 10, 30, ...) and when fixable thinking misses first reach
-          // the keep_thinking_history threshold.
+          // (1, 3, 10, 30, ...) and when the misses that keep can stop first
+          // reach the threshold.
           if (
             isStreakMilestone(summary.misses) ||
             (!hadKeep && summary.strategy === "keep_thinking_history")
           ) {
             ctx.emit?.(CACHE_DID_SUMMARY, summary)
+            tracker.markSent(summary)
             if (summary.loud) {
               ctx.log.warn?.(SUMMARY_SOURCE, summary.message, summaryDiagData(summary))
             } else {

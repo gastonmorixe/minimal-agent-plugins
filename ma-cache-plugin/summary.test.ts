@@ -150,11 +150,52 @@ describe("CacheSummaryTracker", () => {
     const s3 = t.add(brk({ cause: "thinking_older_entry", actionable: true }))
     expect(s3.strategy).toBe("keep_thinking_history")
     expect(t.hasKeepThinkingStrategy()).toBe(true)
+    // The log line names one cause, so it needs 3 misses of that cause.
+    expect(t.strategyChange()).toBeUndefined()
+    t.add(brk({ cause: "thinking_older_entry", actionable: true }))
     expect(t.strategyChange()).toEqual({
       cause: "thinking_older_entry",
       count: 3,
       strategy: "keep_thinking_history",
     })
+  })
+
+  it("asks for keep again only when a new thinking miss came after the last sent summary", () => {
+    const t = new CacheSummaryTracker({ supportsKeepThinking: () => true })
+    const think = brk({ cause: "thinking_older_entry", actionable: true })
+    t.add(think)
+    t.add(think)
+    const s3 = t.add(think)
+    expect(s3.strategy).toBe("keep_thinking_history")
+    t.markSent(s3)
+    let s = s3
+    for (let i = 0; i < 7; i++) s = t.add(brk({ cause: "ttl_expired", idle: true }))
+    expect(s.misses).toBe(10)
+    expect(Object.hasOwn(s, "strategy")).toBe(false)
+    expect(t.add(think).strategy).toBe("keep_thinking_history")
+  })
+
+  it("does not count thinking misses of a model that does not support keep, or that is not known", () => {
+    const support: Record<string, boolean> = { "m-keep": true, "m-strip": false }
+    for (const model of ["m-strip", "m-unknown"]) {
+      const t = new CacheSummaryTracker({ supportsKeepThinking: (m) => support[m] })
+      for (let i = 0; i < 3; i++) t.add(brk({ cause: "thinking_older_entry", model }))
+      // The switch to a keep model does not make the old misses fixable by keep.
+      const s = t.add(brk({ cause: "ttl_expired", idle: true, model: "m-keep" }))
+      expect(s.modelSupportsKeepThinking).toBe(true)
+      expect(s.strategy).toBeUndefined()
+      expect(t.hasKeepThinkingStrategy()).toBe(false)
+    }
+  })
+
+  it("does not use up the request for keep on a summary of a model without keep", () => {
+    const t = new CacheSummaryTracker({ supportsKeepThinking: (m) => m === "m-keep" })
+    for (let i = 0; i < 3; i++) t.add(brk({ cause: "thinking_older_entry", model: "m-keep" }))
+    const other = t.add(brk({ cause: "server_miss", model: "m-strip" }))
+    expect(other.modelSupportsKeepThinking).toBe(false)
+    t.markSent(other)
+    const back = t.add(brk({ cause: "server_miss", model: "m-keep" }))
+    expect(back.strategy).toBe("keep_thinking_history")
   })
 
   it("sets summary.strategy to keep_thinking_history even if 3 prefix_changed misses happened first", () => {
@@ -319,6 +360,22 @@ describe("start(): thinking strategy emission and capability wiring", () => {
       // The strategy info line logs once at miss 4, not again at miss 5.
       const strategyLogs = sink.infos.filter((i) => i.source === "summary")
       expect(strategyLogs.length).toBe(1)
+
+      // Misses 6..10 are TTL expiries: the milestone at 10 asks for keep one more
+      // time (miss 5 came after the last summary), the milestone at 30 does not.
+      for (let i = 6; i <= 30; i++) {
+        now += 360_000
+        drive(wire, {
+          id: `ttl-${i}`,
+          body: thinkingTurnBody(4, "m-keep"),
+          sse: usageSse(0, 50_000),
+          session: "s-keep",
+        })
+      }
+      expect(emitted.slice(3).map((s) => [s.misses, s.strategy])).toEqual([
+        [10, "keep_thinking_history"],
+        [30, undefined],
+      ])
 
       // Check capability gating for false and unknown models.
       const checkModel = (model: string, session: string) => {
