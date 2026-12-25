@@ -582,7 +582,7 @@ export async function executeWait(
     if (errors.fatal) {
       const fatal = asRecord(errors.fatal.body)
       const extra: Record<string, unknown> = {}
-      for (const key of ["code", "missing", "hint"]) {
+      for (const key of ["code", "missing", "hint", "userInput", "held"]) {
         if (fatal?.[key] !== undefined) extra[key] = fatal[key]
       }
       return failed(errors.last ?? `status ${errors.fatal.status}`, errors.fatal.status, extra)
@@ -616,6 +616,10 @@ export interface BatchStepSummary {
   ok: boolean
   summary: string
   error?: string
+  /** The modifier keys and buttons that the user holds, when they stopped the input. */
+  held?: unknown[]
+  /** The full warning of the helper, because `summary` cuts it. */
+  warning?: string
   el?: string
   /** The helper could not check for a password field. The other fields of the body come with it. */
   focusUnknown?: boolean
@@ -834,6 +838,8 @@ async function runSteps(
 
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
     const matchedBy = !stepErr ? primaryMatchedBy(stepBody) : undefined
+    const held = stepErr ? asRecord(stepBody)?.held : undefined
+    const { warning, error } = asRecord(stepBody) ?? {}
     const summary: BatchStepSummary = {
       ...focusUnknownFields(stepBody),
       index: i,
@@ -841,6 +847,8 @@ async function runSteps(
       ok: !stepErr,
       summary: summarize(v.route, stepBody),
       ...(stepErr ? { error: String(asRecord(stepBody)?.error) } : {}),
+      ...(Array.isArray(held) ? { held } : {}),
+      ...(typeof warning === "string" && warning !== error ? { warning } : {}),
       ...(el !== undefined ? { el } : {}),
       ...(matchedBy ? { matchedBy } : {}),
       ...(shot?.warning !== undefined ? { imageWarning: shot.warning } : {}),

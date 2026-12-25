@@ -34,6 +34,7 @@ import {
   sweepLeases,
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
+import { withBadgeStyle } from "../lib/badge-style.ts"
 import { type BatchPartial, executeBatch, executeWait } from "../lib/batch.ts"
 import {
   ABSENT,
@@ -528,8 +529,7 @@ async function runCall(
     }
   }
 
-  const rawFetch = deps.socketFetch ?? makeBunSocketFetch(sock)
-  const ensure = deps.ensure ?? ensureDaemon
+  const rawFetch = withBadgeStyle(deps.socketFetch ?? makeBunSocketFetch(sock), env, ctx.log)
   const doSpawn = deps.spawnDaemon ?? ((bin: string) => spawnDaemon(bin, env, ctx.log))
   const extract = deps.extract ?? extractHelper
 
@@ -589,7 +589,7 @@ async function runCall(
         ? useRunning(running.info, { oldBinaryHint })
         : busyError({ logPath: daemonLog })
   } else {
-    up = await ensure({
+    up = await (deps.ensure ?? ensureDaemon)({
       sock,
       lockPath: lockFile,
       probe,

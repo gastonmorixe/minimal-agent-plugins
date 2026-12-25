@@ -14,6 +14,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 
 import { readProcessStartTimeMs } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
+import { BADGE_STYLE_HEADER, type BadgeStyle } from "./badge-style.ts"
 import { daemonLockPathFor, logPath } from "./paths.ts"
 import { isReadRequest } from "./routes.ts"
 import { acquireLockWait, pidAlive, SpawnLockBusyError, SpawnLockFileError } from "./spawn-lock.ts"
@@ -82,6 +83,8 @@ export interface SocketFetchOptions {
   timeoutMs?: number
   /** Optional caller abort signal composed with the request timeout. */
   signal?: AbortSignal
+  /** The new style of the status badge. Without it, the helper keeps its style. */
+  badgeStyle?: BadgeStyle
 }
 
 /** A minimal fetch over the unix socket. Returns status + parsed JSON body. */
@@ -343,6 +346,7 @@ export function makeBunSocketFetch(
           // stops to wait. It does not refuse other input for the time. It reads
           // an integer of 1 or more.
           "x-timeout-ms": String(Math.max(1, Math.floor(timeoutMs))),
+          ...(opts?.badgeStyle ? { [BADGE_STYLE_HEADER]: opts.badgeStyle } : {}),
         },
         body: JSON.stringify(body ?? {}),
         signal,
@@ -387,7 +391,7 @@ export const HELPER_PROTOCOL = 3
  * and keeps a helper with a higher number, so two clients on one socket do
  * not stop the helper of the other. Bump it together with the Swift value.
  */
-export const HELPER_VERSION = 11
+export const HELPER_VERSION = 14
 
 /**
  * The oldest helper version that can serve reads to this client while it has the

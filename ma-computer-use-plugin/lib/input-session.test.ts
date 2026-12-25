@@ -372,6 +372,19 @@ describe("item 7: the user was active in the wait of begin", () => {
     expect(r.content).not.toContain("possibly ran")
   })
 
+  test("the error names the class of the input, or unknown for an older helper", async () => {
+    for (const [userInput, text] of [
+      ["pointer_move", "pointer move"],
+      [undefined, "unknown"],
+    ]) {
+      const { r } = await run(batch([FIND, CLICK]), {
+        begin: async () => ok({ ok: true, session: ID, humanSeen: true, userInput }),
+      })
+      expect(last(r).userInput).toBe(userInput ?? "unknown")
+      expect(last(r).error).toContain(`Last input of the user: ${text}. No input was sent.`)
+    }
+  })
+
   test("with no step before it, the batch continues, also after a step that did not run", async () => {
     const first = await run(batch([CLICK]), { begin })
     expect(names(first.sent)).toEqual(["begin", "mouse", "end"])
@@ -400,6 +413,68 @@ describe("item 8: stops", () => {
       expect((json(r).results as Body[])[1]).toMatchObject({ index: 1, action: "mouse", ok: false })
     })
   }
+
+  test("the class and the held key stay in a call, a batch and a wait", async () => {
+    const stop: DaemonResponse = {
+      status: 409,
+      body: {
+        ok: false,
+        code: "yielded_to_human",
+        error: "input stopped because the Shift key counts as held",
+        userInput: "held",
+        held: ["shift"],
+      },
+    }
+    const step: SocketFetch = async () => stop
+    expect(json((await run(CLICK, { step })).r)).toMatchObject(stop.body as Body)
+    expect(last((await run(batch([CLICK]), { step })).r)).toMatchObject(stop.body as Body)
+    expect(last((await run(batch([CLICK]), { begin: step })).r)).toMatchObject(stop.body as Body)
+    const wait = await run(batch([CLICK, WAIT]), {
+      step: async (route) => (route === "find" ? stop : ok()),
+    })
+    expect(last(wait.r)).toMatchObject(stop.body as Body)
+  })
+
+  test("the name of a held key stays in a single call and in the step of a batch", async () => {
+    const error = "input stopped because the Shift key counts as held"
+    const stop: DaemonResponse = {
+      status: 409,
+      body: { ok: false, code: "yielded_to_human", error, held: ["shift"], completed: 0 },
+    }
+    const single = await run(CLICK, { step: async () => stop })
+    expect(single.r.is_error).toBe(true)
+    expect(json(single.r)).toMatchObject({ code: "yielded_to_human", error, held: ["shift"] })
+
+    for (const world of [{ begin: async () => stop }, { step: async () => stop }]) {
+      const { r } = await run(batch([CLICK, CLICK], goOn), world)
+      expect(json(r).results).toEqual([
+        expect.objectContaining({ ok: false, error, held: ["shift"] }),
+      ])
+      expect(last(r).held).toEqual(["shift"])
+    }
+    const other = await run(batch([CLICK]), { step: async () => STOPS[0] as DaemonResponse })
+    expect((json(other.r).results as Body[])[0]).not.toHaveProperty("held")
+  })
+
+  test("the warning of a click stays in full in its step of a batch", async () => {
+    const warning =
+      "AXPress gave cannotComplete; the app possibly did the click. Read the screen before you click again"
+    const click = ok({ ok: true, via: "ax", warning })
+    // The last result is so long that the content is cut.
+    const long = ok({ ok: true, apps: ["x".repeat(40_000)] })
+    const { r } = await run(batch([CLICK, APPS]), {
+      step: async (route) => (route === "mouse" ? click : long),
+    })
+    expect(r.is_error).toBe(false)
+    expect(r.content).toContain(`"warning": "${warning}"`)
+
+    // With only a warning, the error has the text already.
+    const blocked: DaemonResponse = { status: 200, body: { ok: false, warning } }
+    const failed = await run(batch([CLICK, APPS]), { step: async () => blocked })
+    const step = (json(failed.r).results as Body[])[0]
+    expect(step).toMatchObject({ ok: false, error: warning })
+    expect(step).not.toHaveProperty("warning")
+  })
 
   test("a begin with no answer is not a mutating request", async () => {
     const { r, sent } = await run(batch([CLICK]), {

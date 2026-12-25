@@ -106,18 +106,20 @@ export function createInputSession(deps: InputSessionDeps): InputSession {
         deps.signal ? { signal: deps.signal } : undefined,
       )
       if (isErrorBody(res.status, res.body)) return errorBody(res.status, res.body)
-      const { session, humanSeen } = (res.body ?? {}) as { session?: unknown; humanSeen?: unknown }
+      const { session, humanSeen, userInput } = (res.body ?? {}) as Record<string, unknown>
       if (typeof session !== "string" || session === "") {
         return { ok: false, error: "the helper gave no input session, so no input was sent" }
       }
       id = session
       // Only a clear `false` proves that the earlier results are still good.
       if (!stepRan || humanSeen === false) return null
+      // An older helper gives no class.
+      const kind = typeof userInput === "string" ? userInput : "unknown"
       return {
         ok: false,
         code: "yielded_to_human",
-        error:
-          "the user was active before the first input, so the results of the earlier steps can be old. No input was sent. Read the screen again",
+        error: `the user was active before the first input, so the results of the earlier steps can be old. Last input of the user: ${kind.replaceAll("_", " ")}. No input was sent. Read the screen again`,
+        userInput: kind,
       }
     },
     end: async () => {

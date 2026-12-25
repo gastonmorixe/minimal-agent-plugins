@@ -9,6 +9,8 @@
 import { homedir } from "node:os"
 import { isAbsolute, resolve } from "node:path"
 
+import { PATH_ONLY_FIELDS, preparePath } from "./strokes.ts"
+
 export const ROUTES = [
   "ping",
   "perms",
@@ -222,7 +224,9 @@ const STEP_KEYS: ReadonlySet<string> = new Set(
   `action ref pid bundleId maxDepth maxNodes visibleOnly flatten role title identifier
   valueContains limit el axAction value op x y toX toY button clicks steps dy dx text combo key
   modifiers holdMs mode w h display displayId windowId maxSize cursor format for
-  timeoutMs pollMs outputDir prompt pane includeMenuBar boxes url`.split(/\s+/),
+  timeoutMs pollMs outputDir prompt pane includeMenuBar boxes url strokes box view curve`.split(
+    /\s+/,
+  ),
 )
 
 /** The first field that only `snapshot` reads, when the action is a different one. */
@@ -410,6 +414,15 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       ok: false,
       error: `${action}: ${snapshotOnly} is only for snapshot. Remove it.`,
     }
+  const pathOnly =
+    action === "mouse" && body.op === "path"
+      ? undefined
+      : PATH_ONLY_FIELDS.find((k) => body[k] !== undefined)
+  if (pathOnly !== undefined)
+    return {
+      ok: false,
+      error: `${action}: ${pathOnly} is only for mouse with op path. Remove it.`,
+    }
   if (action !== "batch") {
     for (const [field, min, max] of FIELD_BOUNDS) {
       if (body[field] !== undefined && !INT_IN(body[field], min, max))
@@ -506,6 +519,13 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       }
       if (op === "drag" && (!NUM(body.toX) || !NUM(body.toY)))
         return { ok: false, error: "mouse drag requires numeric toX and toY" }
+      if (op === "path") {
+        const path = preparePath(body)
+        if (!path.ok) return path
+        // The helper gets only screen points.
+        for (const field of PATH_ONLY_FIELDS) delete body[field]
+        body.strokes = path.strokes
+      }
       break
     }
     case "screenshot": {

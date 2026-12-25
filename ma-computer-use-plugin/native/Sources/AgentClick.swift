@@ -24,7 +24,8 @@ struct ClickFacts {
 
 /// The parts that touch the Mac. The self-test uses fakes.
 struct ClickEffects {
-    var element: (CGPoint) -> AXUIElement?
+    /// The element at a point, read in `limit` seconds maximum.
+    var element: (_ point: CGPoint, _ limit: TimeInterval) -> AXUIElement?
     var facts: (AXUIElement) -> ClickFacts
     var press: (AXUIElement) -> AXError
     /// Set the focus. True only when the element then has the keyboard focus.
@@ -72,9 +73,10 @@ enum AgentClick {
     }
 
     /// True when the app certainly did not get the press, so a mouse click is not
-    /// a second click.
+    /// a second click. Not `invalidUIElement`: a press that closes a dialog can give
+    /// it, and a mouse click would then go to what is below the dialog.
     static func notPressed(_ e: AXError) -> Bool {
-        [.actionUnsupported, .notImplemented, .invalidUIElement, .apiDisabled].contains(e)
+        [.actionUnsupported, .notImplemented, .apiDisabled].contains(e)
     }
 
     /// Where to put the pointer back, or nil to leave it.
@@ -87,6 +89,16 @@ enum AgentClick {
         return still ? before : nil
     }
 
+    /// The point of the line `a` to `b` that is the nearest to `p`. A drag that stops
+    /// in the middle leaves the pointer on this line.
+    static func nearest(to p: CGPoint, from a: CGPoint, to b: CGPoint) -> CGPoint {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length = dx * dx + dy * dy
+        guard length > 0 else { return a }
+        let t = min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length))
+        return CGPoint(x: a.x + dx * t, y: a.y + dy * t)
+    }
+
     // MARK: - Run
 
     /// Run one request. `post` posts its events with `InputService`.
@@ -96,13 +108,27 @@ enum AgentClick {
         case let .click(p, button, clicks):
             // With a held button, the pointer way gives the correct refusal.
             let single = button == .left && clicks == 1 && !effects.buttonHeld()
-            let element = single ? effects.element(p) : nil
+            let element = single ? effects.element(p, call.pointTimeLeft()) : nil
+            if single, element == nil, call.pointTimeLeft() <= 0 { return InputService.Outcome(failure: .pointNoAnswer) }
             clickStarts(at: p, on: element, call: call)
             if let element, let done = accessible(element, call, effects) { return done }
-            return withPointer(endsAt: p, settle: 0, call, effects, post)
-        case let .drag(_, to, _, _): return withPointer(endsAt: to, settle: dragSettle, call, effects, post)
+            return withPointer(settle: 0, call, effects, agentPoint: { _, _ in p }, post)
+        case let .drag(from, to, _, _):
+            // After a complete drag, only its end is correct: a different point of the line
+            // is a move of the user.
+            return withPointer(settle: dragSettle, call, effects,
+                               agentPoint: { $1 ? to : nearest(to: $0, from: from, to: to) }, post)
         default: return post()
         }
+    }
+
+    /// Run all strokes of a `path` with the pointer, then put it back one time.
+    /// - trail: each point where the agent can have left the pointer, read after `run`.
+    static func aroundPath(_ call: InputCall, effects: ClickEffects, trail: () -> [CGPoint],
+                           _ run: () -> InputService.Outcome) -> InputService.Outcome {
+        withPointer(settle: dragSettle, call, effects, agentPoint: { now, _ in
+            trail().min { hypot($0.x - now.x, $0.y - now.y) < hypot($1.x - now.x, $1.y - now.y) }
+        }, run)
     }
 
     /// The one place that knows of each click, for the two ways and for each
@@ -136,16 +162,21 @@ enum AgentClick {
         }
     }
 
-    private static func withPointer(endsAt p: CGPoint, settle: TimeInterval, _ call: InputCall, _ effects: ClickEffects,
+    /// Post the events, then put the pointer back. Also after an error or a stop in
+    /// the middle, but not after a stop by the user, who has the pointer then. With
+    /// no event, the pointer is still at `before`, so nothing changes.
+    /// - agentPoint: where the agent can have left the pointer, when it is at `now`.
+    ///   It is read after `post`.
+    private static func withPointer(settle: TimeInterval, _ call: InputCall, _ effects: ClickEffects,
+                                    agentPoint: (_ now: CGPoint, _ complete: Bool) -> CGPoint?,
                                     _ post: () -> InputService.Outcome) -> InputService.Outcome {
         let before = effects.pointer()
         var outcome = post()
-        guard outcome.failure == nil, outcome.completed > 0 else { return outcome }
-        outcome.via = "pointer"
-        guard call.stopped == nil else { return outcome }
+        if outcome.failure == nil, outcome.completed > 0 { outcome.via = "pointer" }
         if settle > 0 { effects.wait(settle) }
-        if let back = restorePoint(before: before, agentPoint: p, now: effects.pointer(),
-                                   humanActive: call.humanActive) {
+        let now = effects.pointer()
+        if let now, now != before, let agent = agentPoint(now, outcome.completed > 0),
+           let back = restorePoint(before: before, agentPoint: agent, now: now, humanActive: call.humanActive) {
             effects.warp(back)
         }
         return outcome
@@ -154,10 +185,8 @@ enum AgentClick {
 
 extension ClickEffects {
     static let live = ClickEffects(
-        element: { p in
-            var hit: AXUIElement?
-            let sys = AXUIElementCreateSystemWide()
-            guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &hit) == .success else { return nil }
+        element: { p, limit in
+            let hit = AXService.hitTest(p, limit: limit).element
             if let hit { AXUIElementSetMessagingTimeout(hit, AgentClick.axTimeout) }
             return hit
         },

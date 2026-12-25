@@ -49,6 +49,7 @@ private final class OpenRig {
     /// The time before the run starts: the quiet wait has a maximum of 5 s.
     var beforeQuiet: TimeInterval = 0
     var onFront: () -> Void = {}
+    var cursor: [CursorEvent] = []
     private var pending: (at: TimeInterval, reply: (OpenEffects.LaunchReply) -> Void)?
 
     /// A window with its own identity. Nothing is read from the ref.
@@ -80,7 +81,7 @@ private final class OpenRig {
             clock: { [unowned self] in now },
             sleep: { [unowned self] in now += $0 },
             secureInputActive: { [unowned self] _ in secure },
-            userSessionActive: { true }, inputHeld: { false }),
+            userSessionActive: { true }, inputHeld: { [] }),
         held: held, clock: { [unowned self] in now }, schedule: { _, _ in })
 
     lazy var effects = OpenEffects(
@@ -116,7 +117,8 @@ private final class OpenRig {
             guard let due = pending, now >= due.at else { return }
             pending = nil
             due.reply(launchError.map { .failed($0) } ?? .running(launchPid))
-        })
+        },
+        cursor: { [unowned self] in cursor.append($0) })
 
     func open(_ body: [String: Any], limit: TimeInterval = 30,
               gone: @escaping () -> Bool = { false }) -> (status: Int, body: [String: Any]) {
@@ -135,8 +137,27 @@ extension SelfTest {
         openTimeoutChecks()
         openLimitChecks()
         openUserChecks()
+        openCursorChecks()
         windowsReadChecks()
         confirmChecks()
+    }
+
+    /// `open` shows "Computer use on" as the other inputs, and it has no point.
+    private static func openCursorChecks() {
+        var rig = OpenRig()
+        check(rig.open(app).status == 200 && rig.cursor == [.begin(.working, at: nil), .end], "open tells its start and its end")
+        rig = OpenRig()
+        rig.onFront = { [unowned rig] in rig.tap?.onHuman(.click) }
+        check(rig.open(app).status == 409 && rig.cursor == [.begin(.working, at: nil), .stopped(.yieldedToHuman(.click))],
+              "open tells the stop of the user")
+        rig = OpenRig()
+        check(rig.open(["bundleId": ""]).status == 400 && rig.cursor.isEmpty, "a bad open does not change the cursor")
+        rig = OpenRig()
+        rig.secure = true
+        check(rig.open(app).status == 409 && rig.cursor == [.stopped(.secureInput)], "an open that cannot start tells its stop")
+        rig = OpenRig()
+        let expired = rig.open(["bundleId": "com.apple.Safari", "inputSession": "none"])
+        check(expired.body["code"] as? String == "session_expired" && rig.cursor.isEmpty, "an open of an expired batch tells nothing")
     }
 
     private static let app: [String: Any] = ["bundleId": "com.apple.Safari"]

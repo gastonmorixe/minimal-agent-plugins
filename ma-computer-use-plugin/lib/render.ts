@@ -121,6 +121,9 @@ export function summarize(route: Route, body: unknown): string {
       return o.ok ? `${done}/${total} step(s)` : `failed at ${done}/${total}`
     }
     default:
+      // Only a `path` gives a count.
+      if (route === "mouse" && typeof o.completed === "number")
+        return `${o.completed} stroke(s)${typeof o.warning === "string" ? ` (${o.warning})` : ""}`
       if (o.ok === true) return o.warning ? `ok (${String(o.warning).slice(0, 40)})` : "ok"
       if ("element" in o) return "element"
       return "ok"

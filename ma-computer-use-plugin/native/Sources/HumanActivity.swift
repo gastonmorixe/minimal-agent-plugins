@@ -8,12 +8,14 @@ import Carbon.HIToolbox
 // Human input detector (Wave 1C). The agent stops its input when the user uses
 // the keyboard or the mouse.
 //
-// Privacy: this file never reads a key code, a character or a pointer
-// position. It keeps only the time and the class of the last human event, and a
+// Privacy: this file never reads the key code of an event, a character or a
+// pointer position. It keeps only the time and the class of the last human event, and a
 // count of the events. The tap stays on for `linger` after the last session, so
 // that the next call knows if the user is idle. The end of the tap clears the
 // data. The sum of the move deltas stays in the memory of the classifier. The check for a
-// held button or modifier gives only a yes or a no.
+// held button or modifier gives only its name. While the Fn flag is on, it asks
+// macOS if Fn or one of the keys in `HeldInput.fnKeys` is down. For a key that is
+// not Fn, it keeps only "a key", never which one.
 //
 // Build flag: `-D HUMAN_ACTIVITY_NO_TAP` removes all code that can touch the
 // live event stream. HumanActivityTests.swift uses it.
@@ -25,16 +27,104 @@ let agentEventTag: Int64 = 0x4D41_4355
 
 /// The class of a human event. `held` is a button or a modifier that is down
 /// during the wait. `tapDisabled` is not an event of the user: the detector
-/// cannot see the user at that time, so it fails closed.
-enum HumanInputClass: Equatable, Sendable {
-    case key, click, scroll, move, held
-    case tapDisabled
+/// cannot see the user at that time, so it fails closed. The raw value goes to
+/// the client as `userInput`.
+enum HumanInputClass: String, Equatable, Sendable {
+    case key, modifier, click, scroll, held
+    case move = "pointer_move"
+    case tapDisabled = "tap_disabled"
+
+    /// The `userInput` when the class is not known.
+    static let unknown = "unknown"
+
+    static func label(_ kind: HumanInputClass?) -> String {
+        switch kind {
+        case nil: return unknown
+        case .move: return "pointer move"
+        case .modifier: return "modifier key"
+        case .held: return "held key or button"
+        case let kind?: return kind.rawValue
+        }
+    }
+}
+
+/// A modifier or a button that counts as held. The raw value goes to the client.
+enum HeldInput: String, Equatable, Sendable {
+    case command, shift, option, control, fn
+    /// A key that is not a modifier. Nothing tells which one.
+    case key
+    case leftButton = "left_button"
+    case rightButton = "right_button"
+    case middleButton = "middle_button"
+
+    var label: String {
+        switch self {
+        case .command: return "the Command key"
+        case .shift: return "the Shift key"
+        case .option: return "the Option key"
+        case .control: return "the Control key"
+        case .fn: return "the Fn key"
+        case .key: return "a key"
+        case .leftButton: return "the left mouse button"
+        case .rightButton: return "the right mouse button"
+        case .middleButton: return "the middle mouse button"
+        }
+    }
+
+    /// kVK_Function
+    static let fnKey: CGKeyCode = 0x3F
+    /// The other keys that can set the Fn flag (HIToolbox/Events.h): F1 to F20, Help,
+    /// Forward Delete, Home, End, Page Up, Page Down and the arrows. 0xA0 is F3 as
+    /// Mission Control, which is not in Events.h.
+    static let fnKeys: [CGKeyCode] = [
+        0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
+        0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+        0x72, 0x75, 0x73, 0x77, 0x74, 0x79,
+        0x7B, 0x7C, 0x7D, 0x7E,
+        0xA0,
+    ]
+
+    /// What the user holds. Caps Lock is a state, not a held key.
+    ///
+    /// The Fn flag can stay on with no key down, so it counts only while Fn or one
+    /// of `fnKeys` is down. For the other modifiers the flag is sufficient:
+    /// `keyState` can give false for a right modifier key that is down, and the
+    /// agent would then act while the user holds it.
+    static func held(flags: CGEventFlags, keyDown: (CGKeyCode) -> Bool,
+                     buttonDown: (CGMouseButton) -> Bool) -> [HeldInput] {
+        var held: [HeldInput] = []
+        if flags.contains(.maskCommand) { held.append(.command) }
+        if flags.contains(.maskShift) { held.append(.shift) }
+        if flags.contains(.maskAlternate) { held.append(.option) }
+        if flags.contains(.maskControl) { held.append(.control) }
+        if flags.contains(.maskSecondaryFn) {
+            if keyDown(fnKey) { held.append(.fn) }
+            if fnKeys.contains(where: keyDown) { held.append(.key) }
+        }
+        if buttonDown(.left) { held.append(.leftButton) }
+        if buttonDown(.right) { held.append(.rightButton) }
+        if buttonDown(.center) { held.append(.middleButton) }
+        return held
+    }
+
+    /// The error text. It tells the agent what the user can do.
+    static func message(_ held: [HeldInput]) -> String {
+        let labels = held.map(\.label)
+        let one = labels.count == 1
+        let names = one ? labels[0] : labels.dropLast().joined(separator: ", ") + " and " + (labels.last ?? "")
+        return "input stopped because \(names) \(one ? "counts" : "count") as held. "
+            + "Ask the user to press and release \(one ? "it" : "them")"
+    }
 }
 
 /// Why the agent must send no more input. A release of a button or a key that
 /// the agent holds is always permitted.
 enum InputStop: Error, Equatable, Sendable {
-    case yieldedToHuman
+    /// The class of the last input of the user, or nil when it is not known.
+    case yieldedToHuman(HumanInputClass?)
+    /// As `yieldedToHuman`, with the same code: these were still held at the end
+    /// of the quiet wait. Never empty.
+    case inputHeld([HeldInput])
     case secureInput
     /// No Input Monitoring access. The detector never asks for it.
     case permissionMissing
@@ -47,7 +137,7 @@ enum InputStop: Error, Equatable, Sendable {
 
     var status: Int {
         switch self {
-        case .yieldedToHuman, .secureInput, .sessionExpired: return 409
+        case .yieldedToHuman, .inputHeld, .secureInput, .sessionExpired: return 409
         case .permissionMissing: return 403
         case .detectorUnavailable: return 503
         case .clientGone: return 499
@@ -56,7 +146,7 @@ enum InputStop: Error, Equatable, Sendable {
 
     var code: String {
         switch self {
-        case .yieldedToHuman: return "yielded_to_human"
+        case .yieldedToHuman, .inputHeld: return "yielded_to_human"
         case .secureInput: return "secure_input"
         case .permissionMissing: return "permission_denied_403"
         case .detectorUnavailable: return "human_detector_unavailable"
@@ -67,7 +157,9 @@ enum InputStop: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .yieldedToHuman: return "the user is active; input stopped"
+        case .yieldedToHuman(let kind):
+            return "input stopped because the user is active. Last input of the user: \(HumanInputClass.label(kind))"
+        case .inputHeld(let held): return HeldInput.message(held)
         case .secureInput:
             return "secure input is on; input stopped. Either a password field has the focus, "
                 + "or a terminal app has Secure Keyboard Entry on"
@@ -79,10 +171,22 @@ enum InputStop: Error, Equatable, Sendable {
         }
     }
 
+    /// When to try again. The numbers are the ones that the quiet wait uses.
+    static let retryHint = "Read the screen before you try again. The next call itself waits, "
+        + "\(Int(QuietPolicy().maxWait)) s maximum, until the user makes no input for \(QuietPolicy.defaultQuietPeriod) s"
+
     /// The response body. `completed` counts the full operations before the stop.
     func json(completed: Int = 0) -> [String: Any] {
         var body: [String: Any] = ["ok": false, "code": code, "error": message, "completed": completed]
         if self == .permissionMissing { body["missing"] = "input_monitoring" }
+        if case .yieldedToHuman(let kind) = self {
+            body["userInput"] = kind?.rawValue ?? HumanInputClass.unknown
+            body["hint"] = Self.retryHint
+        }
+        if case .inputHeld(let held) = self {
+            body["userInput"] = HumanInputClass.held.rawValue
+            body["held"] = held.map(\.rawValue)
+        }
         return body
     }
 }
@@ -145,6 +249,8 @@ struct HumanClassifier {
         case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
              .otherMouseDown, .otherMouseUp:
             return .click
+        case .flagsChanged:
+            return .modifier
         default:
             return .key
         }
@@ -234,16 +340,27 @@ final class HumanActivityMonitor: @unchecked Sendable {
         var humanCount: UInt64 = 0
         var realHumanCount: UInt64 = 0
         var last: HumanEvent?
+        /// The class of the last event that is not `.tapDisabled`.
+        var lastReal: HumanInputClass?
         /// The time of the last permit to post an event of the agent.
         var ownInputAt = -TimeInterval.infinity
         /// A session can post input, and no human event came after its wait.
         var armed = false
         var onActivity: (() -> Void)?
+        /// As `armed`, but it stays after the end of the session, while the tap is on.
+        var awaitsHuman = false
+        var onHuman: (() -> Void)?
 
         /// The hook for the first event after a quiet wait, else nil.
         mutating func disarm() -> (() -> Void)? {
             defer { armed = false }
             return armed ? onActivity : nil
+        }
+
+        /// The hook for the first real human event after a quiet wait, else nil.
+        mutating func noteHuman() -> (() -> Void)? {
+            defer { awaitsHuman = false }
+            return awaitsHuman ? onHuman : nil
         }
     }
 
@@ -261,8 +378,8 @@ final class HumanActivityMonitor: @unchecked Sendable {
     fileprivate let secureInputActive: (_ limit: TimeInterval) -> Bool?
     /// False for a locked screen or a switched user.
     fileprivate let userSessionActive: () -> Bool
-    /// True while a button or a modifier (not Caps Lock) is down.
-    private let inputHeld: () -> Bool
+    /// The buttons and modifiers (not Caps Lock) that are down.
+    private let inputHeld: () -> [HeldInput]
 
     /// Held for a start or a stop of the tap. A checkpoint takes it for a short
     /// time, at most each `HumanActivitySession.sightInterval`.
@@ -287,7 +404,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
          systemIdle: @escaping () -> TimeInterval? = { nil },
          secureInputActive: @escaping (_ limit: TimeInterval) -> Bool?,
          userSessionActive: @escaping () -> Bool,
-         inputHeld: @escaping () -> Bool) {
+         inputHeld: @escaping () -> [HeldInput]) {
         self.policy = policy
         self.linger = linger
         self.schedule = schedule
@@ -312,6 +429,14 @@ final class HumanActivityMonitor: @unchecked Sendable {
     /// this soon after a permit to post is from the agent.
     static let ownInputTolerance: TimeInterval = 0.1
 
+    /// The tap and the system give a slightly different time for one event. An input
+    /// that is not more than this after the last event of the tap is that event.
+    static let seenInputTolerance: TimeInterval = 0.1
+
+    /// macOS can renew its idle time this late (measured: about 0.5 s), so an input that
+    /// the tap did not see can be this much newer than the idle time tells.
+    static let systemIdleDelay: TimeInterval = 0.5
+
     /// Monotonic seconds.
     static func uptime() -> TimeInterval {
         TimeInterval(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
@@ -322,6 +447,12 @@ final class HumanActivityMonitor: @unchecked Sendable {
     /// must only give the work to a different queue.
     func setOnActivity(_ hook: @escaping () -> Void) {
         state.withLockUnchecked { $0.onActivity = hook }
+    }
+
+    /// Set the hook for the first real human event after a quiet wait, also after the
+    /// end of that session while the tap stays on. It runs as `setOnActivity`.
+    func setOnHuman(_ hook: @escaping () -> Void) {
+        state.withLockUnchecked { $0.onHuman = hook }
     }
 
     /// Open a session, and start the tap if it is not on. On
@@ -341,12 +472,18 @@ final class HumanActivityMonitor: @unchecked Sendable {
         if current.shutDown { return .failure(.detectorUnavailable) }
         // A tap that macOS disabled in the linger missed events: start a new one.
         if let tap, current.alive, openSessions > 0 || tap.ensureEnabled() {
-            // The tap gets no keys in secure input, so ask the system too.
+            // The tap gets no keys in secure input, so ask the system too. This makes the
+            // gap smaller, and does not close it: after a pause in the typing, macOS can
+            // give an older time than that of the last key. What remains: keys during
+            // secure input while the tap is on, then a call of the agent in the next 0.4 s.
             if let idle = systemIdle() {
                 state.withLockUnchecked {
-                    let inputAt = clock() - max(0, idle)
+                    let now = clock()
+                    let inputAt = now - max(0, idle)
                     if inputAt > $0.ownInputAt + Self.ownInputTolerance {
-                        $0.observedSince = max($0.observedSince, inputAt)
+                        // The time of an event that the tap saw is exact.
+                        let seen = inputAt <= ($0.last?.time ?? -.infinity) + Self.seenInputTolerance
+                        $0.observedSince = max($0.observedSince, seen ? inputAt : min(now, inputAt + Self.systemIdleDelay))
                     }
                 }
             }
@@ -363,7 +500,7 @@ final class HumanActivityMonitor: @unchecked Sendable {
         let generation = current.generation &+ 1
         state.withLockUnchecked {
             $0 = State(generation: generation, alive: true, shutDown: $0.shutDown,
-                       observedSince: clock(), onActivity: $0.onActivity)
+                       observedSince: clock(), onActivity: $0.onActivity, onHuman: $0.onHuman)
         }
         let fresh = makeTap({ [weak self] in self?.record($0, generation: generation) },
                             { [weak self] in self?.tapExited(generation: generation) })
@@ -373,16 +510,15 @@ final class HumanActivityMonitor: @unchecked Sendable {
             if error == .tapStartTimeout { stuckTap = fresh }
             return .failure(error == .permissionMissing ? .permissionMissing : .detectorUnavailable)
         }
-        // The tap sees the events from now on. The system knows the time of the
-        // last event before that. Read it before the clock, so an error is a
-        // longer wait.
-        let idle = max(0, systemIdle() ?? 0)
+        // The tap sees the events from now on, so it watches the full quiet period
+        // itself. Do not use `systemIdle` here: macOS can renew it about 0.5 s late,
+        // which is longer than the quiet period.
         let started: State? = state.withLockUnchecked { s in
             if s.shutDown {
                 s.alive = false
                 return nil
             }
-            s.observedSince = clock() - idle
+            s.observedSince = clock()
             return s
         }
         guard let started else {
@@ -435,23 +571,29 @@ final class HumanActivityMonitor: @unchecked Sendable {
         state.withLockUnchecked {
             $0.alive = false
             $0.last = nil
+            $0.lastReal = nil
             $0.humanCount = 0
             $0.realHumanCount = 0
             $0.armed = false
+            $0.awaitsHuman = false
         }
     }
 
     private func record(_ kind: HumanInputClass, generation: UInt64) {
         let event = HumanEvent(time: clock(), kind: kind)
-        let hook: (() -> Void)? = state.withLockUnchecked {
+        let (hook, human): ((() -> Void)?, (() -> Void)?) = state.withLockUnchecked {
             // A late callback after the stop of the tap must store nothing.
-            guard $0.generation == generation, $0.alive else { return nil }
+            guard $0.generation == generation, $0.alive else { return (nil, nil) }
             $0.humanCount &+= 1
-            if kind != .tapDisabled { $0.realHumanCount &+= 1 }
+            if kind != .tapDisabled {
+                $0.realHumanCount &+= 1
+                $0.lastReal = kind
+            }
             $0.last = event
-            return $0.disarm()
+            return ($0.disarm(), kind == .tapDisabled ? nil : $0.noteHuman())
         }
         hook?()
+        human?()
     }
 
     private func tapExited(generation: UInt64) {
@@ -482,7 +624,8 @@ final class HumanActivityMonitor: @unchecked Sendable {
         while true {
             if let stop = session.environmentStop(clientGone: clientGone) { return .stop(stop) }
             recordBlindness(generation: session.generation)
-            if inputHeld() { record(.held, generation: session.generation) }
+            let held = inputHeld()
+            if !held.isEmpty { record(.held, generation: session.generation) }
             let now = clock()
             // The decision and the baseline use one lock, so no event can come
             // between them without notice.
@@ -495,14 +638,19 @@ final class HumanActivityMonitor: @unchecked Sendable {
                     session.baseline = s.humanCount
                     session.realHumanBaseline = s.realHumanCount
                     s.armed = true
+                    s.awaitsHuman = true
                     session.quietResult = s.humanCount != session.countAtBegin
+                    session.waitInput = s.realHumanCount != session.realHumanAtBegin ? s.lastReal : nil
                 }
-                if d == .yield { session.stopped = s.activityStop(sinceRealHuman: session.realHumanAtBegin) }
+                if d == .yield {
+                    session.stopped = held.isEmpty
+                        ? s.activityStop(sinceRealHuman: session.realHumanAtBegin) : .inputHeld(held)
+                }
                 return (d, session.stopped)
             }
             switch decision {
             case .proceed: return .ready(humanSeen: session.sawHuman)
-            case .yield: return .stop(stop ?? .yieldedToHuman)
+            case .yield: return .stop(stop ?? .yieldedToHuman(nil))
             case .waitForQuiet(let remaining): sleep(min(max(remaining, 0.001), 0.05))
             }
         }
@@ -514,8 +662,8 @@ extension HumanActivityMonitor.State {
     /// wins over a later `.tapDisabled` event so a tap timeout never downgrades
     /// a user yield (409) to detector unavailable (503).
     fileprivate func activityStop(sinceRealHuman: UInt64) -> InputStop {
-        if realHumanCount != sinceRealHuman { return .yieldedToHuman }
-        return last?.kind == .tapDisabled ? .detectorUnavailable : .yieldedToHuman
+        if realHumanCount != sinceRealHuman { return .yieldedToHuman(lastReal) }
+        return last?.kind == .tapDisabled ? .detectorUnavailable : .yieldedToHuman(nil)
     }
 }
 
@@ -533,6 +681,7 @@ final class HumanActivitySession: @unchecked Sendable {
     fileprivate var baseline: UInt64?
     fileprivate var realHumanBaseline: UInt64?
     fileprivate var quietResult: Bool?
+    fileprivate var waitInput: HumanInputClass?
     fileprivate var stopped: InputStop?
     private var ended = false
     private var sightCheckedAt = -TimeInterval.infinity
@@ -554,6 +703,10 @@ final class HumanActivitySession: @unchecked Sendable {
         monitor.state.withLockUnchecked { _ in quietResult ?? true }
     }
 
+    /// The class of the last input of the user in the quiet wait. Nil when there was
+    /// none, or when it is not known.
+    var inputInWait: HumanInputClass? { monitor.state.withLockUnchecked { _ in waitInput } }
+
     /// The stop for a session that cannot continue. Call it with the lock.
     fileprivate func brokenStop(_ s: HumanActivityMonitor.State) -> InputStop? {
         if let stopped { return stopped }
@@ -563,7 +716,7 @@ final class HumanActivitySession: @unchecked Sendable {
             // The counts of a different generation tell nothing about this one.
             let human = s.generation == generation
                 && s.realHumanCount != realHumanBaseline ?? realHumanAtBegin
-            stopped = human ? .yieldedToHuman : .detectorUnavailable
+            stopped = human ? .yieldedToHuman(s.lastReal) : .detectorUnavailable
         }
         return stopped
     }
@@ -647,6 +800,27 @@ final class HumanActivitySession: @unchecked Sendable {
         }
     }
 
+    /// The user acted after the quiet wait, or the tap cannot tell it. It reads the
+    /// counts, because a different stop can come first, and that one stays. Call it with
+    /// the lock.
+    private func humanActed(_ s: HumanActivityMonitor.State) -> Bool {
+        switch stopped {
+        case .yieldedToHuman, .detectorUnavailable: return true
+        default: break
+        }
+        return s.shutDown || !s.alive || s.generation != generation || s.humanCount != baseline
+    }
+
+    /// `humanActed` for the callers with no lock. It stops nothing.
+    var humanActive: Bool { monitor.state.withLockUnchecked { humanActed($0) } }
+
+    /// Run `body` only when the user did not act. The hooks for an act that comes at the
+    /// same time run after `body`. The tap waits for it, so `body` must return at once, and
+    /// it must not use the monitor.
+    func unlessHumanActive(_ body: () -> Void) {
+        monitor.state.withLockUnchecked { if !humanActed($0) { body() } }
+    }
+
     /// Safe to call more than one time. The last open session starts the linger.
     func end() {
         let first: Bool = monitor.state.withLockUnchecked { _ in
@@ -723,15 +897,12 @@ private func liveSystemIdle() -> TimeInterval? {
     return CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
 }
 
-/// Gives only a yes or a no, and stores nothing.
-private func liveInputHeld() -> Bool {
-    let modifiers: CGEventFlags = [
-        .maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn,
-    ]
-    return !CGEventSource.flagsState(.hidSystemState).isDisjoint(with: modifiers)
-        || [CGMouseButton.left, .right, .center].contains {
-            CGEventSource.buttonState(.hidSystemState, button: $0)
-        }
+/// Gives only names, and stores nothing. `keyState` gives false for a key that is
+/// down while secure input is on, but the quiet wait stops for secure input first.
+private func liveInputHeld() -> [HeldInput] {
+    HeldInput.held(flags: CGEventSource.flagsState(.hidSystemState),
+                   keyDown: { CGEventSource.keyState(.hidSystemState, key: $0) },
+                   buttonDown: { CGEventSource.buttonState(.hidSystemState, button: $0) })
 }
 
 /// The event taps of the system, or none after an error.

@@ -113,9 +113,10 @@
                     "down",
                     "up",
                     "drag",
+                    "path",
                     "scroll"
                   ],
-                  "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`."
+                  "description": "For `mouse`: the operation (default `move`). `path` makes many lines in one operation. Use `down` only in a `batch` that also has the `up`."
                 },
                 "x": {
                   "type": "number",
@@ -145,6 +146,34 @@
                 "steps": {
                   "type": "number",
                   "description": "For `drag`: mouse position count (default 20)."
+                },
+                "strokes": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there."
+                },
+                "box": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "For `path` with `view`: the canvas area `[x,y,w,h]` in points."
+                },
+                "view": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "For `path`: the `[width,height]` of the area for your coordinates, for example `[1000,700]`. The tool puts this area in the middle of `box` and keeps its shape. With no `view`, give screen points and no `box`."
+                },
+                "curve": {
+                  "type": "boolean",
+                  "description": "For `path`: `true` makes smooth lines through the points."
                 },
                 "dy": {
                   "type": "number",

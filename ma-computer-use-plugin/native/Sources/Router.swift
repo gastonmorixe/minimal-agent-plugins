@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 11
+    static let helperVersion = 14
 
     /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
@@ -109,20 +109,53 @@ enum Router {
         } else if Safety.mutatingRoutes.contains(route) {
             result = handleInput(route, body, clientGone: clientGone, endsAt: endsAt,
                                  store: .shared, effects: .live)
-        } else if let id = body.string("inputSession") {
-            // A read between two inputs of a batch. The session stays open
-            // while it runs.
-            switch InputSessionStore.shared.read(id: id, clientGone: clientGone, body: {
+        } else {
+            let read = runRead(id: body.string("inputSession"), clientGone: clientGone, store: .shared,
+                               cursor: InputEffects.live.cursor, drawn: { AgentCursor.send($0) },
+                               used: { StatusFeed.shared.send(.used) }) {
                 handleRead(route, body, clientGone: clientGone, endsAt: endsAt)
-            }) {
+            }
+            switch read {
             case .success(let reply): return reply
             case .failure(let stop): result = stopReply(stop)
             }
-        } else {
-            return handleRead(route, body, clientGone: clientGone, endsAt: endsAt)
         }
+        // After the reply is ready: also a refused input shows the status.
+        StatusFeed.shared.send(.after(status: result.status))
         Safety.shared.log(route: route, body: rawBody, status: result.status)
         return result
+    }
+
+    /// One read, with the events of the drawn cursor and the status icon.
+    /// - id: the session of a batch, which stays open while the read runs, or nil.
+    /// - drawn: the drawn cursor only, for a read with no session. A visible cursor
+    ///   stays during the read, and a hidden one does not appear.
+    /// - used: a read with no session. It comes after `read`: an icon that appears
+    ///   during a screenshot could be in the picture.
+    static func runRead<T>(id: String?, clientGone: @escaping () -> Bool, store: InputSessionStore,
+                           cursor: (CursorEvent) -> Void, drawn: (CursorEvent) -> Void, used: () -> Void,
+                           read: () -> T) -> Result<T, InputStop> {
+        guard let id else {
+            drawn(.begin(.working, at: nil))
+            defer {
+                drawn(.end)
+                used()
+            }
+            return .success(read())
+        }
+        // `begin` runs after the check of the session: an expired one shows no "on".
+        let result = store.read(id: id, clientGone: clientGone, begin: { cursor(.begin(.working, at: nil)) }, body: read)
+        switch result {
+        case .success: cursor(.end)
+        case .failure(let stop): tellStop(stop, cursor)
+        }
+        return result
+    }
+
+    /// Tell the stop of a request that sent no `.begin`. An expired session tells
+    /// nothing: the cursor and the "on" can be from the open batch of another client.
+    static func tellStop(_ stop: InputStop, _ cursor: (CursorEvent) -> Void) {
+        if stop != .sessionExpired { cursor(.stopped(stop)) }
     }
 
     /// The 403 when Accessibility is absent, else nil.
@@ -255,9 +288,10 @@ enum Router {
     /// The 409 when `p` is not in the target window, or not in the target app
     /// when the target names no window, else nil. Call it immediately before
     /// the press or the scroll.
-    static func pointError(_ p: CGPoint, _ target: AXService.InputTarget?) -> (status: Int, json: Any)? {
+    static func pointError(_ p: CGPoint, _ target: AXService.InputTarget?,
+                           limit: TimeInterval) -> (status: Int, json: Any)? {
         guard let target else { return nil }
-        if AXService.pointIsInTarget(p, window: target.window, pid: target.pid) { return nil }
+        if AXService.pointIsInTarget(p, window: target.window, pid: target.pid, limit: limit) { return nil }
         let place = target.window == nil ? "app" : "window"
         return (409, ["error": "the element at the point is not in the target \(place), or it could not be read; no input was sent",
                       "code": "point_not_in_window"])

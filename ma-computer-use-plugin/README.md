@@ -144,7 +144,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `11`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `14`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -215,6 +215,7 @@ AX-first. The tool and parameter descriptions in `manifest.json` are the agent-f
 {"action":"perform","el":"e7","axAction":"AXPress"}   // click a real element
 {"action":"setValue","el":"e12","value":"hello"}      // set a text field
 {"action":"mouse","op":"click","x":260,"y":150}       // raw click (points, top-left)
+{"action":"mouse","op":"path","windowId":4711,"box":[300,200,900,630],"view":[1000,700],"curve":true,"strokes":[[100,600,500,80,900,600],[300,350,700,350]]} // draw
 {"action":"type","text":"hello world"}                // inject text into focus
 {"action":"key","combo":"cmd+s"}                      // shortcut
 {"action":"targets","bundleId":"com.apple.TextEdit"} // display + window ids
@@ -228,6 +229,34 @@ AX-first. The tool and parameter descriptions in `manifest.json` are the agent-f
 Coordinates are **logical points, top-left origin**, across all displays. AX `bbox`
 is `[x,y,w,h]` in the same space, so click an element at `x=bbox[0]+bbox[2]/2`,
 `y=bbox[1]+bbox[3]/2`.
+
+### Draw with `path`
+
+`mouse` with `op:"path"` draws 1 to 300 freehand strokes in one call, also as a step of a
+`batch`. A stroke is a flat list `[x,y,x,y]` of 2 points or more: button down, moves, button up.
+
+1. `view` is the drawing space, and `box` is the canvas in screen points. The plugin uses one
+   scale for x and y and puts the drawing in the center. With no `view`, the points are screen
+   points, and `box` is an error.
+2. `curve: true` gives a smooth curve through the points. The plugin calculates it and adds
+   points where the curve bends, so the drawing takes more time.
+3. `windowId` or `pid` is necessary. With only a `pid`, the focused window of the app is the target.
+4. The helper refuses the full plan before the first stroke when a point is outside the window
+   (`point_not_in_window`), or when the time is too short (`path_too_long_for_time`, with `fits`).
+5. The result gives `completed` and `total`, also after a stop. `partial: true` means that a part
+   of the next stroke is drawn too. After a stop the button is up.
+6. Before each stroke, the helper checks the kill switch, the front app, the window frame, the
+   element at the first point and the time that remains. In a long stroke it checks the app and
+   the window again after each 25 moves, and it stops when the window gives no answer in 0.25 s or
+   the time ends. `window_changed` means that the window moved, closed or
+   lost its place. A stroke that starts on a password field gives `secure_field`.
+7. One `path` is one entry of the rate limit, the same as one `drag` or one `type`.
+8. The action log has the number of strokes and points, not the points.
+
+Known limits: the helper checks only the first point of a stroke for a cover or a password field,
+so start with a small call and look at a screenshot.
+The pause between points is 8 ms (`InputService.pathPointPause`). An app that reads one move for
+each frame can lose points at this speed. The live test is not complete.
 
 ### Open an app or a page
 
@@ -298,18 +327,69 @@ than 5 s and then loads needs it.
 ### The drawn cursor
 
 The helper draws its own colored pointer where the agent acts. It never takes the focus or
-a click, and `screen` and `area` screenshots do not show it. It fades out after 4 s with
-no action.
+a click, and `screen` and `area` screenshots do not show it. A label tells what the agent
+does, for example `clicking...`, `drawing...` or `typing...`. It never shows the text or the key. The
+pointer stays with `working...` between two actions and during a read. It fades out after 6 s
+with no request, or at once when you take control.
 
 | Input                                                                                                   | `via`     | Your pointer                         |
 | ------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------ |
 | One left click on a native button, check box, radio button, disclosure triangle, or an empty text field | `ax`      | does not move                        |
-| Another click, a click in a web page, or a drag                                                         | `pointer` | moves for a short time and goes back |
+| Another click, a click in a web page, a drag, or a path                                                 | `pointer` | moves for a short time and goes back |
 | `move`, `down`, `up`, or a scroll at a point                                                            | none      | moves and stays there                |
 
-The pointer does not go back when you moved the mouse, or when the input stopped in the
-middle of a click. If `warning` says that `AXPress` gave an error, the app possibly did the
+The pointer does not go back when you used the mouse or the keyboard, or when the helper
+could not see if you did. If `warning` says that `AXPress` gave an error, the app possibly did the
 click: read the screen before you click again.
+
+### The status icon
+
+A small icon at the top center of the screen tells you if an agent uses the Mac. It shows
+large in the middle first, then it moves to its place. It never takes the focus or a click,
+and `screen` and `area` screenshots do not show it.
+
+| Label                      | Meaning                                                  | Goes away after |
+| -------------------------- | -------------------------------------------------------- | --------------: |
+| `Computer use on`          | The agent acts, a batch is open, or it acted just before |             3 s |
+| `Paused, you have control` | You used the mouse or the keyboard, so the input stopped |            12 s |
+| `Computer use ready`       | The agent used the tool, but no action runs              |            45 s |
+| `Input off`                | The kill switch is on                                    |             8 s |
+
+For the icon, a batch is open from its first input to its last. If only reads come after
+that, the icon shows `Computer use ready` after 3 s, also while these reads still run.
+
+`Input off` comes one time after you turn the kill switch on, and again at each input that
+the helper refuses. A read does not show it again.
+
+`Paused` also comes when you act up to 3 s after the last action, while the icon still shows
+`Computer use on`. The next action of the agent ends `Paused`. With Reduce Motion, the glow
+does not move.
+
+You can select the style of the icon:
+
+| `badgeStyle` | Look                                          |
+| ------------ | --------------------------------------------- |
+| `regular`    | Frosted glass with a dark layer. The default  |
+| `tinted`     | Glass with a violet layer                     |
+| `clear`      | Clear glass: you see more of what is below it |
+
+Set it in `~/.minimal-agent/config.jsonc`, or with the environment variable
+`CUD_BADGE_STYLE`, which wins:
+
+```jsonc
+{ "plugins": { "ma-computer-use": { "badgeStyle": "tinted" } } }
+```
+
+1. An unknown value gives `regular` and one warning in the log.
+2. A change of the config is in use at the next `Computer` call, with no restart. A new
+   value of the variable needs a new session.
+3. All sessions share one icon. Each call sends its style one time, at its start, so the
+   last session that starts a call wins.
+4. Before macOS 26 there is no glass, so all three styles show the same dark blurred
+   background. With Reduce Transparency or Increase Contrast, the background is solid.
+
+To change the place, the glow or its frame rate, edit the constants at the top of
+`native/Sources/StatusIcon.swift` (`place`, `glintOn`, `glowRate`).
 
 ## Safety
 
@@ -374,7 +454,14 @@ late. Nothing else ends this time: after a click on a different field, a `perfor
 a different app, a page can still move the focus late. So wait 5 s before you type in a
 different field of that app.
 If the helper cannot tell the app of the field, it refuses in each app. If it cannot read
-the element, it permits the input, and the focus checks still run. Escape has no such check.
+the element, it permits the input, and the focus checks still run. Escape does not have this
+5 s limit, but while a password field has the focus, the helper refuses Escape too.
+The reads that find the element at the point of one click share 2 s, or the time that the call
+has left when that is less. Each stroke of a `path` has its own 2 s. When they get no answer in that time, the helper sends nothing. The
+code is `point_no_answer`, or `point_not_in_window` when the check of the target got no answer.
+Each is an error of one step, so a `batch` with `stopOnError: false` continues. Later reads of the
+role and state of that element have their own limits, and with no answer there the helper uses
+the mouse.
 
 The helper also reads secure input before each typed character and each key. So a field
 that turns on secure input stops the text at the next character. If the helper cannot
@@ -430,7 +517,8 @@ Known limits:
 ### When the user is active
 
 Before the first input of a call, the helper waits for 0.4 s with no input of the user.
-The time before the call counts, so there is no wait when you are idle. It gives up after 5 s maximum. Then it checks again immediately before each event. A
+While the event tap is on, the time before the call counts, so there is no wait when you are
+idle. The first call after the tap was off always waits the full 0.4 s. It gives up after 5 s maximum. Then it checks again immediately before each event. A
 `batch` waits one time only, for all its steps.
 
 | Code                         | Status | Cause                                                    |
@@ -443,6 +531,18 @@ The time before the call counts, so there is no wait when you are idle. It gives
 
 Each of these codes stops a `batch`, also with `stopOnError: false`.
 
+With `yielded_to_human`, `userInput` has the class of your last input: `pointer_move`,
+`click`, `scroll`, `key`, `modifier`, `held` or `unknown`. The error text has it too. It never
+has the key, the point or the app. The `hint` tells when to try again. The helper never
+continues by itself.
+
+A modifier key or a mouse button that you hold also counts as active. When it is still
+held at the end of the wait, the error names it and `held` has its name, for example
+`["fn"]`. Press and release that key. macOS can keep the Fn flag on with no key down, so
+Fn counts only while Fn, a function key, an arrow key or a navigation key is down. For a key
+that is not Fn, the error says only "a key", and `held` has `key`. For Command, Shift, Option and Control the flag alone
+counts. Caps Lock never counts.
+
 A browser can keep secure input on after a password field lost the focus. Then bring a
 different app to the front and try again. The `hint` of `secure_input` says the same.
 
@@ -450,7 +550,7 @@ The event tap starts with the first input call and stays on for 60 s after the l
 so the next call knows if you are idle. The input session of a call ends after 35 s
 maximum. If the client dies between two requests or in a read, its session ends in 3 s.
 While the tap is on, the code keeps the time and the class of the last event, a count of events and a sum of move
-distances. It keeps no key, character or pointer position. The time of a 409 in the action log shows approximately when you
+distances. A stop can also have the name of a held modifier or button. It keeps no other key, character or pointer position. The time of a 409 in the action log shows approximately when you
 were active.
 
 Limits:
@@ -513,7 +613,7 @@ The fastlane equivalent is `cd native && fastlane mac notarize`.
 manifest.json            # declares the Computer tool
 handlers/computer.ts     # tool handler (thin unix-socket client)
 bin/cud.ts               # control CLI + auto-spawn
-lib/{build-helper,client,embedded-helper,helper-stamp,missing-helper,paths,render,routes,spawn-lock,style,types}.ts
+lib/{badge-style,build-helper,client,embedded-helper,helper-stamp,missing-helper,paths,render,routes,spawn-lock,strokes,style,types}.ts
 ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 native/
   Sources/*.swift        # the daemon (build compiles these with swiftc)

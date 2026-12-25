@@ -93,6 +93,8 @@ struct OpenEffects {
     var handle: (AXUIElement) -> String
     var clock: () -> TimeInterval
     var pause: (TimeInterval) -> Void
+    /// As `InputEffects.cursor`.
+    var cursor: (CursorEvent) -> Void
 }
 
 extension Router {
@@ -117,6 +119,7 @@ extension Router {
             var run = OpenRun(request: request, app: app, call: call, gone: clientGone, fx: effects,
                               startedAt: effects.clock(), endsAt: endsAt)
             let reply = run.run()
+            effects.cursor(call.stopped.map { .stopped($0) } ?? .end)
             guard let stop = call.stopped else { return reply }
             let stopped = stopReply(stop, completed: 0)
             var json = (stopped.json as? [String: Any] ?? [:]).merging(run.facts) { a, _ in a }
@@ -127,7 +130,9 @@ extension Router {
         }
         switch result {
         case .success(let reply): return reply
-        case .failure(let stop): return stopReply(stop)
+        case .failure(let stop):
+            tellStop(stop, effects.cursor)
+            return stopReply(stop)
         }
     }
 }
@@ -211,6 +216,8 @@ struct OpenRun {
         let stopped: InputEffects.Reply = (409, ["error": "input stopped"])
         if let message = fx.disabled() { return (429, ["error": message]) }
         if call.checkpoint() != nil { return stopped }
+        // "Computer use on", as for the other inputs. It has no point.
+        call.unlessHumanActive { fx.cursor(.begin(.working, at: nil)) }
         let (end, frontEnd) = Self.limits(now: startedAt, timeout: request.timeout, endsAt: endsAt)
         let page = request.url != nil
         let running = fx.running(app.bundleId)
@@ -391,5 +398,6 @@ extension OpenEffects {
         },
         handle: { Registry.shared.put($0) },
         clock: HumanActivityMonitor.uptime,
-        pause: { usleep(useconds_t($0 * 1_000_000)) })
+        pause: { usleep(useconds_t($0 * 1_000_000)) },
+        cursor: { InputEffects.live.cursor($0) })
 }

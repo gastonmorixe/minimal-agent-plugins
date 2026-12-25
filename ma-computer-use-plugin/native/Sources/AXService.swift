@@ -285,9 +285,6 @@ enum AXService {
         return false
     }
 
-    /// The total time for the hit test of one press.
-    static let pointBudget: TimeInterval = 4
-
     /// Pure rule for a press when the target names only an app: the hit
     /// element, or the app at the top of its parents, is the target app.
     static func pointIsInApp<S: Sequence>(_ path: S) -> Bool where S.Element == PointNode {
@@ -303,13 +300,15 @@ enum AXService {
     }
 
     /// Hit-test `p` and apply `pointIsInWindow`, or `pointIsInApp` when there
-    /// is no window. The reads stop when the rule has its answer.
-    static func pointIsInTarget(_ p: CGPoint, window: AXUIElement?, pid: pid_t?) -> Bool {
-        let deadline = DispatchTime.now() + pointBudget
-        var hit: AXUIElement?
-        let sys = AXUIElementCreateSystemWide()
-        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &hit) == .success else { return false }
-        var next = hit
+    /// is no window. The reads stop when the rule has its answer. False after `limit`.
+    static func pointIsInTarget(_ p: CGPoint, window: AXUIElement?, pid: pid_t?, limit: TimeInterval) -> Bool {
+        let deadline = DispatchTime.now() + limit
+        return bounded(limit) { pointIsInTarget(p, window: window, pid: pid, deadline: deadline) } ?? false
+    }
+
+    private static func pointIsInTarget(_ p: CGPoint, window: AXUIElement?, pid: pid_t?, deadline: DispatchTime) -> Bool {
+        guard let hit = hitTest(p, reads: .live).element else { return false }
+        var next: AXUIElement? = hit
         var hops = 0
         let path = AnyIterator<PointNode> {
             guard let cur = next, hops < maxAncestorHops, DispatchTime.now() < deadline else { return nil }
@@ -328,12 +327,25 @@ enum AXService {
         return window == nil ? pointIsInApp(path) : pointIsInWindow(path)
     }
 
+    /// The frame of the target window, for a `path`. With no window in `target`, it
+    /// takes the focused window of the app, or its main window, and keeps it there.
+    static func frame(ofTarget target: inout InputTarget) -> CGRect? {
+        if target.window == nil, let pid = target.pid {
+            let app = timed(AXUIElementCreateApplication(pid))
+            target.window = app.value(kAXFocusedWindowAttribute as String) ?? app.value(kAXMainWindowAttribute as String)
+        }
+        return target.window.flatMap { reading($0) { $0.frame } }
+    }
+
     /// The element at the point of a press, read before the press. The verdict is
-    /// nil when it cannot be read. The pid is only for a password field.
-    static func clickedField(at p: CGPoint) -> (verdict: SecureField.Verdict?, pid: pid_t?) {
-        var hit: AXUIElement?
-        let error = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit)
-        guard error == .success, let hit else { return (nil, nil) }
+    /// nil when it cannot be read, or not in `limit`. The pid is only for a password
+    /// field.
+    static func clickedField(at p: CGPoint, limit: TimeInterval) -> (verdict: SecureField.Verdict?, pid: pid_t?) {
+        bounded(limit) { clickedField(at: p) } ?? (nil, nil)
+    }
+
+    private static func clickedField(at p: CGPoint) -> (verdict: SecureField.Verdict?, pid: pid_t?) {
+        guard let hit = hitTest(p, reads: .live).element else { return (nil, nil) }
         let verdict = reading(hit) { $0.secureKind().verdict }
         guard SecureField.clickedFieldError(verdict) != nil else { return (verdict, nil) }
         return (verdict, clickedApp(hit.pid) { pid in
@@ -841,11 +853,74 @@ enum AXService {
 
     // MARK: - Hit test / focused
 
+    /// The reads of one hit test. The self-test uses fakes.
+    struct HitReads {
+        typealias Answer = (element: AXUIElement?, error: AXError)
+
+        var system: (CGPoint) -> Answer
+        var app: (pid_t, CGPoint) -> Answer
+        /// Front to back.
+        var windows: () -> [TargetsService.CGInfo]
+
+        static let live = HitReads(
+            system: { copyElement(AXUIElementCreateSystemWide(), $0) },
+            app: { pid, p in copyElement(timed(AXUIElementCreateApplication(pid)), p) },
+            windows: { TargetsService.cgWindows(onScreenOnly: true) })
+    }
+
+    /// The element at a point, or `cannotComplete` after `limit`. A click has one
+    /// budget for all its reads: `InputCall.pointTimeLeft()`.
+    static func hitTest(_ p: CGPoint, limit: TimeInterval) -> HitReads.Answer {
+        bounded(limit) { hitTest(p, reads: .live) } ?? (nil, .cannotComplete)
+    }
+
+    /// Use only this function for a hit test, in `bounded`: the drawn cursor and the
+    /// status icon are above all windows, and it never gives them.
+    ///
+    /// macOS normally looks through a window with `ignoresMouseEvents`, but Apple
+    /// does not document that. So when the answer is this process, or when there is
+    /// none, ask the app of the first window below the panels. When the first read has
+    /// no answer in time, there is no second read.
+    static func hitTest(_ p: CGPoint, reads: HitReads) -> HitReads.Answer {
+        let first = reads.system(p)
+        let isOwn = first.element.map { $0.pid == getpid() } ?? false
+        if first.element != nil, !isOwn { return first }
+        // Never a panel of the helper, also when nothing is below it.
+        let miss: HitReads.Answer = isOwn ? (nil, .noValue) : first
+        if miss.error == .cannotComplete { return miss }
+        guard let below = pidBelowPanels(at: p, own: getpid(), windows: reads.windows()) else { return miss }
+        return reads.app(below, p)
+    }
+
+    private static func copyElement(_ root: AXUIElement, _ p: CGPoint) -> HitReads.Answer {
+        var hit: AXUIElement?
+        let error = AXUIElementCopyElementAtPosition(root, Float(p.x), Float(p.y), &hit)
+        return (error == .success ? hit : nil, error)
+    }
+
+    /// Wait `limit` maximum for some reads, else nil. The timeout of macOS is for each
+    /// read, and on the system-wide element it is for the full process, also for each
+    /// `perform`. A late read ends on its own thread, and nobody uses its answer.
+    static func bounded<T>(_ limit: TimeInterval, _ read: @escaping () -> T) -> T? {
+        guard limit > 0 else { return nil }
+        return try? Bridge.wait("the element at the point", timeout: limit) { done in
+            DispatchQueue.global(qos: .userInitiated).async { done(read(), nil) }
+        }
+    }
+
+    /// The app of the first window at `p` below the panels of the helper. Nil when the
+    /// first window there is not a panel. A window of another app above the panels (a
+    /// menu, an alert, an overlay) gets the click, so the app below is not the answer. Pure.
+    /// - windows: front to back.
+    static func pidBelowPanels(at p: CGPoint, own: pid_t, windows: [TargetsService.CGInfo]) -> pid_t? {
+        let here = windows.filter { $0.alpha > 0 && $0.bounds.contains(p) }
+        guard here.first?.pid == own else { return nil }
+        return here.first { $0.pid != own }?.pid
+    }
+
     static func elementAtPoint(x: CGFloat, y: CGFloat) -> [String: Any] {
-        let sys = AXUIElementCreateSystemWide()
-        var out: AXUIElement?
-        let err = AXUIElementCopyElementAtPosition(sys, Float(x), Float(y), &out)
-        guard err == .success, let el = out else {
+        let (out, err) = hitTest(CGPoint(x: x, y: y), limit: InputCall.pointTime)
+        guard let el = out else {
             return ["error": "no element at point", "axError": axErrorName(err)]
         }
         return ["element": describeElement(el, includeAttributes: false)]

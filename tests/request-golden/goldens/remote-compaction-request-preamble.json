@@ -622,6 +622,13 @@
                 "description": "For `perform`: the AX operation, for example `AXPress` (click) or `AXShowMenu`.",
                 "type": "string"
               },
+              "box": {
+                "description": "For `path` with `view`: the canvas area `[x,y,w,h]` in points.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
               "boxes": {
                 "description": "For `snapshot`: add `box=x,y,w,h` to each `interactive` line.",
                 "type": "boolean"
@@ -649,6 +656,10 @@
               },
               "cursor": {
                 "description": "For `screenshot`: show the pointer (default `false` for `window` and `app`).",
+                "type": "boolean"
+              },
+              "curve": {
+                "description": "For `path`: `true` makes smooth lines through the points.",
                 "type": "boolean"
               },
               "display": {
@@ -750,7 +761,7 @@
                 "type": "array"
               },
               "op": {
-                "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`.",
+                "description": "For `mouse`: the operation (default `move`). `path` makes many lines in one operation. Use `down` only in a `batch` that also has the `up`.",
                 "enum": [
                   "move",
                   "click",
@@ -760,6 +771,7 @@
                   "down",
                   "up",
                   "drag",
+                  "path",
                   "scroll"
                 ],
                 "type": "string"
@@ -809,6 +821,16 @@
                 "description": "For `batch`: stop after the first error (default `true`).",
                 "type": "boolean"
               },
+              "strokes": {
+                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there.",
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
               "text": {
                 "description": "For `type`: the text, also emoji and CJK. A tab pushes `tab`, and a new line pushes `return`, which can send a message or a `<form>`. A password field gives `[redacted]`, and `type` and `key` into it give an error: the user must type passwords. `focusUnknown:true`: no password field check was possible. If a page moves the keyboard input, a password field with no `secure_input` can get up to 25 characters. `text_too_long_for_time`: no text was typed: send it in parts.",
                 "type": "string"
@@ -839,6 +861,13 @@
               "valueContains": {
                 "description": "For `find`: case-insensitive text in the value.",
                 "type": "string"
+              },
+              "view": {
+                "description": "For `path`: the `[width,height]` of the area for your coordinates, for example `[1000,700]`. The tool puts this area in the middle of `box` and keeps its shape. With no `view`, give screen points and no `box`.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
               },
               "visibleOnly": {
                 "description": "For `snapshot` and `targets`: only the parts on the screen (default `true`).",

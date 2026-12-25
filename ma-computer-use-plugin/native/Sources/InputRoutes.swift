@@ -13,6 +13,7 @@ enum InputRequest {
     case down(at: CGPoint, button: CGMouseButton)
     case up(at: CGPoint)
     case drag(from: CGPoint, to: CGPoint, button: CGMouseButton, steps: Int)
+    case path(strokes: [[CGPoint]], button: CGMouseButton)
     case scroll(dy: Int32, dx: Int32, at: CGPoint?)
     case type(String)
     case key(code: CGKeyCode, flags: CGEventFlags, holdMs: Int)
@@ -37,13 +38,39 @@ enum InputRequest {
         }
     }
 
-    /// What the drawn cursor shows, or nil for a request with no point.
-    var cursor: (AgentCursor.Action, CGPoint)? {
+    /// The state that the drawn cursor shows while this request runs. It is the one
+    /// place that maps an action to a state.
+    /// - hold: the button that the session holds before the request.
+    func cursorState(_ hold: HeldButton.Hold) -> CursorState {
         switch self {
-        case .click(let p, _, _), .down(let p, _): return (.click, p)
-        case .move(let p), .up(let p), .drag(_, let p, _, _): return (.move, p)
-        case .scroll(_, _, let p): return p.map { (.move, $0) }
-        default: return nil
+        case .move: return hold == .none ? .moving : .dragging
+        case .click, .down: return .clicking
+        case .up: return hold == .dragged ? .dragging : .clicking
+        case .drag: return .dragging
+        case .path: return .drawing
+        case .scroll(let dy, _, _): return .scrolling(ScrollWay(dy: dy))
+        case .type: return .typing
+        case .key: return .pressingKeys
+        case .activate, .setValue, .perform: return .working
+        }
+    }
+
+    /// The state after an Accessibility write to an element: the cursor goes to it.
+    /// - axAction: the action of `perform`, or nil for `setValue`.
+    static func cursorState(axAction: String?) -> CursorState {
+        axAction == "AXPress" || axAction == "AXShowMenu" ? .clicking : .working
+    }
+
+    /// The points of the drawn cursor: before the checks, and for the action.
+    var cursorPath: (start: CGPoint?, end: CGPoint?) {
+        switch self {
+        case .move(let p), .click(let p, _, _), .down(let p, _), .up(let p): return (p, p)
+        case let .drag(from, to, _, _): return (from, to)
+        // `runPath` tells the end of each stroke.
+        case let .path(strokes, _): return (strokes.first?.first, nil)
+        // No start: `moving` must not come between two scroll steps.
+        case .scroll(_, _, let p): return (nil, p)
+        default: return (nil, nil)
         }
     }
 
@@ -103,13 +130,26 @@ struct InputEffects {
     /// The two reads of the fallback in `SecureField.FocusReader`.
     var frontPid: () -> pid_t?
     var frontFocus: (pid_t) -> SecureField.FocusAnswer
-    var point: (CGPoint, AXService.InputTarget?) -> Reply?
+    /// `limit` is the maximum time of the read here and in `clickedField`.
+    var point: (CGPoint, AXService.InputTarget?, _ limit: TimeInterval) -> Reply?
     /// Read the element at the point of a press, before the press.
-    var clickedField: (CGPoint) -> (verdict: SecureField.Verdict?, pid: pid_t?)
+    var clickedField: (CGPoint, _ limit: TimeInterval) -> (verdict: SecureField.Verdict?, pid: pid_t?)
     /// Post the events of a mouse or key request.
     var post: (InputRequest, InputCall) -> InputService.Outcome
+    /// The frame of the target window, or nil when it closed or cannot be read. A
+    /// target with no window gets the focused window of its app.
+    /// - limit: the maximum time of the read, or nil for the usual limits of each message.
+    var windowFrame: (inout AXService.InputTarget, _ limit: TimeInterval?) -> CGRect?
+    /// Draw one stroke of a `path`: down, moves, up.
+    /// - goesOn: false ends a long stroke, with the button up.
+    var stroke: ([CGPoint], CGMouseButton, InputCall, _ goesOn: () -> Bool) -> InputService.Outcome
+    /// Run all strokes of a `path`, then put the pointer of the user back.
+    /// - trail: each point where the agent can have left the pointer.
+    var aroundPath: (_ call: InputCall, _ trail: () -> [CGPoint], _ run: () -> InputService.Outcome) -> InputService.Outcome
     /// Post one character of a `type` request.
     var typeCharacter: (Character, InputCall) -> InputService.CharacterResult
+    /// Tell the drawn cursor and the status icon what occurs. It must return at once.
+    var cursor: (CursorEvent) -> Void
     /// Wait, in seconds.
     var pause: (TimeInterval) -> Void
     var setValue: (_ el: String, _ value: Any, Checkpoint) -> [String: Any]
@@ -129,29 +169,47 @@ struct InputEffects {
         secureFocus: { AXService.focusedAnswer() },
         frontPid: { AXService.frontPid() },
         frontFocus: { AXService.focusedAnswer(ofApp: $0) },
-        point: { Router.pointError($0, $1) },
-        clickedField: { AXService.clickedField(at: $0) },
+        point: { Router.pointError($0, $1, limit: $2) },
+        clickedField: { AXService.clickedField(at: $0, limit: $1) },
         post: { request, call in
-            // Only a draw: it returns at once, and the input does not wait for it.
-            if let (action, point) = request.cursor { AgentCursor.show(action, at: point) }
-            if case .key = request { AgentCursor.typing() }
-            return AgentClick.run(request, call, effects: .live) { InputEffects.post(request, call) }
+            AgentClick.run(request, call, effects: .live) { InputEffects.post(request, call) }
         },
-        typeCharacter: {
-            AgentCursor.typing()
-            return InputService.typeCharacter($0, call: $1, out: .live)
+        windowFrame: { target, limit in
+            guard let limit else { return AXService.frame(ofTarget: &target) }
+            // A late read can continue after the limit, so it has its own copy.
+            let own = target
+            return AXService.bounded(limit) {
+                var copy = own
+                return AXService.frame(ofTarget: &copy)
+            } ?? nil
+        },
+        stroke: { InputService.stroke($0, button: $1, call: $2, out: .live, goesOn: $3) },
+        aroundPath: { AgentClick.aroundPath($0, effects: .live, trail: $1, $2) },
+        typeCharacter: { InputService.typeCharacter($0, call: $1, out: .live) },
+        cursor: {
+            AgentCursor.send($0)
+            StatusFeed.shared.send($0)
         },
         pause: { usleep(useconds_t($0 * 1_000_000)) },
         setValue: { el, value, checkpoint in
-            AgentCursor.around(.move, frame: { Registry.shared.get(el)?.frame }) {
+            AgentCursor.around(InputRequest.cursorState(axAction: nil), frame: { Registry.shared.get(el)?.frame }) {
                 AXService.setValue(handle: el, value: value, checkpoint: checkpoint)
             } worked: { $0["ok"] as? Bool == true }
         },
         perform: { el, action, checkpoint in
-            AgentCursor.around(action == "AXPress" ? .click : .move, frame: { Registry.shared.get(el)?.frame }) {
+            AgentCursor.around(InputRequest.cursorState(axAction: action), frame: { Registry.shared.get(el)?.frame }) {
                 AXService.perform(handle: el, action: action, checkpoint: checkpoint)
             } worked: { $0["ok"] as? Bool == true }
         })
+
+    /// The user acted. No request tells it: it can come between two steps. The drawn
+    /// cursor goes away together with the change of the status icon.
+    /// - cursor: the drawn cursor only. A stop would also show "Paused" when no agent
+    ///   was at work, and `human` does not.
+    static func userActed(cursor: (CursorEvent) -> Void, status: (StatusEvent) -> Void) {
+        cursor(.stopped(.yieldedToHuman(nil)))
+        status(.human)
+    }
 
     private static func post(_ request: InputRequest, _ call: InputCall) -> InputService.Outcome {
         switch request {
@@ -166,8 +224,9 @@ struct InputEffects {
             return InputService.scroll(dyLines: dy, dxLines: dx, at: p, call: call)
         case let .key(code, flags, holdMs):
             return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call, out: .live)
-        // `runInput` types a text with `typeCharacter`. The others post no event.
-        case .type, .activate, .setValue, .perform: return InputService.Outcome()
+        // `runInput` types a text with `typeCharacter`, and `runPath` draws with
+        // `stroke`. The others post no event.
+        case .type, .path, .activate, .setValue, .perform: return InputService.Outcome()
         }
     }
 }
@@ -257,6 +316,7 @@ extension Router {
                 steps = 20
             }
             return .ok(.drag(from: from, to: to, button: button, steps: steps))
+        case "path": return parsePath(body, button: button, clamp: clamp)
         case "scroll":
             // rangeError already gave 400 for a value that does not fit.
             let dy = body.int("dy").flatMap { Int32(exactly: $0) } ?? 0
@@ -330,16 +390,20 @@ extension Router {
         let result = store.input(id: body.string("inputSession"), needsSameFocus: request.needsSameFocus,
                                  endsAt: endsAt, clientGone: clientGone) { call -> Reply in
             let (reply, completed) = runInput(request, body, call, effects)
+            effects.cursor(call.stopped.map { .stopped($0) } ?? .end)
             // The stop is first: after it, `reply` can be a soft error with 200.
             guard let stop = call.stopped else { return reply }
             let stopped = stopReply(stop, completed: completed)
-            guard let json = stopped.json as? [String: Any],
-                  (reply.json as? [String: Any])?["focusUnknown"] != nil else { return stopped }
-            return (stopped.status, withFocusWarning(json))
+            guard var json = stopped.json as? [String: Any], let facts = reply.json as? [String: Any] else { return stopped }
+            // Only a `path` has these two.
+            for name in ["total", "partial"] { json[name] = facts[name] }
+            return (stopped.status, facts["focusUnknown"] != nil ? withFocusWarning(json) : json)
         }
         switch result {
         case .success(let reply): return reply
-        case .failure(let stop): return stopReply(stop)
+        case .failure(let stop):
+            tellStop(stop, effects.cursor)
+            return stopReply(stop)
         }
     }
 
@@ -352,6 +416,9 @@ extension Router {
         let stopped: (Reply, Int) = ((409, ["error": "input stopped"]), 0)
         guard call.checkpoint() == nil else { return stopped }
 
+        // The drawn cursor goes to the point while the checks run.
+        let start = call.hold == .none ? request.cursorPath.start : nil
+        call.unlessHumanActive { effects.cursor(.begin(start == nil ? .working : .moving, at: start)) }
         switch request {
         case let .setValue(el, value):
             return (wrap(effects.setValue(el, value, call.checkpoint)), 0)
@@ -379,6 +446,9 @@ extension Router {
                                "activated": false]), 0)
             }
             target = resolved
+        }
+        if case let .path(strokes, button) = request {
+            return runPath(strokes, button: button, target: target, call: call, effects: effects)
         }
         // Set when any check of this request found no field to test.
         var focusUnknown = false
@@ -410,7 +480,7 @@ extension Router {
             // The focus check is the last one, so it stays next to the input.
             if let refused = clickRefusal() ?? focusRefusal() { return (refused, 0) }
         }
-        if let p = request.pressPoint, let refused = effects.point(p, target) { return (refused, 0) }
+        if let p = request.pressPoint, let refused = effects.point(p, target, call.pointTimeLeft()) { return (refused, 0) }
 
         var typed: Int?
         let outcome: InputService.Outcome
@@ -421,6 +491,7 @@ extension Router {
             if count > fits { return (textTooLong(fits: fits), 0) }
             typed = count
             var refused: Reply?
+            var showsTyping = false
             outcome = InputService.typeString(text, call: call, post: { ch, call in
                 // The app of a password click can come to the front during the text. This
                 // reads the front app only while such a click counts.
@@ -429,7 +500,16 @@ extension Router {
                     if call.checkpoint() == nil { refused = stop }
                     return .stopped
                 }
-                return effects.typeCharacter(ch, call)
+                let result = effects.typeCharacter(ch, call)
+                // Only after a real character, and one time for each text. Not after an
+                // act of the user, or "Paused" would change to "on" for a moment.
+                if case .posted = result, !showsTyping {
+                    call.unlessHumanActive {
+                        showsTyping = true
+                        effects.cursor(.begin(request.cursorState(.none), at: nil))
+                    }
+                }
+                return result
             }, pause: effects.pause) {
                 refused = focusRefusal()
                 return refused == nil
@@ -442,23 +522,37 @@ extension Router {
             // Before the press, because the press can change the page.
             var passwordClick = false
             if let p = request.clickPoint {
-                let field = effects.clickedField(p)
+                let field = effects.clickedField(p, call.pointTimeLeft())
+                // The record comes before each refusal below.
                 passwordClick = SecureField.clickedFieldError(field.verdict) != nil
                 if passwordClick { call.focusMoves.notePasswordClick(pid: field.pid, held: request.leavesButtonDown) }
+                // An app that hangs would also not do the click.
+                guard call.pointTimeLeft() > 0 else { return (failureReply(.pointNoAnswer), 0) }
             }
+            // The user can act during the checks. "Paused" must not change to "on".
+            guard call.checkpoint() == nil else { return stopped }
+            let state = request.cursorState(call.hold)
+            call.unlessHumanActive { effects.cursor(.begin(state, at: request.cursorPath.end)) }
             outcome = effects.post(request, call)
             if passwordClick { call.focusMoves.passwordClickEnded(released: false) }
             if case .up = request, outcome.completed > 0 { call.focusMoves.passwordClickEnded(released: true) }
         }
         if let failure = outcome.failure {
-            let body: [String: Any] = ["ok": false, "error": failure.message, "completed": outcome.completed]
-            return ((failure.status, warned(body)), outcome.completed)
+            let reply = failureReply(failure, completed: outcome.completed)
+            return ((reply.status, warned(reply.json)), outcome.completed)
         }
         var json: [String: Any] = ["ok": true]
         if let typed { json["typed"] = typed }
         if let via = outcome.via { json["via"] = via }
         if let warning = outcome.warning { json["warning"] = warning }
         return ((200, warned(json)), outcome.completed)
+    }
+
+    private static func failureReply(_ failure: InputService.Failure,
+                                     completed: Int = 0) -> (status: Int, json: [String: Any]) {
+        var json: [String: Any] = ["ok": false, "error": failure.message, "completed": completed]
+        if let code = failure.code { json["code"] = code }
+        return (failure.status, json)
     }
 
     /// Add the warning that no check for a password field was possible.
@@ -511,14 +605,16 @@ extension Router {
             if let refused = effects.accessibility() { return refused }
             if let message = effects.disabled() { return (429, ["error": message]) }
             switch store.begin(clientGone: clientGone) {
-            case .failure(let stop): return stopReply(stop)
+            case .failure(let stop):
+                effects.cursor(.stopped(stop))
+                return stopReply(stop)
             case .success(let opened):
                 // Nobody gets the id, so nobody can send `end`.
                 if clientGone() {
                     store.end(id: opened.id)
                     return stopReply(.clientGone)
                 }
-                return (200, ["ok": true, "session": opened.id, "humanSeen": opened.humanSeen])
+                return (200, opened.json)
             }
         default: return (400, ["error": "inputSession requires op begin or end"])
         }

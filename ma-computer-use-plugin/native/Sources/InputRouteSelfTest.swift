@@ -4,7 +4,7 @@ import Foundation
 // Offline checks of the input routes, with a fake tap and fake effects: no
 // event tap starts, no event is posted, and no app or permission is read.
 
-private final class FakeRouteTap: HumanTap {
+final class FakeRouteTap: HumanTap {
     let onHuman: (HumanInputClass) -> Void
     var error: HumanActivityError?
     let finished = true
@@ -15,7 +15,7 @@ private final class FakeRouteTap: HumanTap {
 }
 
 /// One fake helper. `log` has each effect in sequence.
-private final class RouteRig {
+final class RouteRig {
     var now: TimeInterval = 100
     var log: [String] = []
     var taps = 0
@@ -54,15 +54,46 @@ private final class RouteRig {
     var onPause: () -> Void = {}
     private var typing: Character?
     private var logged = false
+    /// The events of the drawn cursor.
+    var cursor: [(TimeInterval, CursorEvent)] = []
+    /// The events of the status icon.
+    var status: [(TimeInterval, StatusEvent)] = []
+    /// The times when the store told that the user acted.
+    var humans = 0
+    /// The timers of the store. They run only when a check runs them.
+    var timers: [() -> Void] = []
+    /// Runs one time, when the store starts its next timer.
+    var onTimer: (() -> Void)?
+    var linger: TimeInterval = 0
+    var inputHeld: [HeldInput] = []
     /// Runs before each character.
     var onType: () -> Void = {}
     var pointRefused = false
     /// The element at a point of the fake Mac. Nil: it cannot be read.
     var fieldAt: (CGPoint) -> SecureField.Verdict? = { _ in .plain }
     var fieldReads = 0
+    /// The time that each read at a point needs, and the limit that each one got.
+    var pointReadTime: TimeInterval = 0
+    var pointLimits: [TimeInterval] = []
+    /// A click also does the element read of `AgentClick`, and then uses the mouse.
+    var readsClickElement = false
+    /// Runs when the monitor reads the clock, with no lock.
+    var onClock: () -> Void = {}
     /// The app of the elements. Nil: not known.
     var fieldPid: pid_t? = 500
     var softError = false
+    /// The frame of the target window. Nil: it closed.
+    var windowFrame: () -> CGRect? = { CGRect(x: 0, y: 0, width: 900, height: 700) }
+    /// The time that a read of the frame needs.
+    var frameReadTime: TimeInterval = 0
+    /// Each mouse event of a `path`.
+    var mouse: [(kind: String, at: CGPoint)] = []
+    /// Runs after each down and each move of a `path`.
+    var onMouse: () -> Void = {}
+    /// macOS makes no move event.
+    var moveFails = false
+    /// Runs before the checks of a stroke end.
+    var onFieldRead: () -> Void = {}
     var onActivate: () -> Void = {}
     /// Runs after an action that posts no event through `out`.
     var onAction: () -> Void = {}
@@ -94,10 +125,40 @@ private final class RouteRig {
         },
         userFlags: { [unowned self] in userFlags })
 
-    lazy var held = HeldButton { [unowned self] _ in { _ in self.ups += 1 } }
+    lazy var held = HeldButton { [unowned self] _ in
+        { point in
+            self.ups += 1
+            self.mouse.append(("up", point))
+        }
+    }
+
+    /// The real `InputService.stroke` with a fake button and no event.
+    lazy var strokeOut = InputService.StrokeOut(
+        down: { [unowned self] p, button, call in
+            guard call.checkpoint() == nil else { return InputService.Outcome() }
+            let pressed = held.press(owner: call.owner, button: button, at: p) {
+                self.mouse.append(("down", p))
+                return true
+            }
+            onMouse()
+            return pressed ? InputService.Outcome(completed: 1) : InputService.Outcome(failure: .buttonHeld)
+        },
+        drag: { [unowned self] p, call in
+            guard call.checkpoint() == nil else { return nil }
+            if moveFails { return false }
+            let holds = held.move(owner: call.owner, to: p) { _ in self.mouse.append(("move", p)) }
+            onMouse()
+            return holds ? true : nil
+        },
+        up: { [unowned self] p, call in
+            held.release(owner: call.owner, at: p) ? InputService.Outcome(completed: 1)
+                : InputService.Outcome(failure: call.checkpoint() == nil ? .noButton : nil)
+        },
+        release: { [unowned self] in held.release(owner: $0.owner) },
+        sleep: { [unowned self] in now += TimeInterval($0) / 1_000_000 })
     lazy var store = InputSessionStore(
         monitor: HumanActivityMonitor(
-            linger: 0,
+            linger: linger,
             makeTap: { [unowned self] human, _ in
                 let t = FakeRouteTap(human)
                 t.error = tapError
@@ -106,22 +167,33 @@ private final class RouteRig {
                 tap = t
                 return t
             },
-            clock: { [unowned self] in now },
+            clock: { [unowned self] in onClock(); return now },
             sleep: { [unowned self] in now += $0; onSleep() },
             secureInputActive: { [unowned self] limit in secureRead.map { $0(limit) } ?? secure },
-            userSessionActive: { true }, inputHeld: { false }),
-        held: held, clock: { [unowned self] in now }, schedule: { _, _ in })
+            userSessionActive: { true }, inputHeld: { [unowned self] in inputHeld }),
+        held: held, clock: { [unowned self] in now },
+        schedule: { [unowned self] in
+            timers.append($1)
+            let hook = onTimer
+            onTimer = nil
+            hook?()
+        },
+        onHuman: { [unowned self] in
+            humans += 1
+            InputEffects.userActed(cursor: { cursor.append((now, $0)) }, status: { status.append((now, $0)) })
+        })
 
     lazy var effects = InputEffects(
         accessibility: { [unowned self] in trusted ? nil : (403, ["error": "ax"]) },
         gate: { [unowned self] _ in blocked ? ["error": "blocked"] : nil },
         disabled: { [unowned self] in killed ? "killed" : nil },
         clamp: { $0.x < 1000 ? $0 : nil },
-        activate: { [unowned self] _, _, checkpoint in
+        activate: { [unowned self] _, resolved, checkpoint in
             log.append("activate")
             onActivate()
             guard checkpoint() == nil else { return .stopped }
             onAction()
+            resolved.pid = 500
             return outcome
         },
         keyFocus: { [unowned self] _ in
@@ -139,13 +211,14 @@ private final class RouteRig {
             frontReads.append(pid)
             return frontFocus(pid)
         },
-        point: { [unowned self] _, _ in
+        point: { [unowned self] _, target, limit in
             log.append("point")
-            return pointRefused ? (409, ["code": "point_not_in_window"]) : nil
+            return pointRefused || (target != nil && !readsPoint(limit)) ? (409, ["code": "point_not_in_window"]) : nil
         },
         clickedField: { [unowned self] in
             fieldReads += 1
-            return (fieldAt($0), fieldPid)
+            onFieldRead()
+            return readsPoint($1) ? (fieldAt($0), fieldPid) : (nil, nil)
         },
         // The real functions for a key, a click and a character.
         post: { [unowned self] request, call in
@@ -153,7 +226,10 @@ private final class RouteRig {
             case let .key(code, flags, holdMs):
                 return InputService.keyPress(code: code, flags: flags, holdMs: holdMs, call: call, out: out)
             case let .click(p, button, clicks):
-                return InputService.click(at: p, button: button, clicks: clicks, call: call, out: out)
+                func mouse() -> InputService.Outcome {
+                    InputService.click(at: p, button: button, clicks: clicks, call: call, out: out)
+                }
+                return readsClickElement ? AgentClick.run(request, call, effects: clickEffects, post: mouse) : mouse()
             default:
                 guard call.checkpoint() == nil else { return InputService.Outcome() }
                 log.append("post")
@@ -161,11 +237,21 @@ private final class RouteRig {
                 return InputService.Outcome(completed: 1)
             }
         },
+        windowFrame: { [unowned self] _, limit in
+            now += min(frameReadTime, limit ?? frameReadTime)
+            return frameReadTime > limit ?? frameReadTime ? nil : windowFrame()
+        },
+        stroke: { [unowned self] in InputService.stroke($0, button: $1, call: $2, out: strokeOut, goesOn: $3) },
+        aroundPath: { _, _, run in run() },
         typeCharacter: { [unowned self] ch, call in
             onType()
             typing = ch
             defer { typing = nil }
             return InputService.typeCharacter(ch, call: call, out: out)
+        },
+        cursor: { [unowned self] in
+            cursor.append((now, $0))
+            if let event = StatusEvent($0) { status.append((now, event)) }
         },
         pause: { [unowned self] in
             now += $0
@@ -174,6 +260,18 @@ private final class RouteRig {
         },
         setValue: { [unowned self] _, _, checkpoint in write("setValue", checkpoint) },
         perform: { [unowned self] _, _, checkpoint in write("perform", checkpoint) })
+
+    private lazy var clickEffects = ClickEffects(
+        element: { [unowned self] in readsPoint($1) ? AXUIElementCreateApplication(getpid()) : nil },
+        facts: { _ in ClickFacts() }, press: { _ in .success }, focus: { _ in false }, pointer: { nil },
+        warp: { _ in }, wait: { _ in }, buttonHeld: { false })
+
+    /// One read at a point. False when it does not end in `limit`.
+    private func readsPoint(_ limit: TimeInterval) -> Bool {
+        pointLimits.append(limit)
+        now += min(pointReadTime, limit)
+        return pointReadTime < limit
+    }
 
     private func write(_ name: String, _ checkpoint: () -> InputStop?) -> [String: Any] {
         onActivate()
@@ -217,8 +315,10 @@ extension SelfTest {
         frontFallbackChecks()
         comboChecks()
         inputStopChecks()
+        userInputChecks()
         sessionRouteChecks()
         requestTimeChecks()
+        cursorRouteChecks()
     }
 
     /// N9: a bad request gives 400 and never starts the tap.
@@ -1238,6 +1338,16 @@ extension SelfTest {
                   && !rig.log.contains("post") && !rig.log.contains(route == "activate" ? "post" : route),
                   "an active user stops \(route), and the stop wins over its error")
         }
+        for (route, body) in [("type", ["text": "a"]), ("inputSession", ["op": "begin"])] {
+            rig = RouteRig()
+            rig.inputHeld = [.fn]
+            let r = rig.send(route, body)
+            check(r.status == 409 && r.body["code"] as? String == "yielded_to_human"
+                  && r.body["held"] as? [String] == ["fn"]
+                  && (r.body["error"] as? String)?.contains("the Fn key counts as held") == true
+                  && rig.log == ["tap"] && rig.cursor.map(\.1) == [.stopped(.inputHeld([.fn]))],
+                  "a held key stops \(route), and the reply names it")
+        }
         rig = RouteRig()
         rig.onType = { [unowned rig] in rig.secure = rig.typedText.count == 3 }
         let part = rig.send("type", ["text": "abcd"])
@@ -1273,6 +1383,56 @@ extension SelfTest {
             rig.onSleep = { [unowned rig] in if rig.now < 100.5 { rig.tap?.onHuman(.click) } }
             check(rig.send(route, body).status == status, "N4 \(route) after a focus change")
         }
+    }
+
+    /// A stop for the user names the class of the input, and nothing more.
+    private static func userInputChecks() {
+        func names(_ r: (status: Int, body: [String: Any]), _ input: String, _ label: String) -> Bool {
+            r.status == 409 && r.body["code"] as? String == "yielded_to_human" && r.body["userInput"] as? String == input
+                && r.body["error"] as? String == "input stopped because the user is active. Last input of the user: \(label)"
+                && r.body["hint"] as? String == "Read the screen before you try again. The next call itself waits, "
+                    + "5 s maximum, until the user makes no input for 0.4 s"
+                && Set(r.body.keys) == ["ok", "code", "error", "completed", "userInput", "hint"]
+        }
+        for (kind, input, label) in [
+            (.move, "pointer_move", "pointer move"), (.click, "click", "click"), (.scroll, "scroll", "scroll"),
+            (.key, "key", "key"),
+        ] as [(HumanInputClass, String, String)] {
+            var rig = RouteRig()
+            rig.onActivate = { [unowned rig] in rig.tap?.onHuman(kind) }
+            check(names(rig.send("activate", ["pid": 7]), input, label), "\(input) during the input is named")
+            rig = RouteRig()
+            rig.onSleep = { [unowned rig] in rig.tap?.onHuman(kind) }
+            check(names(rig.send("type", ["text": "a"]), input, label), "\(input) in the full wait is named")
+            rig = RouteRig()
+            rig.onSleep = { [unowned rig] in if rig.now < 100.5 { rig.tap?.onHuman(kind) } }
+            check(names(rig.send("type", ["text": "a"]), input, label), "\(input) before the pause is named")
+            rig = RouteRig()
+            rig.onSleep = { [unowned rig] in if rig.now < 100.5 { rig.tap?.onHuman(kind) } }
+            let begun = rig.send("inputSession", ["op": "begin"])
+            check(begun.body["humanSeen"] as? Bool == true && begun.body["userInput"] as? String == input,
+                  "begin names \(input)")
+            let step = rig.send("key", ["key": "a", "inputSession": begun.body["session"] as? String ?? ""])
+            check(names(step, input, label), "the first step of a batch names \(input)")
+        }
+
+        // Only the tap was off for a time, so the class is not known.
+        var rig = RouteRig()
+        rig.onSleep = { [unowned rig] in if rig.now < 100.5 { rig.tap?.onHuman(.tapDisabled) } }
+        check(names(rig.send("type", ["text": "a"]), "unknown", "unknown"), "an unknown input is not guessed")
+
+        for (route, body) in [("type", ["text": "a"]), ("inputSession", ["op": "begin"])] {
+            rig = RouteRig()
+            rig.inputHeld = [.fn]
+            let r = rig.send(route, body)
+            check(r.status == 409 && r.body["code"] as? String == "yielded_to_human"
+                  && r.body["userInput"] as? String == "held" && r.body["held"] as? [String] == ["fn"]
+                  && r.body["error"] as? String == "input stopped because the Fn key counts as held. "
+                      + "Ask the user to press and release it"
+                  && r.body["hint"] == nil && rig.log == ["tap"], "a held key stops \(route), and the reply names it")
+        }
+        rig = RouteRig()
+        check(rig.send("inputSession", ["op": "begin"]).body["userInput"] == nil, "begin with an idle user names no input")
     }
 
     private static func sessionRouteChecks() {
@@ -1321,5 +1481,495 @@ extension SelfTest {
         check(HTTPServer.isSessionEnd("inputSession", ["op": "end"])
               && !HTTPServer.isSessionEnd("inputSession", ["op": "begin"])
               && !HTTPServer.isSessionEnd("type", ["op": "end"]), "only a session end runs off the work queue")
+    }
+}
+
+/// The drawn cursor gets the correct states from the real routes.
+extension SelfTest {
+    private static func cursorRouteChecks() {
+        func begins(_ rig: RouteRig) -> [CursorState] {
+            rig.cursor.compactMap { if case .begin(let s, _) = $0.1, s != .working { return s } else { return nil } }
+        }
+
+        var rig = RouteRig()
+        let id = rig.open()
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5, "inputSession": id])
+        rig.now += 0.3
+        _ = rig.send("type", ["text": String(repeating: "a", count: 200), "inputSession": id])
+        rig.now += 0.3
+        _ = rig.send("key", ["key": "return", "inputSession": id])
+        check(cursorStates(rig.cursor) == [.moving, .clicking, .working, .typing, .working, .pressingKeys, .working, .hidden],
+              "cursor states of a slow batch")
+        check(rig.cursor.last?.1 == .end, "each request ends its state")
+
+        rig = RouteRig()
+        _ = rig.send("type", ["text": "abc"])
+        check(begins(rig) == [.typing], "one typing state for one text")
+        check(rig.typedText == "abc" && rig.cursor.last?.1 == .end, "typing ends with the last character")
+
+        rig = RouteRig()
+        var count = 0
+        rig.onType = { [unowned rig] in
+            count += 1
+            if count == 3 { rig.tap?.onHuman(.key) }
+        }
+        _ = rig.send("type", ["text": "abcdef"])
+        check(rig.typedText == "ab" && begins(rig) == [.typing] && rig.cursor.last?.1 == .stopped(.yieldedToHuman(.key)),
+              "typing ends when the user stops it")
+        check(cursorStates(rig.cursor) == [.typing, .hidden], "no working label after a stop")
+
+        rig = RouteRig()
+        rig.onType = { [unowned rig] in rig.tap?.onHuman(.key) }
+        _ = rig.send("type", ["text": "abc"])
+        check(begins(rig).isEmpty, "no typing label when no character is typed")
+
+        rig = RouteRig()
+        rig.typeFails = true
+        _ = rig.send("type", ["text": "abc"])
+        check(begins(rig).isEmpty && rig.cursor.last?.1 == .end, "no typing label when macOS makes no event")
+
+        rig = RouteRig()
+        rig.pointRefused = true
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5])
+        check(begins(rig) == [.moving] && rig.cursor.last?.1 == .end, "no clicking label for a refused click")
+
+        rig = RouteRig()
+        _ = rig.send("mouse", ["op": "drag", "x": 1, "y": 2, "toX": 3, "toY": 4])
+        check(rig.cursor.map(\.1) == [.begin(.moving, at: CGPoint(x: 1, y: 2)),
+                                      .begin(.dragging, at: CGPoint(x: 3, y: 4)), .end], "cursor path of a drag")
+
+        rig = RouteRig()
+        let scrolls = rig.open()
+        for body in [["dy": -3, "x": 5, "y": 5], ["dy": -3, "x": 9, "y": 9], ["dy": -3]] as [[String: Any]] {
+            let reply = rig.send("mouse", body.merging(["op": "scroll", "inputSession": scrolls]) { a, _ in a })
+            check(reply.status == 200, "a scroll step of the batch is accepted")
+            rig.now += 0.3
+        }
+        check(cursorStates(rig.cursor) == [.scrolling(.down), .working, .hidden],
+              "three scroll steps in a batch are one scrolling state")
+        check(rig.cursor.contains { $0.1 == .begin(.scrolling(.down), at: nil) }, "a scroll with no point shows its state")
+
+        rig = RouteRig()
+        rig.onSleep = { [unowned rig] in rig.tap?.onHuman(.key) }
+        let refused = rig.send("inputSession", ["op": "begin"])
+        check(refused.body["code"] as? String == "yielded_to_human" && rig.cursor.map(\.1) == [.stopped(.yieldedToHuman(.key))],
+              "a batch that cannot start tells that the user has control")
+
+        rig = RouteRig()
+        _ = rig.send("mouse", ["op": "click", "x": 5000, "y": 1])
+        check(rig.cursor.isEmpty, "a bad request does not change the cursor")
+        fieldBeforeCursorChecks()
+        passwordClickWithCursorChecks()
+        humanHookChecks()
+        userActsChecks()
+        actAfterCheckpointChecks()
+        batchBadgeChecks()
+        pointTimeChecks()
+        readEventChecks()
+        actBeforeReadChecks()
+        expiredSessionChecks()
+    }
+
+    /// The password guard of version 9 and the cursor of version 10 in one route.
+    private static func fieldBeforeCursorChecks() {
+        let rig = RouteRig()
+        var statesAtRead: [CursorEvent] = []
+        rig.fieldAt = { [unowned rig] _ in
+            statesAtRead = rig.cursor.map(\.1)
+            return .secure
+        }
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5])
+        check(statesAtRead == [.begin(.moving, at: CGPoint(x: 5, y: 5))] && rig.fieldReads == 1,
+              "the clicked field is read before the clicking state and the press")
+        check(rig.cursor.map(\.1).contains(.begin(.clicking, at: CGPoint(x: 5, y: 5))), "then the cursor shows the click")
+        let typed = rig.send("type", ["text": "abc"])
+        check(typed.body["code"] as? String == "secure_field" && rig.typedText.isEmpty,
+              "typing after a click on a password field is refused with the drawn cursor")
+    }
+
+    /// The record of a password click keeps the rules of version 10 while the drawn
+    /// cursor is visible, also when the click then stops or gets no answer.
+    private static func passwordClickWithCursorChecks() {
+        let password: [String: Any] = ["op": "click", "x": 5, "y": 5]
+        func start() -> RouteRig {
+            let rig = RouteRig()
+            rig.linger = 60
+            rig.fieldAt = { $0 == CGPoint(x: 5, y: 5) ? .secure : .plain }
+            // A down and an up use the real `HeldButton` with a fake event.
+            let post = rig.effects.post
+            rig.effects.post = { [unowned rig] request, call in
+                guard call.checkpoint() == nil else { return InputService.Outcome() }
+                switch request {
+                case let .down(p, button):
+                    return rig.held.press(owner: call.owner, button: button, at: p) { true }
+                        ? InputService.Outcome(completed: 1) : InputService.Outcome(failure: .buttonHeld)
+                case .up(let p):
+                    return rig.held.release(owner: call.owner, at: p)
+                        ? InputService.Outcome(completed: 1) : InputService.Outcome(failure: .noButton)
+                default: return post(request, call)
+                }
+            }
+            return rig
+        }
+        func refuses(_ rig: RouteRig) -> Bool {
+            let before = rig.typedText
+            return rig.send("type", ["text": "ab"]).body["code"] as? String == "secure_field" && rig.typedText == before
+        }
+        for (name, route, body) in [
+            ("a plain click", "mouse", ["op": "click", "x": 1, "y": 1]), ("AXPress", "perform", press),
+            ("a path", "mouse", ["op": "path", "windowId": 7, "strokes": [[10, 10, 20, 20]]]),
+        ] as [(String, String, [String: Any])] {
+            let rig = start()
+            _ = rig.send("mouse", password)
+            check(cursorState(rig.cursor, at: rig.now) != .hidden, "password click: the cursor is visible")
+            check(rig.send(route, body).status == 200 && cursorState(rig.cursor, at: rig.now) != .hidden && refuses(rig),
+                  "password click: \(name) with a visible cursor does not end the record")
+            rig.now += FocusMoves.clickLimit + 0.1
+            check(rig.send("type", ["text": "ab"]).status == 200 && rig.typedText == "ab", "password click: the time ends it after \(name)")
+        }
+        // The `up` of a held button starts the time, with the cursor events between them.
+        let held = start()
+        let id = held.open()
+        for (op, pause) in [("down", 6.0), ("up", 1)] {
+            _ = held.send("mouse", ["op": op, "x": 5, "y": 5, "inputSession": id])
+            // The session stays open with reads.
+            for _ in 0..<Int(pause) {
+                held.now += 1
+                _ = Router.runRead(id: id, clientGone: { false }, store: held.store, cursor: held.effects.cursor, drawn: { _ in }, used: {}) {}
+            }
+        }
+        check(refuses(held), "password click: the up starts the 5 s with a visible cursor")
+        // The user stops the click after the read of the field: the record is there.
+        let stopped = start()
+        let read = stopped.fieldAt
+        stopped.fieldAt = { [unowned stopped] in
+            stopped.tap?.onHuman(.move)
+            return read($0)
+        }
+        check(stopped.send("mouse", password).status == 409 && stopped.events.isEmpty, "password click: the user stops it")
+        stopped.now += 1
+        check(refuses(stopped), "password click: a stop after the read keeps the record")
+        // A stop comes in the activation of an `up` with a target. The stop releases the
+        // button, so the 5 s start then, as after the `up` of version 10.
+        for code in ["yielded_to_human", "secure_input", "client_gone"] {
+            let late = start()
+            let batch = late.open()
+            _ = late.send("mouse", ["op": "down", "x": 5, "y": 5, "inputSession": batch])
+            for _ in 0..<6 {
+                late.now += 1
+                _ = Router.runRead(id: batch, clientGone: { false }, store: late.store, cursor: late.effects.cursor, drawn: { _ in }, used: {}) {}
+            }
+            check(late.held.isHeld(by: batch), "password click: the button is down for 6 s before \(code)")
+            var gone = false
+            late.onAction = { [unowned late] in
+                switch code {
+                case "yielded_to_human": late.tap?.onHuman(.key)
+                case "secure_input": late.secure = true
+                default: gone = true
+                }
+            }
+            let up = late.send("mouse", ["op": "up", "x": 5, "y": 5, "pid": 7, "inputSession": batch], gone: { gone })
+            late.onAction = {}
+            late.secure = false
+            check(up.body["code"] as? String == code && late.ups == 1 && refuses(late),
+                  "password click: an up that stops with \(code) in the activation starts the 5 s")
+        }
+        // A button that goes up with no `up` also starts the 5 s at its release.
+        for name in ["the end of the batch", "a timer after an act of the user", "a stop for secure input"] {
+            let rig = start()
+            let id = rig.open()
+            _ = rig.send("mouse", ["op": "down", "x": 5, "y": 5, "inputSession": id])
+            for _ in 0..<6 {
+                rig.now += 1
+                _ = Router.runRead(id: id, clientGone: { false }, store: rig.store, cursor: rig.effects.cursor, drawn: { _ in }, used: {}) {}
+            }
+            check(rig.held.isHeld() && rig.ups == 0, "password click: the button is down for 6 s before \(name)")
+            switch name {
+            case "the end of the batch": _ = rig.send("inputSession", ["op": "end", "session": id])
+            case "a stop for secure input":
+                rig.secure = true
+                _ = rig.send("mouse", ["op": "move", "x": 5, "y": 5, "inputSession": id])
+                rig.secure = false
+            default:
+                rig.timers = []
+                rig.tap?.onHuman(.key)
+                rig.timers.forEach { $0() }
+            }
+            check(!rig.held.isHeld() && rig.ups == 1, "password click: \(name) releases the button")
+            check(refuses(rig), "password click: \(name) starts the 5 s")
+            rig.now += FocusMoves.clickLimit + 0.1
+            check(rig.send("type", ["text": "ab"]).status == 200 && rig.typedText == "ab", "password click: the time ends it after \(name)")
+        }
+        // No typing label for a text that the record refuses.
+        let rig = start()
+        _ = rig.send("mouse", password)
+        rig.cursor = []
+        check(refuses(rig) && !rig.cursor.contains { $0.1 == .begin(.typing, at: nil) }, "password click: a refused text shows no typing")
+    }
+
+    private static func humanHookChecks() {
+        var rig = RouteRig()
+        let id = rig.open()
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5, "inputSession": id])
+        check(rig.humans == 0, "the click of the agent is no act of the user")
+        rig.tap?.onHuman(.tapDisabled)
+        check(rig.humans == 0, "a tap that stops is no act of the user")
+        rig.tap?.onHuman(.key)
+        rig.tap?.onHuman(.key)
+        check(rig.humans == 1, "an act between two steps is told at once and one time")
+
+        rig = RouteRig()
+        rig.linger = 60
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5])
+        rig.tap?.onHuman(.click)
+        check(rig.humans == 1, "an act after a single call is told while the tap is on")
+    }
+
+    /// The cursor and the status icon tell the same, at the time of the act.
+    private static func userActsChecks() {
+        var rig = RouteRig()
+        let id = rig.open()
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5, "inputSession": id])
+        rig.now += 1
+        check(cursorState(rig.cursor, at: rig.now) == .working && statusState(rig.status, at: rig.now) == .engaged,
+              "between two steps the agent works")
+        rig.tap?.onHuman(.key)
+        check(cursorState(rig.cursor, at: rig.now) == .hidden && statusState(rig.status, at: rig.now) == .paused,
+              "an act between two steps hides the cursor together with paused")
+        rig.now += 1
+        check(rig.send("mouse", ["op": "click", "x": 5, "y": 5, "inputSession": id]).status == 409
+              && cursorState(rig.cursor, at: rig.now) == .hidden, "the next step keeps the cursor hidden")
+
+        // The user acts while the helper reads the element at the point.
+        rig = RouteRig()
+        rig.fieldAt = { [unowned rig] _ in
+            rig.tap?.onHuman(.click)
+            return .plain
+        }
+        let reply = rig.send("mouse", ["op": "click", "x": 5, "y": 5])
+        check(reply.status == 409 && reply.body["code"] as? String == "yielded_to_human" && rig.events.isEmpty,
+              "an act during the point checks stops the click")
+        check(statusStates(rig.status) == [.engaged, .paused, .ready, .hidden] && cursorStates(rig.cursor) == [.moving, .hidden],
+              "an act during the point checks gives no flash of on")
+
+        // The user acts at the time of the first character.
+        rig = RouteRig()
+        rig.onEvent = { [unowned rig] _ in rig.tap?.onHuman(.key) }
+        _ = rig.send("type", ["text": "abc"])
+        check(rig.typedText == "a" && statusStates(rig.status) == [.engaged, .paused, .ready, .hidden]
+              && cursorStates(rig.cursor).isEmpty, "an act at the first character gives no flash of on")
+
+        // The user acts while the app handles the action, and the action gives ok.
+        for (route, body) in [("perform", ["el": "e1", "axAction": "AXPress"]), ("setValue", ["el": "e1", "value": "abc"])] {
+            rig = RouteRig()
+            rig.onAction = { [unowned rig] in
+                rig.now += 1
+                rig.tap?.onHuman(.key)
+                rig.now += 1
+            }
+            check(rig.send(route, body).status == 200 && rig.cursor.last?.1 == .end, "\(route) that ran gives ok after an act of the user")
+            check(statusStates(rig.status) == [.engaged, .paused, .ready, .hidden] && cursorStates(rig.cursor).isEmpty,
+                  "\(route): ok after an act of the user keeps paused")
+        }
+    }
+
+    /// The user acts at each moment when the monitor reads the clock. The last one of a
+    /// checkpoint comes after its check of the user. No "on" comes after the act.
+    private static func actAfterCheckpointChecks() {
+        for (route, body) in [("mouse", ["op": "click", "x": 5, "y": 5]), ("key", ["key": "a"]), ("type", ["text": "ab"]),
+                              ("perform", ["el": "e1", "axAction": "AXPress"])] as [(String, [String: Any])] {
+            var acts = 0
+            var late: [Int] = []
+            for moment in 1...100 {
+                let rig = RouteRig()
+                let id = rig.open()
+                var left = moment
+                rig.onClock = { [unowned rig] in
+                    left -= 1
+                    if left == 0 { rig.tap?.onHuman(.key) }
+                }
+                _ = rig.send(route, body.merging(["inputSession": id]) { a, _ in a })
+                guard left <= 0 else { break }
+                acts += 1
+                let after = rig.status.drop { $0.1 != .human }
+                if after.isEmpty || after.contains(where: { $0.1 == .begin }) { late.append(moment) }
+            }
+            check(acts > 3 && acts < 100 && late.isEmpty, "\(route): no on after an act between a checkpoint and its state: \(late)")
+        }
+    }
+
+    /// "Computer use on" is true: a wait in an open batch keeps it, and reads after the
+    /// batch do not, also when they never stop.
+    private static func batchBadgeChecks() {
+        let rig = RouteRig()
+        let id = rig.open()
+        func poll(_ id: String?) {
+            rig.now += 0.5
+            _ = Router.runRead(id: id, clientGone: { false }, store: rig.store, cursor: rig.effects.cursor,
+                               drawn: { rig.cursor.append((rig.now, $0)) },
+                               used: { rig.status.append((rig.now, .used)) }) {}
+        }
+        _ = rig.send("key", ["key": "a", "inputSession": id])
+        let start = rig.now
+        for _ in 0..<20 { poll(id) }
+        check([0, 2.9, 3.1, 6, 9.9, 12.9].allSatisfy { statusState(rig.status, at: start + $0) == .engaged },
+              "a long wait in an open batch stays on")
+        _ = rig.send("inputSession", ["op": "end", "session": id])
+        let end = rig.now
+        for _ in 0..<200 { poll(nil) }
+        check(statusState(rig.status, at: end + 2.9) == .engaged && statusState(rig.status, at: end + 3.1) == .ready
+              && statusState(rig.status, at: end + 100) == .ready, "reads after the batch do not keep on")
+        check(cursorState(rig.cursor, at: end + 100) == .working, "the cursor stays with working during these reads")
+    }
+
+    /// All reads at the point of one click share `InputCall.pointTime`.
+    private static func pointTimeChecks() {
+        let click: [String: Any] = ["op": "click", "x": 5, "y": 5, "pid": 7]
+        var rig = RouteRig()
+        rig.pointReadTime = 0.5
+        check(rig.send("mouse", click).status == 200 && rig.pointLimits == [2, 1.5], "the second read gets the time that is left")
+
+        rig = RouteRig()
+        rig.pointReadTime = 1.2
+        var reply = rig.send("mouse", click)
+        check(reply.status == 409 && reply.body["code"] as? String == "point_no_answer" && rig.events.isEmpty
+              && reply.body["completed"] as? Int == 0, "reads that are too slow together stop the click")
+        // The quiet wait is 0.4 s.
+        check(rig.now - 100 < 2.6, "a click waits for 2 s maximum at its point")
+
+        for (body, code) in [(click, "point_not_in_window"), (["op": "click", "x": 5, "y": 5], "point_no_answer")] {
+            rig = RouteRig()
+            rig.pointReadTime = 60
+            reply = rig.send("mouse", body)
+            check(reply.status == 409 && reply.body["code"] as? String == code && rig.events.isEmpty && rig.now - 100 < 2.6
+                  && rig.pointLimits.count == 1, "an app that does not answer stops the click: \(code)")
+        }
+
+        // The target, the password check, and the element of `AgentClick`.
+        func limits(_ rig: RouteRig, are want: [TimeInterval]) -> Bool {
+            rig.pointLimits.count == want.count && zip(rig.pointLimits, want).allSatisfy { abs($0 - $1) < 0.001 }
+        }
+        rig = RouteRig()
+        rig.readsClickElement = true
+        rig.pointReadTime = 0.5
+        check(rig.send("mouse", click).status == 200 && limits(rig, are: [2, 1.5, 1]) && !rig.events.isEmpty,
+              "the third read gets the time that is left")
+        rig = RouteRig()
+        rig.readsClickElement = true
+        rig.pointReadTime = 0.7
+        reply = rig.send("mouse", click)
+        check(reply.status == 409 && reply.body["code"] as? String == "point_no_answer" && rig.events.isEmpty
+              && limits(rig, are: [2, 1.3, 0.6]), "a third read that is too slow stops the click")
+
+        // The client stops to wait 0.5 s after the quiet wait of 0.4 s.
+        rig = RouteRig()
+        rig.pointReadTime = 60
+        reply = rig.send("mouse", ["op": "click", "x": 5, "y": 5], limit: 0.9)
+        check(reply.body["code"] as? String == "point_no_answer" && rig.events.isEmpty && limits(rig, are: [0.5]),
+              "a click does not wait longer than its call: \(rig.pointLimits)")
+        check(reply.body["error"] as? String == "the app at the point did not answer in time; no input was sent",
+              "the error of a short wait names no wrong time")
+    }
+
+    /// The user acts after the check of a batch read and before its state.
+    private static func actBeforeReadChecks() {
+        let rig = RouteRig()
+        let id = rig.open()
+        _ = rig.send("key", ["key": "a", "inputSession": id])
+        rig.now += 1
+        rig.onTimer = { [unowned rig] in rig.tap?.onHuman(.key) }
+        var reads = 0
+        _ = Router.runRead(id: id, clientGone: { false }, store: rig.store, cursor: rig.effects.cursor, drawn: { _ in }, used: {}) {
+            reads += 1
+            rig.now += 5
+        }
+        check(reads == 1 && rig.humans == 1, "the act comes between the check and the read")
+        check(statusStates(rig.status) == [.engaged, .paused, .ready, .hidden], "a batch read does not change paused to on")
+    }
+
+    /// A late request of an ended batch A comes while batch B is open.
+    private static func expiredSessionChecks() {
+        let rig = RouteRig()
+        let a = rig.open()
+        _ = rig.send("inputSession", ["op": "end", "session": a])
+        let b = rig.open()
+        _ = rig.send("mouse", ["op": "click", "x": 5, "y": 5, "inputSession": b])
+        rig.now += 0.5
+        func bWorks() -> Bool {
+            cursorState(rig.cursor, at: rig.now) == .working && statusState(rig.status, at: rig.now) == .engaged
+        }
+        let late = rig.send("mouse", ["op": "click", "x": 9, "y": 9, "inputSession": a])
+        check(late.body["code"] as? String == "session_expired" && bWorks(), "an input of an expired batch does not hide the open one")
+        let read = Router.runRead(id: a, clientGone: { false }, store: rig.store, cursor: rig.effects.cursor, drawn: { _ in }, used: {}) {}
+        guard case .failure(.sessionExpired) = read else { return check(false, "a read of an ended batch is refused") }
+        check(bWorks(), "a read of an expired batch does not hide the open one")
+    }
+
+    private static func readEventChecks() {
+        func read(_ rig: RouteRig, _ id: String?) -> (log: [String], ok: Bool) {
+            var log: [String] = []
+            let result = Router.runRead(id: id, clientGone: { false }, store: rig.store, cursor: {
+                switch $0 {
+                case .begin: log.append("begin")
+                case .end: log.append("end")
+                default: log.append("stopped")
+                }
+            }, drawn: { log.append($0 == .end ? "drawn end" : "drawn") }, used: { log.append("used") }) { log.append("read") }
+            if case .success = result { return (log, true) }
+            return (log, false)
+        }
+        check(read(RouteRig(), nil).log == ["drawn", "read", "drawn end", "used"], "a single screenshot is ready before the icon can appear")
+        let rig = RouteRig()
+        let id = rig.open()
+        check(read(rig, id) == (["begin", "read", "end"], true), "a read of a batch keeps the icon on")
+        check(read(rig, "none") == ([], false), "a read of an expired session never shows on")
+        rig.tap?.onHuman(.key)
+        check(read(rig, id) == (["stopped"], false), "a read after an act of the user never shows on")
+        lostReaderChecks()
+    }
+
+    /// A client that goes away in a read of a batch must not keep a button down.
+    private static func lostReaderChecks() {
+        func hold(_ rig: RouteRig) -> String {
+            let id = rig.open()
+            _ = rig.store.input(id: id, needsSameFocus: false, endsAt: .infinity, clientGone: { false }) { [unowned rig] call in
+                _ = rig.held.press(owner: call.owner, button: .left, at: .zero) { true }
+            }
+            return id
+        }
+        func isOpen(_ rig: RouteRig, _ id: String) -> Bool {
+            if case .success = rig.store.read(id: id, clientGone: { false }, body: {}) { return true }
+            return false
+        }
+        func read(_ rig: RouteRig, _ id: String?, gone: @escaping () -> Bool, _ body: () -> Void) {
+            _ = Router.runRead(id: id, clientGone: gone, store: rig.store, cursor: { _ in }, drawn: { _ in }, used: {}, read: body)
+        }
+
+        var rig = RouteRig()
+        var id = hold(rig)
+        read(rig, id, gone: { false }) {}
+        check(rig.held.isHeld(by: id) && rig.ups == 0 && isOpen(rig, id), "a read of a batch keeps the button and the session")
+        var gone = false
+        read(rig, id, gone: { gone }) { gone = true }
+        check(!rig.held.isHeld() && rig.ups == 1 && !isOpen(rig, id), "a client that is gone after a read ends the session")
+
+        // The timer of the store, while the read still runs.
+        rig = RouteRig()
+        id = hold(rig)
+        gone = false
+        var upsInRead = 0
+        read(rig, id, gone: { gone }) {
+            gone = true
+            let due = rig.timers
+            rig.timers = []
+            due.forEach { $0() }
+            upsInRead = rig.ups
+        }
+        check(upsInRead == 1 && rig.ups == 1 && !isOpen(rig, id), "a client that is gone in a long read ends the session at once")
+
+        rig = RouteRig()
+        id = hold(rig)
+        read(rig, nil, gone: { true }) {}
+        check(rig.held.isHeld(by: id) && isOpen(rig, id) && rig.taps == 1, "a single read opens and ends no session")
     }
 }

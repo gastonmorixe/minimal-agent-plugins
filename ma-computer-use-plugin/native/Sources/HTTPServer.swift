@@ -340,7 +340,7 @@ final class HTTPServer {
     // MARK: - Per-connection
 
     enum ParseResult {
-        case ok(route: String, body: [String: Any], timeoutMs: Int)
+        case ok(route: String, body: [String: Any], timeoutMs: Int, style: BadgeStyle?)
         case error(status: Int, message: String)
     }
 
@@ -353,6 +353,7 @@ final class HTTPServer {
         let route: String
         let contentLength: Int
         let timeoutMs: Int
+        let style: BadgeStyle?
     }
 
     static func parseHeaders(_ headerText: String) -> Result<HeaderParseResult, ParseError> {
@@ -389,7 +390,8 @@ final class HTTPServer {
         return .success(HeaderParseResult(
             route: route,
             contentLength: contentLength,
-            timeoutMs: Self.timeoutMs(headers: Array(lines.dropFirst()))
+            timeoutMs: Self.timeoutMs(headers: Array(lines.dropFirst())),
+            style: BadgeStyle.asked(headers: Array(lines.dropFirst()))
         ))
     }
 
@@ -412,7 +414,7 @@ final class HTTPServer {
             close(fd)
             return
 
-        case let .ok(route, body, timeoutMs):
+        case let .ok(route, body, timeoutMs, style):
             // Release the concurrent I/O slot once request bytes are read (or after ping).
             if route == "ping" {
                 let result = pingHandler()
@@ -436,6 +438,8 @@ final class HTTPServer {
                 let gone = { peerClosed(fd) }
                 // Nobody reads the response, so do not run the request.
                 if gone() { return }
+                // In the sequence of the requests: the last session that starts wins.
+                if let style { StatusFeed.shared.use(style) }
                 DaemonState.shared.beginWork()
                 defer { DaemonState.shared.endWork() }
                 let result = self.handler(route, body, gone, startedAt + Double(timeoutMs) / 1000)
@@ -505,7 +509,8 @@ final class HTTPServer {
 
         switch Self.parseBody(bodyData, contentLength: contentLength) {
         case .success(let parsed):
-            return .ok(route: headerInfo.route, body: parsed, timeoutMs: headerInfo.timeoutMs)
+            return .ok(route: headerInfo.route, body: parsed, timeoutMs: headerInfo.timeoutMs,
+                       style: headerInfo.style)
         case .failure(let err):
             return .error(status: err.status, message: err.message)
         }

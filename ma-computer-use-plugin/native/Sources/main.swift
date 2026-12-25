@@ -105,6 +105,8 @@ do {
 
 // Accept loop on a background thread; main thread runs the run loop so AppKit /
 // NSWorkspace work and libdispatch are serviced.
+AgentCursor.prepare()
+StatusIcon.prepare()
 let acceptThread = Thread {
     server.acceptLoop()
 }

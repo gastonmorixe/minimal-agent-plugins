@@ -88,7 +88,7 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  * 2026-12-23 Computer P0-3 (`wait`, `batch`, `sequence`, `stopOnError`, `for`,
  * `timeoutMs`, `pollMs`, `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
  */
-export const TOOL_BLOCK_WORDS = 7771
+export const TOOL_BLOCK_WORDS = 7883
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -118,7 +118,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   CloudPush: 65,
   CloudStatus: 58,
   CompactContext: 162,
-  Computer: 973,
+  Computer: 1085,
   DiffViewerShowDiff: 111,
   Edit: 24,
   Fetch: 439,
@@ -481,6 +481,14 @@ export const RAISES: readonly Raise[] = [
     reason:
       "compact `snapshot`: the `interactive`, `text` and `json` formats, `includeMenuBar`, `boxes`, the `matchedBy` field of `find`, and the rule to read a message before a push of its buttons (963 to 973, after a cut of repeated text)",
   },
+  {
+    tool: "Computer",
+    from: 647,
+    to: 1085,
+    date: "2026-12-24",
+    reason:
+      "the `path` operation of `mouse`: `strokes`, `box`, `view` and `curve`, the rule to put many lines in one operation, and the `completed` count after an error (973 to 1085)",
+  },
 ]
 
 /** One raise of {@link TOOL_BLOCK_WORDS}. */
@@ -583,6 +591,13 @@ export const BLOCK_RAISES: readonly BlockRaise[] = [
     date: "2026-12-24",
     reason:
       "Computer 963 to 973 (+10 words: the compact `snapshot` formats, `includeMenuBar`, `boxes` and `matchedBy`). See the RAISES row",
+  },
+  {
+    from: 6842,
+    to: 7883,
+    date: "2026-12-24",
+    reason:
+      "Computer 973 to 1085 (+112 words: the `path` operation with `strokes`, `box`, `view` and `curve`). See the RAISES row",
   },
 ]
 

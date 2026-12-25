@@ -25,6 +25,7 @@ if (!globals[LOADED]) {
 
   delete process.env.CUD_HELPER
   delete process.env.CUD_DISABLED_FLAG
+  delete process.env.CUD_BADGE_STYLE
 
   process.env.MA_CU_TEST_ROOT = dir
   process.env.CUD_DIR = dir

@@ -18,6 +18,7 @@ final class HeldButton: @unchecked Sendable {
         let button: CGMouseButton
         /// The last point that the agent posted. It is not the user's pointer.
         var point: CGPoint
+        var moved = false
         let postUp: PostUp
     }
 
@@ -46,6 +47,16 @@ final class HeldButton: @unchecked Sendable {
         lock.withLock { held != nil && (owner == nil || held?.owner == owner) }
     }
 
+    /// The button of one owner, for the drawn cursor.
+    enum Hold { case none, pressed, dragged }
+
+    func hold(of owner: String) -> Hold {
+        lock.withLock {
+            guard let held, held.owner == owner else { return .none }
+            return held.moved ? .dragged : .pressed
+        }
+    }
+
     /// Post a down with `post`, which gives false when it cannot make the event.
     /// It makes the up first: a missing up must not leave a button down.
     /// False, with no hold, when macOS makes no up, when `post` gives false, when
@@ -65,6 +76,7 @@ final class HeldButton: @unchecked Sendable {
             guard let current = held, current.owner == owner else { return false }
             post(current.button)
             held?.point = point
+            held?.moved = true
             return true
         }
     }
@@ -102,7 +114,7 @@ final class HeldButton: @unchecked Sendable {
 ///
 /// Each input request counts, also after an error, because an error does not
 /// prove that the app got nothing:
-/// 1. `mouse`: down, up, each click, a double click, drag, move and scroll. A
+/// 1. `mouse`: down, up, each click, a double click, drag, path, move and scroll. A
 ///    move or a scroll seldom moves the focus, but some apps focus on hover.
 /// 2. `key` and `keypress`: Tab, Return, a shortcut and each other key.
 /// 3. `type`: the full text, and each Return or Tab in it.
@@ -219,15 +231,42 @@ final class InputCall {
     /// Time for the response, and for the delay before the helper got the request.
     static let timeMargin: TimeInterval = 1
 
+    /// The time for input before the client or the session stops.
+    func secondsLeft() -> TimeInterval { max(0, timeLeft() - Self.timeMargin) }
+
     /// The number of characters that `typeString` can type before the client or
     /// the session stops. Read it before the first character. Refuse a longer
     /// text, so that time does not cut a text in the middle.
     func charactersThatFit() -> Int {
-        Int(max(0, timeLeft() - Self.timeMargin) / Self.secondsPerCharacter)
+        Int(secondsLeft() / Self.secondsPerCharacter)
     }
 
-    /// The user acted, or the session cannot continue. It does not stop this call.
-    var humanActive: Bool { session.humanStop() != nil }
+    /// The time for all reads of the element at the point of one click, together.
+    static let pointTime: TimeInterval = 2
+    private var pointEnd: TimeInterval?
+
+    /// What is left of `pointTime`, or of the call when that is less. The first use
+    /// starts it.
+    func pointTimeLeft() -> TimeInterval {
+        let left = timeLeft()
+        let end = pointEnd ?? max(0, left - Self.pointTime)
+        pointEnd = end
+        return max(0, left - end)
+    }
+
+    /// Start `pointTime` again, for the next stroke of a `path`.
+    func restartPointTime() { pointEnd = nil }
+
+    var hold: HeldButton.Hold { held.hold(of: owner) }
+
+    /// The user acted in this session, or the helper cannot see if the user acted. A
+    /// different stop does not count, for example a client that is gone, and it hides no
+    /// act of the user. It does not stop this call.
+    var humanActive: Bool { session.humanActive }
+
+    /// Run `body` only when `humanActive` is false. An act of the user is told before
+    /// this or after `body`, never between. `body` must only send an event.
+    func unlessHumanActive(_ body: () -> Void) { session.unlessHumanActive(body) }
 
     /// Call immediately before each post. Nil means continue. A stop releases
     /// the held button. The caller must release a key that it holds.
@@ -247,6 +286,14 @@ final class InputSessionStore: @unchecked Sendable {
     struct Opened: Equatable {
         let id: String
         let humanSeen: Bool
+        /// The class of the last input of the user in the wait, or nil when it is not known.
+        let userInput: HumanInputClass?
+
+        var json: [String: Any] {
+            var body: [String: Any] = ["ok": true, "session": id, "humanSeen": humanSeen]
+            if humanSeen { body["userInput"] = userInput?.rawValue ?? HumanInputClass.unknown }
+            return body
+        }
     }
 
     private struct Entry {
@@ -287,17 +334,26 @@ final class InputSessionStore: @unchecked Sendable {
 
     /// - schedule: runs a block one time after a delay, on a queue that is not
     ///   the request queue. `clock` and `schedule` must use the same time.
+    /// - onHuman: the first act of the user after a quiet wait, also between two steps
+    ///   and a short time after the last one. It runs on the tap thread, so it must
+    ///   return at once.
     init(monitor: HumanActivityMonitor, held: HeldButton, clock: @escaping () -> TimeInterval,
-         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void) {
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void,
+         onHuman: @escaping () -> Void = {}) {
         self.monitor = monitor
         self.held = held
         self.clock = clock
         self.schedule = schedule
         focusMoves = FocusMoves(clock: clock)
-        held.setOnRelease { [focusMoves] in focusMoves.note() }
+        // Also a release with no `up` starts the 5 s of a password click.
+        held.setOnRelease { [focusMoves] in
+            focusMoves.note()
+            focusMoves.passwordClickEnded(released: true)
+        }
         // The hook runs on the tap thread. The release can wait for a post, so
         // it runs on the timer queue.
         monitor.setOnActivity { schedule(0) { held.releaseAny() } }
+        monitor.setOnHuman(onHuman)
     }
 
     /// Open a session for a batch. It blocks for the quiet wait.
@@ -330,7 +386,7 @@ final class InputSessionStore: @unchecked Sendable {
         }
         scheduleExpiry(after: Self.idleLimit)
         scheduleExpiry(after: startedAt + Self.maxAge - now)
-        return .success(Opened(id: id, humanSeen: humanSeen))
+        return .success(Opened(id: id, humanSeen: humanSeen, userInput: session.inputInWait))
     }
 
     /// End a session. No effect for an unknown id, so a second call is safe.
@@ -352,7 +408,7 @@ final class InputSessionStore: @unchecked Sendable {
         }
         guard let entry = enter(id) else { return .failure(.sessionExpired) }
         var stop = entry.session.startStep(clientGone: clientGone)
-        if stop == nil, needsSameFocus, entry.staleFocus { stop = .yieldedToHuman }
+        if stop == nil, needsSameFocus, entry.staleFocus { stop = .yieldedToHuman(entry.session.inputInWait) }
         if let stop {
             leave(id, ended: true)
             return .failure(stop)
@@ -372,13 +428,17 @@ final class InputSessionStore: @unchecked Sendable {
     /// long `wait` does not keep a button down under the hand of the user. The
     /// session also ends while the read runs when the client goes away.
     /// - clientGone: has no call after this function returns.
-    func read<T>(id: String, clientGone: @escaping () -> Bool, body: () -> T) -> Result<T, InputStop> {
+    /// - begin: runs directly before `body`, but not when the user acted after the check
+    ///   here. It must only send an event, as in `InputCall.unlessHumanActive`.
+    func read<T>(id: String, clientGone: @escaping () -> Bool, begin: () -> Void = {},
+                 body: () -> T) -> Result<T, InputStop> {
         guard let entry = enter(id) else { return .failure(.sessionExpired) }
         if let stop = entry.session.humanStop() {
             leave(id, ended: true)
             return .failure(stop)
         }
         watchReader(id, clientGone)
+        entry.session.unlessHumanActive(begin)
         let result = body()
         leave(id, ended: clientGone())
         return .success(result)
@@ -449,7 +509,7 @@ final class InputSessionStore: @unchecked Sendable {
         switch session.waitForQuiet(clientGone: clientGone) {
         case .stop(let stop): return .failure(stop)
         case .ready(let humanSeen):
-            if humanSeen, needsSameFocus { return .failure(.yieldedToHuman) }
+            if humanSeen, needsSameFocus { return .failure(.yieldedToHuman(session.inputInWait)) }
         }
         let call = makeCall(owner: owner, session: session, clientGone: clientGone,
                             endsAt: min(endsAt, expiresAt))
@@ -664,7 +724,8 @@ extension InputSessionStore {
         monitor: .shared, held: .shared, clock: HumanActivityMonitor.uptime,
         schedule: { delay, block in
             timerQueue.asyncAfter(deadline: .now() + delay, execute: block)
-        })
+        },
+        onHuman: { InputEffects.userActed(cursor: { AgentCursor.send($0) }, status: { StatusFeed.shared.send($0) }) })
 }
 
 #endif

@@ -36,14 +36,27 @@ enum InputService {
         case noEvent
         case buttonHeld
         case noButton
+        /// The reads at the point of a click used all of `InputCall.pointTime`, or all of
+        /// the time that the call had left when that was less.
+        case pointNoAnswer
 
-        var status: Int { self == .noEvent ? 500 : 400 }
+        var status: Int {
+            switch self {
+            case .noEvent: return 500
+            case .buttonHeld, .noButton: return 400
+            case .pointNoAnswer: return 409
+            }
+        }
+
+        var code: String? { self == .pointNoAnswer ? "point_no_answer" : nil }
 
         var message: String {
             switch self {
             case .noEvent: return "macOS did not make the input event; input stopped"
             case .buttonHeld: return "a button is held already; use up first"
             case .noButton: return "no button is held"
+            case .pointNoAnswer:
+                return "the app at the point did not answer in time; no input was sent"
             }
         }
     }
@@ -56,6 +69,8 @@ enum InputService {
         /// The way of a click or a drag, and its warning. `AgentClick` sets them.
         var via: String?
         var warning: String?
+        /// The button of a stroke went down, also when the stroke is not complete.
+        var pressed = false
     }
 
     /// The single shared event source. Tagged with `agentEventTag` and configured
@@ -174,6 +189,70 @@ enum InputService {
             usleep(8_000)
         }
         return mouseUp(at: b, call: call)
+    }
+
+    /// The pause after each move of a `path`, in microseconds. An app that reads one
+    /// move for each frame can lose points at this speed: that is not tested live.
+    static let pathPointPause: useconds_t = 8_000
+
+    /// The time between the down and the first move of a stroke, as in `drag`.
+    static let pressPause: useconds_t = 10_000
+
+    /// The number of moves between two checks of the window in a long stroke.
+    static let strokeCheckInterval = 25
+
+    /// Draw one stroke of a `path` through `points`. After a stop or an error, the
+    /// button is up. `completed` is 1 only for a full stroke.
+    /// - goesOn: checks the time and the window again in a long stroke, and also as soon
+    ///   as no time is left. False ends the stroke.
+    static func stroke(_ points: [CGPoint], button: CGMouseButton, call: InputCall, out: StrokeOut,
+                       goesOn: () -> Bool) -> Outcome {
+        guard let first = points.first, let last = points.last else { return Outcome() }
+        let down = out.down(first, button, call)
+        guard down.completed == 1 else { return down }
+        func ended(_ outcome: Outcome) -> Outcome {
+            var result = outcome
+            result.pressed = true
+            return result
+        }
+        out.sleep(pressPause)
+        for (i, p) in points.dropFirst().enumerated() {
+            if i > 0, i % strokeCheckInterval == 0 || call.secondsLeft() <= 0, !goesOn() {
+                out.release(call)
+                return ended(Outcome())
+            }
+            guard let made = out.drag(p, call) else { return ended(refused(.noButton, call)) }
+            guard made else {
+                out.release(call)
+                return ended(Outcome(failure: .noEvent))
+            }
+            out.sleep(pathPointPause)
+        }
+        let raised = out.up(last, call)
+        // Also after the last stroke, so the app has time for the up.
+        out.sleep(pathPointPause)
+        // A stop released the button after the last move, thus at the last point: the
+        // stroke is complete.
+        return ended(raised.failure == nil ? Outcome(completed: 1) : raised)
+    }
+
+    /// What `stroke` uses. The self-test gives its own, with a fake button. Never
+    /// make `live` a default argument.
+    struct StrokeOut {
+        var down: (CGPoint, CGMouseButton, InputCall) -> Outcome
+        /// As `dragged`: nil when the call holds no button, false with no event.
+        var drag: (CGPoint, InputCall) -> Bool?
+        var up: (CGPoint, InputCall) -> Outcome
+        /// Release the button after an error.
+        var release: (InputCall) -> Void
+        var sleep: (_ microseconds: useconds_t) -> Void
+
+        static let live = StrokeOut(
+            down: { mouseDown(at: $0, button: $1, call: $2) },
+            drag: { p, call in source().map { dragged(to: p, $0, call) } ?? false },
+            up: { mouseUp(at: $0, call: $1) },
+            release: { HeldButton.shared.release(owner: $0.owner) },
+            sleep: { usleep($0) })
     }
 
     /// A new scroll event has the location of the pointer at that time, and macOS

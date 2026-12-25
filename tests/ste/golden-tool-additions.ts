@@ -282,8 +282,67 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
           description: "For `snapshot`: add `box=x,y,w,h` to each `interactive` line.",
         },
       },
+      {
+        name: "strokes",
+        schema: {
+          type: "array",
+          items: { type: "array", items: { type: "number" } },
+          description:
+            "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. Put many lines in one operation, and make a `screenshot` the last step of the `batch`. After an error, `completed` gives the number of full lines: continue from there.",
+        },
+      },
+      {
+        name: "box",
+        schema: {
+          type: "array",
+          items: { type: "number" },
+          description: "For `path` with `view`: the canvas area `[x,y,w,h]` in points.",
+        },
+      },
+      {
+        name: "view",
+        schema: {
+          type: "array",
+          items: { type: "number" },
+          description:
+            "For `path`: the `[width,height]` of the area for your coordinates, for example `[1000,700]`. The tool puts this area in the middle of `box` and keeps its shape. With no `view`, give screen points and no `box`.",
+        },
+      },
+      {
+        name: "curve",
+        schema: {
+          type: "boolean",
+          description: "For `path`: `true` makes smooth lines through the points.",
+        },
+      },
     ],
     enums: [
+      {
+        property: "op",
+        from: [
+          "move",
+          "click",
+          "doubleclick",
+          "rightclick",
+          "middleclick",
+          "down",
+          "up",
+          "drag",
+          "scroll",
+        ],
+        to: [
+          "move",
+          "click",
+          "doubleclick",
+          "rightclick",
+          "middleclick",
+          "down",
+          "up",
+          "drag",
+          "path",
+          "scroll",
+        ],
+      },
       {
         property: "format",
         from: ["path", "base64"],
@@ -385,7 +444,7 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
       },
     ],
     reason:
-      "ma-computer-use P0-3: add the `wait` and `batch` actions and their params. Wave 1A: add the compact `snapshot` formats, `includeMenuBar` and `boxes`. 2026-12-24: add the `open` action with `url`",
+      "ma-computer-use P0-3: add the `wait` and `batch` actions and their params. Wave 1A: add the compact `snapshot` formats, `includeMenuBar` and `boxes`. 2026-12-24: add the `open` action with `url`, and the `path` operation of `mouse` with `strokes`, `box`, `view` and `curve`",
     date: "2026-12-23",
   },
 ]

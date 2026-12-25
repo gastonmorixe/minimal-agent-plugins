@@ -20,6 +20,7 @@ import {
   SNAPSHOT_FORMATS,
   validateToolInput,
 } from "./routes.ts"
+import { MAX_PATH_STROKES, PATH_ONLY_FIELDS } from "./strokes.ts"
 
 interface Property {
   description?: string
@@ -91,6 +92,13 @@ describe("the Computer manifest", () => {
     expect(text("action")).toContain("It gives `pid` and usually `windowId`.")
     expect(text("windowId")).toContain("For `open`, `ok:true` can have `front:false`")
     expect(text("url")).toContain('`page:"new"` shows only a UI change')
+    // A drawing: many strokes in one call, then one look.
+    expect(props.op?.enum).toContain("path")
+    expect(text("strokes")).toContain(`1 to ${MAX_PATH_STROKES} lines`)
+    expect(text("strokes")).toContain("Put many lines in one operation")
+    expect(text("strokes")).toContain("make a `screenshot` the last step of the `batch`")
+    expect(text("strokes")).toContain("`completed`")
+    for (const name of PATH_ONLY_FIELDS) expect(text(name)).toContain("For `path`")
     // Facts that a shorter text must not lose.
     expect(text("action")).toContain("`yielded_to_human`")
     expect(text("sequence")).toContain("`yielded_to_human`")

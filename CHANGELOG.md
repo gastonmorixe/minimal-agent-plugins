@@ -16,7 +16,8 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   a different element ended this time early. If the page then moved the focus late, up to 25
   characters of the agent could go to the password field (measured with fake events, not in
   a real app). Now only the time ends it, 5 s after the end of the press. In this time, a
-  text in a different app reads the front app before each character. Known limit: a
+  text in a different app reads the front app before each character. The 5 s also start when
+  a stop, a timer or the end of a batch releases a held button. Known limit: a
   character can go out between that read and its event, or more if macOS reports the
   front app late. `helperVersion` is `10`.
 - `13:02:41 -0500` **`Computer` refuses keys when a password field has the focus**
@@ -56,6 +57,15 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- `18:25:15 -0500` **`Computer` can draw many freehand strokes in one call**
+  (`ma-computer-use-plugin`). `mouse` with `op: "path"` takes `strokes`, maps the drawing
+  space `view` to the canvas `box` with one scale, and can make smooth curves. The helper
+  refuses a plan that does not fit in the window or in the time before the first stroke.
+  It checks the window and password fields before each stroke, and stops when the user is
+  active. The result gives the number of completed strokes, also after a stop.
+  `helperVersion` is `14`. Not proven: if an app such as Excalidraw gets each point with
+  the pause of 8 ms. The live test is not complete.
+
 - **`Computer` can start an app and open a page** (`ma-computer-use-plugin`). `open` takes
   `bundleId`, `url` or both, waits for a window that answers, and gives its `windowId`
   and `pid` for the next steps of a `batch`. Only `http` and `https` URLs are permitted.
@@ -71,6 +81,25 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   and a drag use the real pointer for a short time and then put it back. `via` in the
   reply says which way was used: `ax` or `pointer`. Live on 5 Calculator buttons, the
   real pointer did not move. Move, down, up and a scroll at a point still move it.
+
+- **`Computer` shows what the agent does, and a status icon tells you if it has control**
+  (`ma-computer-use-plugin`). Tested offline.
+  1. The drawn cursor has a label, for example `clicking...`, `drawing...` or `working...`. It
+     never shows the text or the key. When you take control, it goes away.
+  2. The status icon shows `Computer use on`, `Computer use ready`, `Paused, you have control`
+     (also up to 3 s after the last action) or `Input off`. With the kill switch on, only a
+     refused input brings `Input off` back.
+  3. Its glass background has three styles: set `plugins["ma-computer-use"].badgeStyle` in the
+     config, or `CUD_BADGE_STYLE`, to `regular` (the default), `tinted` or `clear`. An older
+     macOS shows a dark blurred background, and Reduce Transparency or Increase Contrast a solid one.
+  4. The reads at the point of one click share 2 s, or the time that the call has left when that
+     is less. Then the helper sends no input and gives `point_no_answer`, or
+     `point_not_in_window` when the check of the target got no answer. A batch with
+     `stopOnError: false` continues.
+  5. When a press gives `invalidUIElement`, no mouse click follows, because the press can have
+     closed a dialog. The step gives `warning`, and a batch now shows the full text of it.
+  6. The pointer also goes back after a click or a drag that stopped, for example when secure
+     input came on. It stays when you used the mouse or the keyboard.
 
 ### Changed
 
@@ -96,7 +125,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   as before. On a synthetic tree of 459 nodes, the list has about 2,700 characters,
   and the JSON 105,000. `find` by title also matches the description, and the help of
   an element with no other label. `matchedBy` says which one agreed.
-- **The helper version is now 8** (`ma-computer-use-plugin`). From source, run
+- **The helper version is now 14** (`ma-computer-use-plugin`). Versions 10 to 13 were
+  never installed alone, so 14 is the first version for installation after 9. Its offline
+  checks passed. Its live test is not complete. In the first live test of 10, 10 of 12 cases
+  passed, one case had a wrong expectation and one did not run. The version 9 control did
+  not run. From source, run
   `bun run bin/cud.ts build --if-needed`. The next `Computer` call then replaces an
   older helper.
 - **The kill switch error tells the agent to ask the user**
@@ -119,6 +152,21 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   (`ma-background-plugin`). The runner now writes a temporary file in the same folder and
   renames it. Before, it wrote into the file, so a reader could find it empty. This failed
   a plugin test in CI.
+- **A stale Fn flag no longer blocks `Computer` input, and a refusal names the class of your input**
+  (`ma-computer-use-plugin`). Tested offline.
+  1. macOS can keep the Fn flag on with no key down, and then each input stopped with
+     `yielded_to_human`. Fn now counts as held only while one of its keys is down. When a
+     modifier key or a mouse button is held, the error names it. For a different key it says "a key".
+  2. With `yielded_to_human`, `userInput` is `pointer_move`, `click`, `scroll`, `key`, `modifier`,
+     `held` or `unknown`, and `hint` tells when to try again. It never has the character, the
+     point or the app.
+  3. The first input after a pause no longer misses your last keys. The helper trusted an idle
+     time of macOS that can be about 0.5 s old, so it could move an app to the front while you
+     typed. Now it watches for 0.4 s itself.
+  4. For input that the watch did not see while it was on, the helper now adds 0.5 s to the time
+     that macOS gives. This makes the gap smaller, and does not close it: macOS can give an older
+     time after a pause. What remains: you type during secure input, and the agent makes a call in
+     the next 0.4 s.
 - `15:30:27 -0500` **`Computer` scrolls what is at the given point**
   (`ma-computer-use-plugin`). Before, a `scroll` with `x` and `y` could scroll
   what was below the old place of the pointer, and the result was still `ok`. The

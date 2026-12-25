@@ -22,6 +22,10 @@ enum Geometry {
     static func onDisplay(_ p: CGPoint, displays: [CGRect]) -> Bool { displays.contains { $0.contains(p) } }
 }
 func activeDisplayBounds() -> [CGRect] { [] }
+/// InputSessionStore.swift reads only this value.
+enum InputService {
+    static let focusWatch: TimeInterval = 0.5
+}
 
 private final class FakeTap: HumanTap {
     static let lock = NSLock()
@@ -94,7 +98,7 @@ private final class Rig {
     /// Read `secure` on the main queue, as the helper does.
     var mainHop = false
     var userActive = true
-    var inputHeld = false
+    var inputHeld: [HeldInput] = []
     var onSleep: () -> Void = {}
     var onStart: () -> Void = {}
     var ups: [CGPoint] = []
@@ -196,6 +200,8 @@ enum HumanActivityTests {
         parallel()
         speed()
         defects()
+        heldInput()
+        stopClass()
         held()
         store()
         expiry()
@@ -208,6 +214,8 @@ enum HumanActivityTests {
         socket()
         lostReader()
         blindStep()
+        actWithOtherStop()
+        stateBeforeAct()
         shutdownDuringTapStartStopsFreshTap()
         humanEventThenTapDisabledYieldsToHuman()
         humanEventThenTapExitYieldsToHuman()
@@ -228,9 +236,10 @@ enum HumanActivityTests {
                   c.classify(type: t, userData: agentEventTag, dx: 500, dy: 500, now: 0) == nil)
             check("mask has \(t.rawValue)", HumanClassifier.mask & (1 << t.rawValue) != 0)
         }
-        for t in [CGEventType.keyDown, .keyUp, .flagsChanged] {
+        for t in [CGEventType.keyDown, .keyUp] {
             check("key class", c.classify(type: t, userData: 0, now: 0) == .key)
         }
+        check("modifier class", c.classify(type: .flagsChanged, userData: 0, now: 0) == .modifier)
         check("click class", c.classify(type: .leftMouseDown, userData: 0, now: 0) == .click)
         check("scroll class", c.classify(type: .scrollWheel, userData: 0, now: 0) == .scroll)
         check("a different tag is human", c.classify(type: .keyDown, userData: 1, now: 0) == .key)
@@ -300,9 +309,9 @@ enum HumanActivityTests {
         inner.end()
         check("the outer session stays open", s.check() == nil)
         r.tap?.onHuman(.key)
-        check("yield after a human event", s.check() == .yieldedToHuman)
+        check("yield after a human event", s.check() == .yieldedToHuman(.key))
         r.now += 60
-        check("the yield stays", s.check() == .yieldedToHuman && s.quiet() == .stop(.yieldedToHuman))
+        check("the yield stays", s.check() == .yieldedToHuman(.key) && s.quiet() == .stop(.yieldedToHuman(.key)))
         let old = r.tap
         s.end()
         check("no event is kept after end", !r.monitor.keepsEvent)
@@ -328,7 +337,7 @@ enum HumanActivityTests {
         r.onSleep = { r.tap?.onHuman(.move) }
         let start = r.now
         check("active user: yield when 5 s cannot be enough",
-              s.quiet() == .stop(.yieldedToHuman) && r.now - start > 3 && r.now - start < 3.2)
+              s.quiet() == .stop(.yieldedToHuman(.move)) && r.now - start > 3 && r.now - start < 3.2)
         s.end()
 
         r = Rig()
@@ -377,7 +386,7 @@ enum HumanActivityTests {
         var r = rig(idle: 10)
         var s = r.open()
         let first = r.tap
-        check("linger: a first call with an idle user has no wait", wait(r, s) == (ready, 0) && s.check() == nil)
+        check("linger: a first call watches the quiet period, also with an idle user", near(wait(r, s), quiet) && s.check() == nil)
         s.end()
         check("linger: the tap stays on after the session", FakeTap.running == 1)
         r.advance(1)
@@ -386,13 +395,13 @@ enum HumanActivityTests {
         check("linger: a second call with an idle user has no wait", wait(r, s) == (ready, 0) && s.check() == nil)
         check("linger: the second call uses the same tap", r.tap === first && FakeTap.running == 1)
         r.tap?.onHuman(.key)
-        check("linger: human input during the input stops it", s.check() == .yieldedToHuman)
+        check("linger: human input during the input stops it", s.check() == .yieldedToHuman(.key))
         s.end()
 
         r.advance(1)
         r.idle = 0.1
         s = r.open()
-        check("linger: input that the tap did not see is human", near(wait(r, s), quiet - 0.1) && s.check() == nil)
+        check("linger: input that the tap did not see is human", near(wait(r, s), quiet) && s.check() == nil)
         s.end()
         r.idle = nil
 
@@ -411,17 +420,52 @@ enum HumanActivityTests {
 
         r.idle = 0.1
         s = r.open()
-        check("linger: a new tap uses the system idle time", r.tap !== first && near(wait(r, s), quiet - 0.1))
+        check("linger: a new tap does not use the system idle time", r.tap !== first && near(wait(r, s), quiet))
         r.advance(100)
         check("linger: no timer stops the tap of an open session", FakeTap.running == 1 && s.check() == nil)
         s.end()
+
+        // The live defect: the user pressed a key 0.1 s before the tap started, and
+        // macOS still gave an idle time of 0.5 s, because it renews that value late.
+        let stale = rig(idle: 0.5)
+        let late = stale.open()
+        let watched = wait(stale, late)
+        check("linger: a new tap watches the full quiet period itself", near(watched, quiet) && late.check() == nil)
+        late.end()
+        stale.advance(60)
+
+        // The same late idle time while the tap is on.
+        let warm = rig(idle: 10)
+        func call() -> (QuietResult, TimeInterval) {
+            let session = warm.open()
+            let got = wait(warm, session)
+            check("linger: a permit after the wait", session.check() == nil)
+            session.end()
+            return got
+        }
+        _ = call()
+        warm.advance(2)
+        warm.idle = 0.5
+        check("linger: input that the tap did not see 0.5 s ago waits the full quiet period", near(call(), quiet))
+        warm.advance(2)
+        warm.idle = 3
+        check("linger: old input that the tap did not see has no wait", call() == (ready, 0))
+        warm.advance(2)
+        warm.tap?.onHuman(.key)
+        warm.advance(0.6)
+        warm.idle = 0.6
+        check("linger: input that the tap saw 0.6 s ago has no wait", call() == (ready, 0))
+        warm.advance(0.3)
+        warm.idle = 0.25  // the event that the agent posted after its last checkpoint
+        check("linger: an event of the agent has no wait", call() == (ready, 0))
+        warm.advance(60)
 
         // A tap that died or was disabled in the linger.
         for name in ["dead", "disabled"] {
             let old = r.tap
             if name == "dead" { old?.onExit() } else { old?.enabled = false }
             s = r.open()
-            check("linger: a new tap after a \(name) one", r.tap !== old && FakeTap.running == 1 && near(wait(r, s), quiet - 0.1))
+            check("linger: a new tap after a \(name) one", r.tap !== old && FakeTap.running == 1 && near(wait(r, s), quiet))
             s.end()
         }
         r.store.shutDown()
@@ -433,7 +477,7 @@ enum HumanActivityTests {
         r.onSleep = { r.tap?.onHuman(.move) }
         let active = wait(r, s)
         check("linger: an active user gives a yield before 5 s",
-              active.0 == .stop(.yieldedToHuman) && active.1 > 5 - quiet && active.1 < 5.2 - quiet)
+              active.0 == .stop(.yieldedToHuman(.move)) && active.1 > 5 - quiet && active.1 < 5.2 - quiet)
         s.end()
         r.advance(60)
         check("linger: no tap stays", FakeTap.running == 0)
@@ -444,7 +488,7 @@ enum HumanActivityTests {
         FakeTap.starts = 0
         let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1), linger: 0,
                                      makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
-                                     userSessionActive: { true }, inputHeld: { false })
+                                     userSessionActive: { true }, inputHeld: { [] })
         let lock = NSLock()
         var bad = 0
         DispatchQueue.concurrentPerform(iterations: 2000) { _ in
@@ -531,16 +575,16 @@ enum HumanActivityTests {
             r = Rig()
             r.onSleep = { if r.now < 100.5 { r.tap?.onHuman(.click) } }
             check("W5 a call after a focus change, \(sameFocus)",
-                  r.step(nil, sameFocus: sameFocus) == (sameFocus ? .yieldedToHuman : nil))
+                  r.step(nil, sameFocus: sameFocus) == (sameFocus ? .yieldedToHuman(.click) : nil))
         }
         r = Rig()
-        r.inputHeld = true
+        r.inputHeld = [.command]
         s = r.open()
-        check("W5 a held key or button is active", s.quiet() == .stop(.yieldedToHuman))
+        check("W5 a held key or button is active", s.quiet() == .stop(.inputHeld([.command])) && s.check() != nil)
         s.end()
         r = Rig()
-        r.inputHeld = true
-        r.onSleep = { if r.now > 101 { r.inputHeld = false } }
+        r.inputHeld = [.leftButton]
+        r.onSleep = { if r.now > 101 { r.inputHeld = [] } }
         s = r.open()
         check("W5 wait after the user lets go", s.quiet() == readySeen && r.now >= 103)
         s.end()
@@ -552,7 +596,7 @@ enum HumanActivityTests {
         check("W6 a second wait has no delay", s.quiet() == ready && r.now < 102.1)
         r.tap?.onHuman(.key)
         r.now += 10
-        check("W6 a second wait does not forgive input", s.quiet() == .stop(.yieldedToHuman))
+        check("W6 a second wait does not forgive input", s.quiet() == .stop(.yieldedToHuman(.key)))
         s.end()
 
         // S4
@@ -566,6 +610,117 @@ enum HumanActivityTests {
         stuck?.finished = true
         r.open().end()
         check("S4 a new tap after the thread ends", r.tap !== stuck)
+    }
+
+    /// Which flags, keys and buttons count as held.
+    static func heldInput() {
+        func held(_ flags: CGEventFlags, keys: Set<CGKeyCode> = [], buttons: [CGMouseButton] = []) -> [HeldInput] {
+            HeldInput.held(flags: flags, keyDown: { keys.contains($0) }, buttonDown: { buttons.contains($0) })
+        }
+        // The flags of the live defect: Fn (0x800000) and 0x100, with no key down.
+        let stale = CGEventFlags(rawValue: 0x800100)
+        check("Fn flag with no key down is not held", held(stale).isEmpty)
+        check("Fn flag with a different key down is not held", held(stale, keys: [0x00, 0x39]).isEmpty)
+        check("the Fn key is held", held(stale, keys: [0x3F]) == [.fn])
+        check("an arrow key that is down is only a key", held([.maskSecondaryFn, .maskNumericPad], keys: [0x7B]) == [.key])
+        check("F3 as Mission Control is only a key", held(stale, keys: [0xA0]) == [.key])
+        check("each other key of the Fn flag is only a key", HeldInput.fnKeys.allSatisfy { held(stale, keys: [$0]) == [.key] })
+        check("two other keys give one entry", held(stale, keys: [0x7B, 0x7C]) == [.key])
+        check("Fn and a different key are two entries", held(stale, keys: [0x3F, 0x7B]) == [.fn, .key])
+        check("no key code is two times in the Fn list", Set(HeldInput.fnKeys).count == HeldInput.fnKeys.count)
+
+        // `keyState` can miss a right key, so the flag alone counts.
+        for (flag, name) in [(CGEventFlags.maskCommand, HeldInput.command), (.maskShift, .shift),
+                             (.maskAlternate, .option), (.maskControl, .control)] {
+            check("\(name) counts with no key state", held(flag) == [name])
+            check("\(name) counts next to a stale Fn flag", held(flag.union(stale)) == [name])
+        }
+        // The device bits of the left and the right Shift key (IOLLEvent.h).
+        check("two keys of one modifier give one name",
+              held(CGEventFlags(rawValue: 0x20106), keys: [0x38, 0x3C]) == [.shift])
+        check("Caps Lock is not held", held(.maskAlphaShift, keys: [0x39]).isEmpty)
+        for (button, name) in [(CGMouseButton.left, HeldInput.leftButton), (.right, .rightButton), (.center, .middleButton)] {
+            check("\(name) is held", held([], buttons: [button]) == [name])
+            check("\(name) is held next to a stale Fn flag", held(stale, buttons: [button]) == [name])
+        }
+
+        // The result of the quiet wait.
+        var r = Rig()
+        r.inputHeld = held(stale)
+        var s = r.open()
+        check("a stale Fn flag does not stop the input", s.quiet() == ready && s.check() == nil)
+        r.tap?.onHuman(.key)
+        check("a key still stops the input after a stale Fn flag", s.check() != nil)
+        s.end()
+        r = Rig()
+        r.inputHeld = held(stale, keys: [0x3F])
+        s = r.open()
+        check("a real Fn hold stops the input", s.quiet() == .stop(.inputHeld([.fn])) && s.check() != nil)
+        s.end()
+        r = Rig()
+        r.inputHeld = [.fn]
+        // The user releases the key, but continues to move the mouse.
+        r.onSleep = {
+            guard r.now > 102 else { return }
+            r.inputHeld = []
+            r.tap?.onHuman(.move)
+        }
+        s = r.open()
+        check("a key that went up in the wait has no name in the stop", s.quiet() == .stop(.yieldedToHuman(.move)))
+        s.end()
+
+        let one = InputStop.inputHeld([.fn])
+        check("the stop names the Fn key", one.message
+              == "input stopped because the Fn key counts as held. Ask the user to press and release it")
+        let other = InputStop.inputHeld([.key])
+        check("the stop does not tell which other key", other.message
+              == "input stopped because a key counts as held. Ask the user to press and release it"
+              && other.json()["held"] as? [String] == ["key"])
+        check("the stop has the code and the name", one.status == 409 && one.code == "yielded_to_human"
+              && one.json()["held"] as? [String] == ["fn"] && one.json()["userInput"] as? String == "held")
+        check("the stop names two and three", HeldInput.message([.shift, .leftButton])
+              == "input stopped because the Shift key and the left mouse button count as held. Ask the user to press and release them"
+              && HeldInput.message([.command, .shift, .option]).contains("the Command key, the Shift key and the Option key count"))
+    }
+
+    /// A stop has the class of the last real input, and no more.
+    static func stopClass() {
+        for (kind, name, label) in [
+            (HumanInputClass.move, "pointer_move", "pointer move"), (.click, "click", "click"),
+            (.scroll, "scroll", "scroll"), (.key, "key", "key"), (.modifier, "modifier", "modifier key"),
+            (.held, "held", "held key or button"), (nil, "unknown", "unknown"),
+        ] as [(HumanInputClass?, String, String)] {
+            let stop = InputStop.yieldedToHuman(kind)
+            check("\(name): the text of the stop", stop.message
+                  == "input stopped because the user is active. Last input of the user: \(label)")
+            check("\(name): the fields of the stop", stop.json()["userInput"] as? String == name
+                  && Set(stop.json().keys) == ["ok", "code", "error", "completed", "userInput", "hint"])
+        }
+        check("only a stop for the user has a class", InputStop.secureInput.json()["userInput"] == nil
+              && InputStop.detectorUnavailable.json()["hint"] == nil)
+
+        var r = Rig()
+        var s = r.open()
+        _ = s.quiet()
+        r.tap?.onHuman(.click)
+        r.tap?.onHuman(.modifier)
+        r.tap?.onHuman(.tapDisabled)
+        check("the last real input is named", s.check() == .yieldedToHuman(.modifier))
+        s.end()
+
+        // An input before the session is not the cause of a stop in it.
+        r = Rig()
+        r.linger = 60
+        r.open().end()
+        r.tap?.onHuman(.scroll)
+        r.now += 10
+        s = r.open()
+        r.onSleep = { if r.now < 111 { r.tap?.onHuman(.tapDisabled) } }
+        r.tap?.onHuman(.tapDisabled)
+        check("an old input is not named", s.quiet() == readySeen && s.inputInWait == nil)
+        s.end()
+        r.advance(60)
+        check("the class goes away with the tap", FakeTap.running == 0 && !r.monitor.keepsEvent)
     }
 
     static func held() {
@@ -630,22 +785,22 @@ enum HumanActivityTests {
         r = Rig()
         var b = r.openBatch()
         r.tap?.onHuman(.key)
-        check("human input between steps", r.step(b) == .yieldedToHuman && FakeTap.running == 0)
+        check("human input between steps", r.step(b) == .yieldedToHuman(.key) && FakeTap.running == 0)
 
         r = Rig()
         r.onSleep = { if r.now < 100.5 { r.tap?.onHuman(.click) } }
         guard case .success(let opened) = r.store.begin(clientGone: { false }) else { return check("begin", false) }
         check("begin gives humanSeen", opened.humanSeen)
-        check("a first click after a focus change", r.step(opened.id, sameFocus: true) == .yieldedToHuman)
+        check("a first click after a focus change", r.step(opened.id, sameFocus: true) == .yieldedToHuman(.click))
         r.onSleep = { if r.now < 104 { r.tap?.onHuman(.click) } }
         b = r.openBatch()
         check("N4 an activate step is permitted", r.step(b) == nil)
-        check("N4 an activate step does not clear the old focus", r.step(b, sameFocus: true) == .yieldedToHuman)
+        check("N4 an activate step does not clear the old focus", r.step(b, sameFocus: true) == .yieldedToHuman(.click))
         check("N4 the batch ends", FakeTap.running == 0)
 
         r = Rig()
         r.onSleep = { r.tap?.onHuman(.click) }
-        if case .failure(.yieldedToHuman) = r.store.begin(clientGone: { false }) {} else { check("begin yields", false) }
+        if case .failure(.yieldedToHuman(.click?)) = r.store.begin(clientGone: { false }) {} else { check("begin yields", false) }
         check("no tap after a failed begin", FakeTap.running == 0 && r.timers.isEmpty)
     }
 
@@ -747,7 +902,7 @@ enum HumanActivityTests {
         check("N2 one hook for the first event", due == 1 && r.timers.filter { $0.at <= r.now }.count == 1)
         r.advance(0)
         check("N2 release between requests", r.ups == [CGPoint(x: 1, y: 2)])
-        check("N2 the next step names the user", r.step(id) == .yieldedToHuman && r.ups.count == 1)
+        check("N2 the next step names the user", r.step(id) == .yieldedToHuman(.move) && r.ups.count == 1)
 
         r = Rig()
         id = r.openBatch()
@@ -801,7 +956,7 @@ enum HumanActivityTests {
                                          raceLock.withLock { tap = t }
                                          return t
                                      }, secureInputActive: { _ in false },
-                                     userSessionActive: { true }, inputHeld: { false })
+                                     userSessionActive: { true }, inputHeld: { [] })
         var inBody = false
         let b = HeldButton { _ in
             { _ in
@@ -1049,6 +1204,54 @@ enum HumanActivityTests {
         }
     }
 
+    /// A different stop must not hide an act of the user, in the two sequences.
+    static func actWithOtherStop() {
+        let stops: [(String, InputStop, (Rig) -> Void)] = [
+            ("client gone", .clientGone, { _ in }), ("secure input", .secureInput, { $0.secure = true }),
+        ]
+        for (name, want, set) in stops {
+            for act in ["no act", "act first", "act last"] {
+                let r = Rig()
+                let id = r.openBatch()
+                var gone = false
+                _ = r.store.input(id: id, needsSameFocus: false, clientGone: { gone }) { call in
+                    check("\(name): quiet", call.checkpoint() == nil && !call.humanActive)
+                    if act == "act first" { r.tap?.onHuman(.move) }
+                    set(r)
+                    gone = want == .clientGone
+                    check("\(name), \(act): the stop stays", call.checkpoint() == want)
+                    if act == "act last" { r.tap?.onHuman(.move) }
+                    check("\(name), \(act): humanActive", call.humanActive == (act != "no act"))
+                }
+                check("\(name), \(act): the session ends", FakeTap.running == 0)
+            }
+        }
+    }
+
+    /// An act that comes while a state is sent is told after that state.
+    static func stateBeforeAct() {
+        let r = Rig()
+        let s = r.open()
+        check("order: quiet", s.quiet() == ready)
+        let lock = NSLock()
+        var log: [String] = []
+        r.monitor.setOnHuman { lock.withLock { log.append("human") } }
+        let told = DispatchSemaphore(value: 0)
+        let tap = r.tap
+        s.unlessHumanActive {
+            Thread.detachNewThread {
+                tap?.onHuman(.key)
+                told.signal()
+            }
+            check("order: the act waits for the state", told.wait(timeout: .now() + 0.05) == .timedOut)
+            lock.withLock { log.append("on") }
+        }
+        check("order: the act is told", told.wait(timeout: .now() + 5) == .success)
+        s.unlessHumanActive { lock.withLock { log.append("late") } }
+        check("order: the state, then the act, then no state", lock.withLock { log } == ["on", "human"])
+        s.end()
+    }
+
     /// S8: shutting down while `tap.start()` runs must stop the fresh tap and
     /// fail closed with `.detectorUnavailable`.
     static func shutdownDuringTapStartStopsFreshTap() {
@@ -1070,7 +1273,7 @@ enum HumanActivityTests {
         check("S8 quiet before move+disabled", s.quiet() == ready)
         r.tap?.onHuman(.move)
         r.tap?.onHuman(.tapDisabled)
-        check("S8 human event then tapDisabled yields to human", s.humanStop() == .yieldedToHuman)
+        check("S8 human event then tapDisabled yields to human", s.humanStop() == .yieldedToHuman(.move))
         s.end()
 
         let r2 = Rig()
@@ -1089,13 +1292,13 @@ enum HumanActivityTests {
         r.tap?.onHuman(.move)
         for _ in 0..<6 { r.tap?.onHuman(.tapDisabled) }
         r.tap?.onExit()
-        check("C2 a human event then a tap exit yields to human", s.check() == .yieldedToHuman)
+        check("C2 a human event then a tap exit yields to human", s.check() == .yieldedToHuman(.move))
         s.end()
 
         r = Rig()
         s = r.open()
         r.onSleep = { r.tap?.onHuman(.key); r.tap?.onExit() }
-        check("C2 the same in the quiet wait", s.quiet() == .stop(.yieldedToHuman))
+        check("C2 the same in the quiet wait", s.quiet() == .stop(.yieldedToHuman(.key)))
         s.end()
 
         r = Rig()
@@ -1198,7 +1401,7 @@ enum HumanActivityTests {
         var answer: Bool?
         let monitor = HumanActivityMonitor(
             policy: QuietPolicy(quietPeriod: 0, maxWait: 0), linger: 0, makeTap: { FakeTap($0, $1) },
-            secureInputActive: { limits.append($0); return answer }, userSessionActive: { true }, inputHeld: { false })
+            secureInputActive: { limits.append($0); return answer }, userSessionActive: { true }, inputHeld: { [] })
         let starts = FakeTap.starts
         if case .failure(.detectorUnavailable) = monitor.begin() {} else { check("N2 begin with no answer", false) }
         check("N2 no tap starts with no answer", FakeTap.starts == starts && limits == [HumanActivityMonitor.secureReadStartLimit])
@@ -1426,7 +1629,7 @@ enum HumanActivityTests {
     static func speed() {
         let m = HumanActivityMonitor(policy: QuietPolicy(quietPeriod: 0, maxWait: 1), linger: 0,
                                      makeTap: { FakeTap($0, $1) }, secureInputActive: { _ in false },
-                                     userSessionActive: { true }, inputHeld: { false })
+                                     userSessionActive: { true }, inputHeld: { [] })
         guard case .success(let s) = m.begin(), s.quiet() == ready else {
             check("speed setup", false)
             return

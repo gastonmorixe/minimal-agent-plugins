@@ -153,8 +153,10 @@ enum SelfTest {
         privateModeChecks()
         privateFilesOnDisk()
         inputRouteChecks()
+        pathChecks()
         openChecks()
         agentCursorChecks()
+        statusChecks()
         eventSuppressionChecks()
         jsonTypeChecks()
         typeStringChunkChecks()
@@ -172,8 +174,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 11,
-              "ping gives helperVersion 11")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 14,
+              "ping gives helperVersion 14")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -685,6 +687,9 @@ enum SelfTest {
         check(log(["valueContains": "hunter2"], "valueContains") == hidden, "log redacts valueContains")
         check(log(["title": "a", "el": "e1"], "title") == "a", "log keeps other fields")
         check(SecureField.logBody(["el": "e1"]).count == 1, "log adds no field")
+        let path = SecureField.logBody(["op": "path", "strokes": [[1, 2, 3, 4], [5, 6, 7, 8, 9, 10]]])
+        check(path["strokes"] as? Int == 2 && path["points"] as? Int == 5 && path.count == 3, "log has only the counts of a path")
+        check(SecureField.logBody(["strokes": "1,2"])["strokes"] as? Int == 0, "log has no strokes of a wrong type")
         check(Set(SecureField.logBody(["op": "end", "session": "s1", "inputSession": "s1"]).keys) == ["op"],
               "log has no session id")
 

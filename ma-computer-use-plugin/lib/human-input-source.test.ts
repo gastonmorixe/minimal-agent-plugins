@@ -77,14 +77,95 @@ describe("the live effects", () => {
     const routes = lines("InputRoutes.swift").join("\n")
     expect(routes).toContain("pause: { usleep(useconds_t($0 * 1_000_000)) },")
     expect(routes).toContain("secureFocus: { AXService.focusedAnswer() },")
-    expect(routes).toContain("clickedField: { AXService.clickedField(at: $0) },")
+    expect(routes).toContain("clickedField: { AXService.clickedField(at: $0, limit: $1) },")
     expect(routes).toContain("InputService.typeCharacter($0, call: $1, out: .live)")
+    expect(routes).toContain(
+      "InputService.stroke($0, button: $1, call: $2, out: .live, goesOn: $3)",
+    )
+    // A read in a stroke has a time limit, because the button is down.
+    expect(routes).toContain("AXService.bounded(limit) {\nvar copy = own")
     expect(routes.match(/out: \.live\)/g)).toHaveLength(3)
     const input = lines("InputService.swift").join("\n")
     expect(input).toContain("post: { $0.post(tap: .cghidEventTap) },")
     expect(input).toContain("sleep: { usleep($0) },")
     // A test that forgets its recorder must not compile, or it posts real events.
     expect(input).not.toContain("EventOut = ")
+    expect(input).not.toContain("StrokeOut = ")
+    // A stroke of a `path` uses the functions of `drag`, with their checkpoints.
+    expect(input).toContain("down: { mouseDown(at: $0, button: $1, call: $2) },")
+    expect(input).toContain("source().map { dragged(to: p, $0, call) } ?? false },")
+    expect(input).toContain("up: { mouseUp(at: $0, call: $1) },")
+  })
+
+  test("an act of the user goes to the drawn cursor and to the status icon", () => {
+    // The self-test proves `userActed` with fakes. Here: the live objects use it.
+    expect(swift("InputSessionStore.swift")).toContain(
+      "onHuman: { InputEffects.userActed(cursor: { AgentCursor.send($0) }, status: { StatusFeed.shared.send($0) }) })",
+    )
+    expect(swift("Router.swift")).toContain("drawn: { AgentCursor.send($0) },")
+  })
+
+  test("each input and each other request goes to the status icon", () => {
+    // The self-test proves the events with fakes. Here: the live objects send them.
+    expect(lines("InputRoutes.swift").join("\n")).toContain(
+      "cursor: {\nAgentCursor.send($0)\nStatusFeed.shared.send($0)\n},",
+    )
+    const router = lines("Router.swift").join("\n")
+    expect(router).toContain("used: { StatusFeed.shared.send(.used) }) {")
+    // After the reply is ready, for a session, an input and a refused read.
+    expect(router).toContain(
+      "}\nStatusFeed.shared.send(.after(status: result.status))\nSafety.shared.log(route: route, body: rawBody, status: result.status)\nreturn result",
+    )
+  })
+
+  test("what runs with the lock of the monitor only sends one event", () => {
+    // The lock is not recursive: `checkpoint` or `humanActive` in one of these bodies
+    // stops the helper.
+    const bodies: string[] = []
+    const calls: string[] = []
+    for (const file of readdirSync(SOURCES).filter((f) => f.endsWith(".swift"))) {
+      const code = lines(file).join("\n")
+      calls.push(...(code.match(/\.unlessHumanActive\b.*/g) ?? []))
+      for (const start of code.matchAll(/(?:\.unlessHumanActive|\bbegin:) \{/g)) {
+        const from = start.index + start[0].length
+        let end = from
+        for (let depth = 1; depth > 0 && end < code.length; end++) {
+          if (code[end] === "{") depth += 1
+          if (code[end] === "}") depth -= 1
+        }
+        bodies.push(code.slice(from, end - 1).trim())
+      }
+    }
+    // Three bodies of an input, one of a `path`, one of an `open`, and the `begin` of a
+    // batch read.
+    expect(bodies).toHaveLength(6)
+    // Each other call only gives a body of these to the next function.
+    expect(calls.filter((c) => !c.startsWith(".unlessHumanActive {")).toSorted()).toEqual([
+      ".unlessHumanActive(begin)",
+      ".unlessHumanActive(body) }",
+    ])
+    for (const body of bodies) {
+      expect(body).toMatch(/^(showsTyping = true\n)?((effects|fx)\.)?cursor\(\.begin\(.*\)\)$/)
+      expect(body).not.toMatch(/checkpoint|human|monitor|session|store|call\b/i)
+    }
+  })
+
+  test("the status icon does not wait behind the work of a busy Mac", () => {
+    expect(swift("StatusIcon.swift")).toContain(
+      'DispatchQueue(label: "dev.example.computeruse.status", qos: .userInitiated)',
+    )
+  })
+
+  test("a hit test has a time limit and changes no global timeout", () => {
+    const ax = swift("AXService.swift")
+    // Each use of the live reads is in `bounded`, or in a private function that is.
+    expect(ax).toContain("bounded(limit) { hitTest(p, reads: .live) }")
+    expect(ax).toContain("bounded(limit) { clickedField(at: p) }")
+    expect(ax).toContain("bounded(limit) { pointIsInTarget(p, window: window, pid: pid, deadline:")
+    expect(ax.match(/reads: \.live\)/g)).toHaveLength(3)
+    expect(ax).toContain("copyElement(timed(AXUIElementCreateApplication(pid)), p)")
+    expect(ax.match(/AXUIElementCopyElementAtPosition\(/g)).toHaveLength(1)
+    expect(ax).not.toMatch(/(timed|SetMessagingTimeout)\(AXUIElementCreateSystemWide/)
   })
 
   test("the secure input read has a time limit and no default", () => {
@@ -137,7 +218,15 @@ describe("the end of an input session", () => {
   })
 
   test("comes for a read whose client is gone", () => {
-    expect(swift("Router.swift")).toContain("read(id: id, clientGone: clientGone,")
+    const router = swift("Router.swift")
+    // The self-test proves the effect with a held button. Here: the real check of the
+    // connection goes through each step, and no default or constant replaces it.
+    expect(router).toContain(
+      'runRead(id: body.string("inputSession"), clientGone: clientGone, store: .shared,',
+    )
+    expect(router).toContain("store.read(id: id, clientGone: clientGone, begin:")
+    expect(router).toContain("handleRead(route, body, clientGone: clientGone, endsAt: endsAt)")
+    expect(router.match(/\.read\(id:/g)).toHaveLength(1)
   })
 })
 

@@ -371,6 +371,12 @@ enum SecureField {
         for name in ["inputSession", "session"] { out[name] = nil }
         if body["text"] != nil { out["text"] = logRedacted }
         for name in ["value", "valueContains", "url"] where body[name] != nil { out[name] = logRedacted }
+        // The drawing of the agent: only the counts.
+        if let strokes = body["strokes"] {
+            let list = strokes as? [Any] ?? []
+            out["strokes"] = list.count
+            out["points"] = list.reduce(0) { $0 + (($1 as? [Any])?.count ?? 0) / 2 }
+        }
         if let key = body["key"] {
             let mods = body["modifiers"] as? [String] ?? []
             if !keyIsLoggable(key as? String, modifiers: mods) { out["key"] = logRedacted }
