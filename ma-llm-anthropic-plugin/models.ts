@@ -47,8 +47,9 @@ import {
   CAPS_SONNET_55,
   CAPS_SONNET_56,
 } from "./capabilities.ts"
-import type { ModelEntry, MTokRate } from "./lib/host-types.ts"
+import type { MediaLimits, ModelEntry, MTokRate } from "./lib/host-types.ts"
 import { clearLocalCatalog, recordModel } from "./lib/registry.ts"
+import { IMAGE_SEEN_HIGH, IMAGE_SEEN_STANDARD } from "./media-limits.ts"
 import {
   ANTHROPIC_FABLE_5,
   ANTHROPIC_FABLE_5_1,
@@ -77,6 +78,11 @@ import {
  */
 type AnthropicModelSpec = ProviderModelSpec & {
   pricingForRequest?: (req: CanonicalRequest) => MTokRate
+  /**
+   * The image size that the model sees. Each catalog entry must give it. An
+   * ad-hoc model has none, because its real tier is unknown.
+   */
+  imageSeen: NonNullable<MediaLimits["seen"]>
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +204,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     // with this tag wins a host `findModelByTags(["utility"])` lookup.
     tags: ["haiku", "1m-context", "fast", "production", "utility"],
     capabilities: CAPS_HAIKU_55,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_HAIKU_55,
     vendorIds: {
       firstParty: "claude-haiku-5-5",
@@ -219,6 +226,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-10",
     tags: ["sonnet", "1m-context", "flagship", "production"],
     capabilities: CAPS_SONNET_56,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_SONNET_56,
     vendorIds: {
       firstParty: "claude-sonnet-5-6",
@@ -240,6 +248,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-10",
     tags: ["opus", "1m-context", "flagship", "production"],
     capabilities: CAPS_OPUS_56,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_OPUS_56,
     vendorIds: {
       firstParty: "claude-opus-5-6",
@@ -260,6 +269,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     displayName: "Claude Sonnet 5.5",
     tags: ["sonnet", "1m-context", "flagship", "production"],
     capabilities: CAPS_SONNET_55,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_SONNET_55,
     vendorIds: {
       firstParty: "claude-sonnet-5-5",
@@ -281,6 +291,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-06",
     tags: ["opus", "1m-context", "flagship", "production"],
     capabilities: CAPS_OPUS_55,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_OPUS_55_STANDARD,
     pricingForRequest: opus55PricingFor,
     vendorIds: {
@@ -303,6 +314,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["opus", "1m-context", "flagship", "production"],
     capabilities: CAPS_OPUS_5,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_OPUS_4X_STANDARD,
     pricingForRequest: opus48PricingFor,
     vendorIds: {
@@ -326,6 +338,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-06",
     tags: ["fable", "mythos", "1m-context", "production"],
     capabilities: CAPS_FABLE_5_2,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_FABLE_5_2,
     pricingForRequest: fable52PricingFor,
     vendorIds: {
@@ -348,6 +361,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["fable", "mythos", "1m-context", "production"],
     capabilities: CAPS_FABLE_5_1,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_FABLE_5_1,
     vendorIds: {
       firstParty: "claude-fable-5-1",
@@ -369,6 +383,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["fable", "mythos", "1m-context", "flagship", "production"],
     capabilities: CAPS_FABLE_5,
+    imageSeen: IMAGE_SEEN_HIGH,
     // Fable ships a single flat rate (no speed:"fast" tier), so no
     // pricingForRequest picker : the base `pricing` always applies.
     pricing: ANTHROPIC_FABLE_5,
@@ -392,6 +407,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["opus", "1m-context", "flagship", "production"],
     capabilities: CAPS_OPUS_48,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_OPUS_4X_STANDARD,
     pricingForRequest: opus48PricingFor,
     vendorIds: {
@@ -414,6 +430,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["opus", "1m-context", "production"],
     capabilities: CAPS_OPUS_47,
+    imageSeen: IMAGE_SEEN_HIGH,
     pricing: ANTHROPIC_OPUS_4X_STANDARD,
     pricingForRequest: legacyOpusFastPricingFor,
     vendorIds: {
@@ -436,6 +453,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2025-05",
     tags: ["opus", "1m-context", "legacy"],
     capabilities: CAPS_OPUS_46,
+    imageSeen: IMAGE_SEEN_STANDARD,
     pricing: ANTHROPIC_OPUS_4X_STANDARD,
     pricingForRequest: legacyOpusFastPricingFor,
     vendorIds: {
@@ -457,6 +475,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2026-01",
     tags: ["sonnet", "1m-context", "flagship", "production"],
     capabilities: CAPS_SONNET_5,
+    imageSeen: IMAGE_SEEN_HIGH,
     // Base rate is the introductory $2/$10; the date-gated picker swaps to
     // the $3/$15 standard rate on 2026-09-01 (see sonnet5PricingFor).
     pricing: ANTHROPIC_SONNET_5_INTRO,
@@ -481,6 +500,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2025-08",
     tags: ["sonnet", "1m-context", "production"],
     capabilities: CAPS_SONNET_46,
+    imageSeen: IMAGE_SEEN_STANDARD,
     pricing: ANTHROPIC_SONNET_STANDARD,
     vendorIds: {
       firstParty: "claude-sonnet-4-6",
@@ -501,6 +521,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     knowledgeCutoff: "2025-01",
     tags: ["opus", "legacy"],
     capabilities: CAPS_OPUS_45,
+    imageSeen: IMAGE_SEEN_STANDARD,
     pricing: ANTHROPIC_OPUS_4X_STANDARD,
     vendorIds: {
       firstParty: "claude-opus-4-5-20251101",
@@ -523,6 +544,7 @@ export function registerAnthropicModels(registrar: ModelRegistrar): string[] {
     // only when Haiku 5.5 is not registered.
     tags: ["haiku", "fast", "production", "utility"],
     capabilities: CAPS_HAIKU_45,
+    imageSeen: IMAGE_SEEN_STANDARD,
     pricing: ANTHROPIC_HAIKU_45,
     vendorIds: {
       firstParty: "claude-haiku-4-5-20251001",

@@ -39,11 +39,24 @@ const ANTHROPIC_DEFAULT_MIME_TYPES: readonly string[] = [
   ...ANTHROPIC_DOCUMENT_INPUT_MIME_TYPES,
 ]
 
+/**
+ * The two resolution tiers of the "Resolution and token cost" table in
+ * https://platform.claude.com/docs/en/build-with-claude/vision. The model
+ * catalog (`models.ts`) gives each model its tier. The patch size is in
+ * https://platform.claude.com/docs/en/build-with-claude/vision-coordinates.
+ */
+export const IMAGE_SEEN_HIGH = { maxSide: 2576, maxTokens: 4784, patch: 28 } as const
+
+/** The tier of the models before Claude 4.7. See {@link IMAGE_SEEN_HIGH}. */
+export const IMAGE_SEEN_STANDARD = { maxSide: 1568, maxTokens: 1568, patch: 28 } as const
+
 /** The model facts that {@link anthropicMediaLimits} reads. */
 export interface AnthropicMediaLimitsInput {
   contextWindow?: number
   /** The model capabilities. Absent: the provider default set (images and documents). */
   capabilities?: Partial<Pick<Capabilities, "modalities" | "inputMimeTypes">>
+  /** The image size that the model sees, from the catalog. Absent: unknown. */
+  imageSeen?: MediaLimits["seen"]
 }
 
 /**
@@ -60,6 +73,7 @@ export interface AnthropicMediaLimitsInput {
  *   images, also images in tool results
  *   (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits).
  *   Core resizes an image that is over the limit.
+ * - `seen`: the tier of the model, only for a model in the catalog.
  */
 export function anthropicMediaLimits(opts?: AnthropicMediaLimitsInput): MediaLimits {
   const is200k = (opts?.contextWindow ?? 0) >= 200_000
@@ -70,6 +84,7 @@ export function anthropicMediaLimits(opts?: AnthropicMediaLimitsInput): MediaLim
     maxItemsPerRequest: is200k ? 100 : 600,
     maxDimension: 8000,
     manyImages: { threshold: 20, maxDimension: 3000 },
+    ...(opts?.imageSeen ? { seen: opts.imageSeen } : {}),
   }
 }
 

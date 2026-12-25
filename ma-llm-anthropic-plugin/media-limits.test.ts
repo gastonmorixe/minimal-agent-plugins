@@ -15,7 +15,7 @@ import {
 import type { ModelEntry } from "./lib/host-types.ts"
 import { makeTestRegistry } from "./lib/test-registry.ts"
 import { anthropicInputMimeTypes, anthropicMediaLimits } from "./media-limits.ts"
-import { registerAnthropicModels } from "./models.ts"
+import { registerAnthropicAdHocModelInto, registerAnthropicModels } from "./models.ts"
 
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -91,6 +91,59 @@ describe("mediaLimits(model)", () => {
     expect(l.maxDimension).toBe(8000)
     expect(l.manyImages).toEqual({ threshold: 20, maxDimension: 3000 })
     expect(anthropicMediaLimits({ contextWindow: 100_000 }).maxItemsPerRequest).toBe(600)
+  })
+
+  // https://platform.claude.com/docs/en/build-with-claude/vision (resolution tiers)
+  const STANDARD = { maxSide: 1568, maxTokens: 1568, patch: 28 }
+  const HIGH = { maxSide: 2576, maxTokens: 4784, patch: 28 }
+  const seenOf = (id: string) => anthropicAdapter.mediaLimits!(resolveModel(id)).seen
+
+  it("seen: the standard tier for models before 4.7, the high tier for all others", () => {
+    const standard = [
+      "claude-haiku-4-5-20251001",
+      "claude-opus-4-5-20251101",
+      "claude-opus-4-6",
+      "claude-sonnet-4-6",
+    ]
+    const high = [
+      "claude-fable-5",
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-haiku-5-5",
+      "claude-opus-4-7",
+      "claude-opus-4-8",
+      "claude-opus-5",
+      "claude-opus-5-5",
+      "claude-opus-5-6",
+      "claude-sonnet-5",
+      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
+    ]
+    for (const id of standard) expect(seenOf(id), id).toEqual(STANDARD)
+    for (const id of high) expect(seenOf(id), id).toEqual(HIGH)
+    // A new catalog entry must be added to one of the lists.
+    expect([...standard, ...high].sort()).toEqual([...modelIds].sort())
+  })
+
+  it("seen: an alias has the fact of its catalog entry", () => {
+    expect(seenOf("claude-haiku-4-5")).toEqual(STANDARD)
+    expect(seenOf("claude-opus-4-6[1m]")).toEqual(STANDARD)
+    expect(seenOf("claude-opus-4-7[1m]")).toEqual(HIGH)
+  })
+
+  it("seen: absent for an id that is not in the catalog", () => {
+    const reg = makeTestRegistry()
+    for (const id of ["claude-opus-6", "claude-opus-4-8-20260101", "claude-haiku-4-4"]) {
+      registerAnthropicAdHocModelInto(reg.ctx.models, id)
+      expect("seen" in anthropicAdapter.mediaLimits!(reg.resolveModel(id)), id).toBe(false)
+    }
+  })
+
+  it("seen: the many-image rule does not resize an image that is at the seen size", () => {
+    for (const id of modelIds) {
+      const { seen, manyImages } = anthropicAdapter.mediaLimits!(resolveModel(id))
+      expect(seen!.maxSide, id).toBeLessThanOrEqual(manyImages!.maxDimension)
+    }
   })
 
   it("a model with no inputMimeTypes falls back to the provider default filtered by flags", () => {

@@ -57,6 +57,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- `08:37:02 -0500` **Each Claude model in the catalog says at which size it sees an image**
+  (`ma-llm-anthropic-plugin`). `mediaLimits(model).seen` is 2576 px and 4784 tokens for
+  Claude 4.7 and later, and 1568 px and 1568 tokens for the older models. A plugin reads it
+  as `queryModelInfo()?.imageSeen`. It is absent for a model that is not in the catalog and
+  for each other provider. This step only adds the fact. Pictures that are larger than the
+  seen size, as the computer use plugin sends today, still have wrong coordinates until that
+  plugin reads the field (a later change).
 - `21:55:53 -0500` **Voice input rules: small corrections** (`ma-voice-plugin`). While
   work runs or waits, the agent name joined to a word by a hyphen ("Tyler-stop") is a
   stop. A sentence with a wrong start time is not sent. After speech, `Read` also refuses
