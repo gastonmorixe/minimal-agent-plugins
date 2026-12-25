@@ -21,7 +21,7 @@ export interface VoiceWords {
   readonly tail: readonly string[]
   /** Directly before a stop word, they cancel it: "don't stop". After "wait", they are a stop. */
   readonly dont: readonly string[]
-  /** They end a hold, directly after the agent name. */
+  /** They end a hold, after the agent name. Polite words other than "no" can be around them. */
   readonly goOn: readonly string[]
 }
 

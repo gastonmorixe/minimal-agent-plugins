@@ -58,12 +58,12 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 ### Added
 
 - `20:51:02 -0500` **Voice input rules: safer stops and file reads** (`ma-voice-plugin`).
-  While work runs or waits, a sentence that starts with the agent name is a stop, with
-  any words. Only the name plus a continue word does nothing. After speech, `Read` works
-  only in permitted folders, and the typed path and the real path must both pass. Names
-  are compared as the macOS disk does, so `.ßh` is `.ssh`. When the host removes a typed
-  turn, the voice limits from before it come back. Only a mark of the host makes a turn
-  typed, so a wake or a retry with the text of a typed line keeps the voice limits.
+  While work runs or waits, a sentence with the agent name at any position is a stop.
+  Only the name plus a continue word does nothing. A sentence that started before the
+  work ended is not sent. After speech, `Read` works only in permitted folders, and the
+  typed path and the real path must both pass. Names are compared as the macOS disk does,
+  so `.ßh` is `.ssh`. Only a mark of the host makes a turn typed. When the host removes
+  turns in a session with speech, the voice limits come back until he types a line.
   No host loads the package.
 - `20:23:17 -0500` **Rules for voice input** (`ma-voice-plugin`, new). Pure functions with
   no clock and no I/O: when a spoken word stops the agent, what ends a hold,

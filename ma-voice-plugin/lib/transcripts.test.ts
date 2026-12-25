@@ -36,17 +36,27 @@ interface Case {
 function eventsOf(c: Case): Array<{ at: number; event: VoiceEvent }> {
   const out: Array<{ at: number; event: VoiceEvent }> = []
   for (const h of c.heard) {
+    const startedAt = h.partials[0]?.[0] ?? h.ended ?? h.final
     for (const [at, text] of h.partials) {
-      out.push({ at, event: { type: "heard", id: h.id, text, final: false, endedAt: at, at } })
+      const event = {
+        type: "heard",
+        id: h.id,
+        text,
+        final: false,
+        startedAt,
+        endedAt: at,
+        at,
+      } as const
+      out.push({ at, event })
     }
     const last = h.partials.at(-1)
     const text = h.finalText ?? last?.[1] ?? ""
     const endedAt = h.ended ?? last?.[0] ?? h.final
     const at = h.final
-    out.push({ at, event: { type: "heard", id: h.id, text, final: true, endedAt, at } })
+    out.push({ at, event: { type: "heard", id: h.id, text, final: true, startedAt, endedAt, at } })
   }
   for (const [at, text] of c.typed ?? []) out.push({ at, event: { type: "typed", text } })
-  for (const at of c.idle ?? []) out.push({ at, event: { type: "idle" } })
+  for (const at of c.idle ?? []) out.push({ at, event: { type: "idle", at } })
   return out.sort((a, b) => a.at - b.at)
 }
 

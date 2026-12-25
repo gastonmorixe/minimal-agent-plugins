@@ -23,15 +23,15 @@ function after(events: VoiceEvent[], from: VoiceState = START): VoiceState {
   return events.reduce((state, event) => step(state, event, setup).state, from)
 }
 
-const heard = (id: number, text: string, at: number, final: boolean): VoiceEvent => ({
-  type: "heard",
-  id,
-  text,
-  final,
-  endedAt: at,
-  at,
-})
-const said = (id: number, text: string, at: number): VoiceEvent => heard(id, text, at, true)
+const heard = (
+  id: number,
+  text: string,
+  at: number,
+  final: boolean,
+  startedAt = at,
+): VoiceEvent => ({ type: "heard", id, text, final, startedAt, endedAt: at, at })
+const said = (id: number, text: string, at: number, startedAt = at): VoiceEvent =>
+  heard(id, text, at, true, startedAt)
 const typed = (text: string): VoiceEvent => ({ type: "typed", text })
 const off = (at: number): VoiceEvent => ({ type: "off", at })
 const turn = (text: string, source?: string): VoiceEvent => ({ type: "turn-started", text, source })
@@ -40,9 +40,10 @@ const line = (text: string): VoiceEvent => ({ type: "turn-started", text, by: "e
 /** The turn of a spoken request, as the host starts it. */
 const spokenTurn = turn(spokenText("delete the folder"), VOICE_SOURCE)
 const ON: VoiceEvent = { type: "on" }
-const REMOVED: VoiceEvent = { type: "turn-removed" }
-const IDLE: VoiceEvent = { type: "idle" }
-const REWOUND: VoiceEvent = { type: "rewound" }
+/** The host removed one or more turns from the end of the history. */
+const CUT: VoiceEvent = { type: "history-cut" }
+const idleAt = (at: number): VoiceEvent => ({ type: "idle", at })
+const IDLE = idleAt(0)
 
 /** What one more event does. */
 const effects = (state: VoiceState, event: VoiceEvent): readonly VoiceEffect[] =>
@@ -122,6 +123,7 @@ describe("the hold state", () => {
       id: 3,
       text: "Tyler, continue",
       final: true,
+      startedAt: 1100,
       endedAt: 1500,
       at: 2500,
     }
@@ -177,24 +179,23 @@ describe("a sentence with the name while a turn runs", () => {
     expect(effects(working, said(1, "Tyler, continue with the news", 10))).toEqual(named)
   })
 
-  test("polite words can come before the name while work runs, but not when idle", () => {
+  test("the name at any position is a stop while work runs, but not when idle", () => {
     const es = { ...setup, words: WORDS.es }
     const texts: Array<[string, typeof setup]> = [
-      ["hey Tyler, pause", setup],
-      ["Ok, Tyler, abort", setup],
+      ["Oh Tyler, pause", setup],
+      ["um, Tyler, pause", setup],
+      ["pause, Tyler", setup],
+      ["bueno Tyler, déjalo", es],
       ["no Tyler, don't do that", setup],
-      ["no no please Tyler leave it", setup],
-      ["oye Tyler, déjalo", es],
-      ["Por favor, Tyler, quieto", es],
+      ["hey Tyler, continue", setup],
+      // Accepted: a false stop only holds.
+      ["I spoke with Tyler yesterday", setup],
     ]
     for (const [text, words] of texts) {
       expect([text, step(working, said(1, text, 10), words).effects]).toEqual([text, named])
-      const idle = after([IDLE], working)
-      const r = step(idle, said(1, text, 10), words)
+      const r = step(after([IDLE], working), said(1, text, 10), words)
       expect([text, r.effects]).toEqual([text, refused("no-name")])
     }
-    expect(effects(working, said(1, "hey Tyler, continue", 10))).toEqual(refused("running"))
-    expect(effects(working, said(1, "and then Tyler sold it", 10))).toEqual(refused("no-name"))
   })
 
   test("continue can have polite words, but not no", () => {
@@ -252,10 +253,10 @@ describe("a sentence with the name while a turn runs", () => {
     }
   })
 
-  test("only idle ends the work, not a removed turn, a rewind or the next turn", () => {
+  test("only idle ends the work, not a cut of the history or the next turn", () => {
     const open = said(1, "Tyler, open the news", 10)
     // The turn ended and "B" waits in the queue, so the host sends no `idle`.
-    for (const more of [[typed("B")], [typed("B"), line("B")], [REMOVED], [REWOUND]]) {
+    for (const more of [[typed("B")], [typed("B"), line("B")], [CUT]]) {
       const state = after(more, working)
       expect([more, effects(state, open)]).toEqual([more, named])
       const idle = after([IDLE], state)
@@ -280,44 +281,37 @@ describe("a sentence with the name while a turn runs", () => {
   })
 
   test("a final text after idle is not sent when he started to speak before it", () => {
-    const partial = heard(1, "Tyler can you", 10, false)
+    const partial = heard(1, "Tyler can you", 15, false, 10)
     for (const text of ["Tyler can you cancel everything", "Tyler, abort", "Tyler, continue"]) {
-      const final = said(1, text, 30)
-      for (const ends of [[IDLE], [IDLE, IDLE], [REMOVED, IDLE]]) {
-        const state = after([partial, ...ends], working)
+      const final = said(1, text, 900, 10)
+      // The first text can come before or after `idle`, and the work can start while he speaks.
+      const before = [
+        after([partial, idleAt(20)], working),
+        after([idleAt(20)], working),
+        after([idleAt(10)], working),
+        after([ON, partial, turn("wake up", "cron:1"), idleAt(20)]),
+      ]
+      for (const state of before) {
         expect([text, effects(state, final)]).toEqual([text, refused("idle")])
         expect(voiceMode(after([final], state))).toBe("listening")
       }
     }
-    expect(effects(after([partial], working), said(1, "Tyler, abort", 30))).toEqual(named)
+    const idle = after([idleAt(20)], working)
+    expect(effects(idle, said(1, "Tyler, open it", 900, Number.NaN))).toEqual(refused("idle"))
     // Without the name, the reason does not change.
-    const video = said(1, "the news", 30)
-    expect(effects(after([partial, IDLE], working), video)).toEqual(refused("no-name"))
+    expect(effects(idle, said(1, "the news", 900, 10))).toEqual(refused("no-name"))
     // A hold does not change.
-    const held = after([partial, said(2, "stop", 15), IDLE], working)
-    expect(effects(held, said(1, "Tyler, continue", 30))).toEqual(sent("continue"))
+    const held = after([partial, said(2, "stop", 15), idleAt(20)], working)
+    expect(effects(held, said(1, "Tyler, continue", 900, 10))).toEqual(sent("continue"))
   })
 
   test("a sentence that started after idle is a normal request", () => {
     const text = "Tyler, find how to cancel a subscription"
     const request = sent("find how to cancel a subscription")
-    expect(effects(after([IDLE], working), said(1, text, 30))).toEqual(request)
-    const second = heard(2, "Tyler, find", 30, false)
-    const state = after([heard(1, "the news", 10, false), IDLE, second], working)
-    expect(effects(state, said(2, text, 40))).toEqual(request)
-    // A second `idle` does not mark a sentence that started with no work.
-    const idle = after([IDLE, heard(1, "Tyler, find", 20, false), IDLE], working)
-    expect(effects(idle, said(1, text, 40))).toEqual(request)
+    expect(effects(after([idleAt(20)], working), said(1, text, 900, 21))).toEqual(request)
     // A new start of the app uses the ids again.
-    const again = after([heard(5, "the news", 10, false), IDLE, off(20), ON], working)
-    expect(effects(again, said(1, text, 40))).toEqual(request)
-  })
-
-  test("a turn that starts and ends in one sentence counts too", () => {
-    const partial = heard(1, "Tyler can you", 10, false)
-    const state = after([ON, partial, turn("wake up", "cron:1"), IDLE])
-    const final = said(1, "Tyler can you cancel everything", 30)
-    expect(effects(state, final)).toEqual(refused("idle"))
+    const again = after([heard(5, "the news", 10, false), idleAt(20), off(20), ON], working)
+    expect(effects(again, said(1, text, 900, 21))).toEqual(request)
   })
 })
 
@@ -381,38 +375,31 @@ describe("who gave the turn that runs", () => {
   })
 
   test("only a line of the editor can make the origin typed, in random sequences", () => {
-    type Turn = { origin: VoiceState["origin"]; own: boolean }
-    const own = (origin: Turn["origin"]) => (turns: Turn[]) => [...turns, { origin, own: true }]
-    const same = (turns: Turn[]): Turn[] => turns
-    const keeps = (turns: Turn[]): Turn[] => [
-      ...turns,
-      { origin: turns.at(-1)?.origin ?? "voice", own: false },
-    ]
-    const first = (turns: Turn[], end: number): Turn[] => turns.slice(0, Math.max(1, end))
+    type Origin = VoiceState["origin"]
+    const adds = (origin: Origin) => (turns: Origin[]) => [...turns, origin]
+    const keeps = (turns: Origin[]): Origin[] => [...turns, turns.at(-1) ?? "voice"]
+    const same = (turns: Origin[]): Origin[] => turns
+    // One removal takes 1 to 3 turns, for example a prompt and the turns that went before its retry.
+    const cuts = (count: number) => (turns: Origin[]) =>
+      turns.slice(0, Math.max(1, turns.length - count))
     const editor = line("a")
     // Each event, and what it does to the turns in the history of the host.
-    const events: Array<[VoiceEvent, (turns: Turn[]) => Turn[]]> = [
-      [editor, own("typed")],
-      [line(spokenText("a")), own("voice")],
-      [turn("a", VOICE_SOURCE), own("voice")],
-      [turn(spokenText("a")), own("voice")],
-      [turn("a"), keeps],
+    const events: Array<[VoiceEvent, (turns: Origin[]) => Origin[]]> = [
+      [line(spokenText("a")), adds("voice")],
+      [turn("a", VOICE_SOURCE), adds("voice")],
+      [turn(spokenText("a")), adds("voice")],
+      [editor, adds("typed")],
+      [editor, adds("typed")],
+      // A wake, or a retry that went behind other turns.
       [turn("a", "cron:1"), keeps],
+      [turn("a"), keeps],
       [typed("a"), same],
       [IDLE, same],
       [ON, same],
       [said(1, "stop", 10), same],
-      // The host removes only the last turn, or also the prompt that it runs again.
-      [REMOVED, (turns) => first(turns, turns.length - 1)],
-      [
-        REMOVED,
-        (turns) =>
-          first(
-            turns,
-            turns.findLastIndex((t) => t.own),
-          ),
-      ],
-      [REWOUND, () => [{ origin: "voice", own: true }]],
+      [CUT, cuts(1)],
+      [CUT, cuts(2)],
+      [CUT, cuts(3)],
     ]
     let seed = 1
     const random = (below: number): number => {
@@ -420,19 +407,24 @@ describe("who gave the turn that runs", () => {
       return seed % below
     }
     for (let run = 0; run < 20000; run++) {
-      let state = startState(run % 2 === 0 ? [] : [spokenText("a")], [])
-      let turns: Turn[] = [{ origin: state.origin, own: true }]
+      let speech = run % 2 === 1
+      let state = startState(speech ? [spokenText("a")] : [], [])
+      let turns: Origin[] = [state.origin]
       const log: VoiceEvent[] = []
       for (let n = 1 + random(8); n > 0; n--) {
-        const [event, change] = events[random(events.length)] ?? [IDLE, same]
+        const index = random(events.length)
+        const [event, change] = events[index] ?? [IDLE, same]
         const before = state.origin
         state = after([event], state)
         turns = change(turns)
+        speech ||= index < 3
         log.push(event)
         if (event === editor) expect([log, state.origin]).toEqual([log, "typed"])
-        if (state.origin === "voice") continue
-        expect([log, turns.at(-1)?.origin]).toEqual([log, "typed"])
-        expect([log, before === "typed" || event === editor]).toEqual([log, true])
+        if (state.origin === "typed") {
+          expect([log, turns.at(-1)]).toEqual([log, "typed"])
+          expect([log, before === "typed" || event === editor]).toEqual([log, true])
+        }
+        if (!speech) expect([log, state.origin]).toEqual([log, "typed"]) // no speech, no limits
       }
     }
   })
@@ -452,42 +444,29 @@ describe("who gave the turn that runs", () => {
     }
   })
 
-  test("a removed turn gives back the origin from before it", () => {
+  test("a cut of the history gives the voice limits after speech, and changes nothing without it", () => {
     const wake = turn("wake up", "intercom")
-    const cStarted = after([typed("C"), line("C")], spoken)
-    expect(cStarted.origin).toBe("typed")
-    // Esc before the first answer: the host removes "C", so the spoken turn is the last one.
+    const typedTurns = [line("A"), line("B")]
+    // Esc before the first answer: the host removes "B", and the spoken turn can be the last one.
     for (const next of [wake, turn("")]) {
-      expect(after([REMOVED, next], cStarted).origin).toBe("voice")
+      expect(after([...typedTurns, CUT, next], spoken).origin).toBe("voice")
+      expect(after([...typedTurns, CUT, next]).origin).toBe("typed")
     }
-    // The host also reports a removal when only a late note of the turn went, and the spoken
-    // prompt stays in the history. So a removal never makes a spoken turn typed.
-    const typedTurn = after([typed("A"), line("A")])
-    expect(after([spokenTurn, REMOVED, wake], typedTurn).origin).toBe("voice")
-    expect(after([typed("B"), line("B"), REMOVED, wake], typedTurn).origin).toBe("typed")
-    // A new typed line starts a typed turn again.
-    expect(after([REMOVED, typed("D"), line("D")], cStarted).origin).toBe("typed")
+    // Speech counts from the moment that it is sent, and also from before the start of the host.
+    const sent = after([ON, said(1, "Tyler, delete the folder", 10), ...typedTurns, CUT])
+    expect(sent.origin).toBe("voice")
+    expect(after([...typedTurns, CUT], startState([spokenText("a")], [])).origin).toBe("voice")
+    // The host can remove only a late note and keep the spoken prompt.
+    expect(after([spokenTurn, CUT, CUT, wake]).origin).toBe("voice")
+    // Only a new line of the editor gives a typed turn again.
+    expect(after([line("A"), CUT, typed("C"), line("C")], spoken).origin).toBe("typed")
   })
 
-  test("a retry or a wake in a removed turn does not hide the spoken turn", () => {
-    // The rollback removes each message after the last answer, also "C" before its retry.
-    const retried = after([typed("C"), line("C"), turn("C")], spoken)
-    expect(after([REMOVED], retried).origin).toBe("voice")
-    // Only the wake goes. The spoken turn before it has its answer and stays.
-    const woken = after([typed("A"), line("A"), spokenTurn, turn("wake up", "intercom")])
-    expect(after([REMOVED], woken).origin).toBe("voice")
-  })
-
-  test("with nothing known before the removed turn, the origin is voice", () => {
-    const twice = after([typed("A"), line("A"), spokenTurn, REMOVED, REMOVED])
-    expect(twice.origin).toBe("voice")
-  })
-
-  test("a rewind makes the origin voice, until a typed line starts a turn", () => {
-    const rewound = after([typed("A"), line("A"), { type: "rewound" }])
-    expect(rewound.origin).toBe("voice")
-    expect(after([turn("")], rewound).origin).toBe("voice")
-    expect(after([typed("B"), line("B")], rewound).origin).toBe("typed")
+  test("one removal can take more than one turn", () => {
+    // "C" overflows the context and its retry goes behind "D". Then Esc in "D" removes both.
+    const cron = turn("a digest", "cron:1")
+    const state = after([IDLE, line("C"), line("D"), CUT, IDLE, cron], spoken)
+    expect(checkTool("Bash", {}, state)).toEqual({ ok: false, reason: "voice" })
   })
 
   test("off and on do not change the turn that runs", () => {

@@ -10,7 +10,7 @@ import { phraseAt, phraseAtEnd, type SpokenWord, spokenWords, type VoiceWords } 
 /** The time that a stop word must stay the last word (rule B). */
 export const LAST_WORD_WAIT_MS = 250
 
-/** The rule that caused a stop. `named`: the agent name came first while work ran or waited (`lib/hold`). */
+/** The rule that caused a stop. `named`: the agent name came while work ran or waited (`lib/hold`). */
 export type StopRule = "first-word" | "last-word" | "full-sentence" | "named"
 
 /** The names and the words of the voice session. */
@@ -34,8 +34,6 @@ export interface Sentence {
   readonly stopped: boolean
   /** The final text came. */
   readonly ended: boolean
-  /** The work ended after the start of the sentence. */
-  readonly inWork?: boolean
   readonly lastWord?: LastWord
 }
 

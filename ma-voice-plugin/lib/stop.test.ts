@@ -40,7 +40,7 @@ function tell(language: Language, text: string, running: boolean, gap?: number, 
   const hear = (heard: string, final: boolean, endedAt: number, at: number): void => {
     const due = nextTickAt(state)
     if (due !== undefined && due <= at) run({ type: "tick", at: due })
-    run({ type: "heard", id: 1, text: heard, final, endedAt, at })
+    run({ type: "heard", id: 1, text: heard, final, startedAt: 0, endedAt, at })
   }
   if (running) run({ type: "turn-started", text: "a typed line" })
   const words = gap === undefined ? [] : text.split(" ")
@@ -108,6 +108,7 @@ describe("a stop in any part of a sentence", () => {
     ["en", "Tyler just stop there"],
     ["en", "Tyler just stop it thanks", true],
     ["en", "Tyler can you cancel everything", true],
+    ["en", "I told you Tyler to stop right there my friend", true],
     ["en", "Tyler don't click that just stop everything", true],
     ["en", "can you stop right now"],
     ["en", "just stop there"],

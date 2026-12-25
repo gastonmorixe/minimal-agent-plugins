@@ -23,7 +23,7 @@ import {
   type VoiceSetup,
 } from "./stop.ts"
 import { isSpoken, spokenText } from "./text.ts"
-import { phraseAt, spokenWords } from "./words.ts"
+import { phraseAt, type SpokenWord, spokenWords } from "./words.ts"
 
 /** The `source` of each spoken request on `prompt.inject`. */
 export const VOICE_SOURCE = "voice"
@@ -38,16 +38,18 @@ export interface VoiceState {
   readonly heldAt: number
   /** A turn runs, or a request waits for its turn. Only the event `idle` makes it false. */
   readonly running: boolean
+  /** The time of the last `idle`. */
+  readonly idleAt: number
   /** Who gave the turn that runs. */
   readonly origin: "typed" | "voice"
-  /** The origin to use when the host removes the turn that runs. */
-  readonly before: "typed" | "voice"
+  /** A spoken request was in this session. It never becomes false again. */
+  readonly spoken: boolean
   readonly sentences: readonly Sentence[]
   /** The largest id that `sentences` does not hold now. An id up to it is old. */
   readonly oldId: number
 }
 
-/** Something that occurred. `at` and `endedAt` are times of one clock, in ms. */
+/** Something that occurred. `at`, `startedAt` and `endedAt` are times of one clock, in ms. */
 export type VoiceEvent =
   | { readonly type: "on" }
   | { readonly type: "off"; readonly at: number }
@@ -65,17 +67,17 @@ export type VoiceEvent =
       readonly by?: "editor"
     }
   /** No turn runs, and no request waits in the host. */
-  | { readonly type: "idle" }
-  /** The last turn left the history, for example after Esc, or a hook refused it. */
-  | { readonly type: "turn-removed" }
-  /** The host cut the history at an earlier point, or it does not know what it removed. */
-  | { readonly type: "rewound" }
+  | { readonly type: "idle"; readonly at: number }
+  /** The host removed turns from the end of the history, for example after Esc or a rewind. */
+  | { readonly type: "history-cut" }
   | {
       readonly type: "heard"
       /** The number of the sentence. It increases. Each partial text and the final text have the same one. */
       readonly id: number
       readonly text: string
       readonly final: boolean
+      /** The start and the end of the speech, from the recognizer. */
+      readonly startedAt: number
       readonly endedAt: number
       readonly at: number
     }
@@ -106,8 +108,9 @@ export const START: VoiceState = {
   held: false,
   heldAt: 0,
   running: false,
+  idleAt: Number.NEGATIVE_INFINITY,
   origin: "typed",
-  before: "typed",
+  spoken: false,
   sentences: [],
   oldId: -1,
 }
@@ -121,8 +124,8 @@ export const START: VoiceState = {
  * @param queue - The texts of the saved queue.
  */
 export function startState(history: readonly string[], queue: readonly string[]): VoiceState {
-  const origin = [...history, ...queue].some(isSpoken) ? "voice" : "typed"
-  return { ...START, running: queue.length > 0, origin, before: origin }
+  const spoken = [...history, ...queue].some(isSpoken)
+  return { ...START, running: queue.length > 0, origin: spoken ? "voice" : "typed", spoken }
 }
 
 /** The number of old sentences to keep, so that a second final text has no effect. */
@@ -172,9 +175,8 @@ function tick(start: VoiceState, at: number, due = at): VoiceStep {
   return { state, effects }
 }
 
-/** True when the text is only a continue word, with polite words. "No" is not polite here. */
-function isGoOn(text: string, { words: lists }: VoiceSetup): boolean {
-  const words = spokenWords(text)
+/** True when the words are only a continue word, with polite words. "No" is not polite here. */
+function isGoOn(words: readonly SpokenWord[], { words: lists }: VoiceSetup): boolean {
   const polite = lists.polite.filter((word) => word !== "no")
   const at = skip(words, polite, 0)
   const length = phraseAt(words, lists.goOn, at)
@@ -182,17 +184,16 @@ function isGoOn(text: string, { words: lists }: VoiceSetup): boolean {
 }
 
 /**
- * What a final text does while work runs or waits. A request cannot wait behind
- * the work, because it can be a stop with other words. The age and the polite
- * words before the name have no effect.
+ * What a final text does while work runs or waits. The agent name at any position
+ * is a stop: a request cannot wait behind the work, because it can be a stop with
+ * other words. A false stop only holds.
  */
-function hearInWork({ text, at }: { text: string; at: number }, setup: VoiceSetup): VoiceEffect {
+function hearInWork(text: string, setup: VoiceSetup): VoiceEffect {
   const words = spokenWords(text)
-  const start = words[skip(words, setup.words.polite, 0) - 1]?.end ?? 0
-  const named = acceptSentence({ text: text.slice(start), endedAt: at, at }, setup.names)
-  if (!named.ok && named.reason === "no-name") return { type: "refused", reason: "no-name" }
-  if (named.ok && isGoOn(named.text, setup)) return { type: "refused", reason: "running" }
-  return { type: "stop", rule: "named" }
+  const named = words.some((_, at) => phraseAt(words, setup.names, at) > 0)
+  if (!named) return { type: "refused", reason: "no-name" }
+  const goOn = isGoOn(words.slice(phraseAt(words, setup.names, 0)), setup)
+  return goOn ? { type: "refused", reason: "running" } : { type: "stop", rule: "named" }
 }
 
 /** Read a partial or a final text. */
@@ -214,16 +215,16 @@ function hear(
     effects: [{ type: "refused", reason }],
   })
   if (state.running && !state.held) {
-    const effect = hearInWork(heard, setup)
+    const effect = hearInWork(heard.text, setup)
     return { state: effect.type === "stop" ? hold(state, heard.at) : state, effects: [effect] }
   }
   const accepted = acceptSentence(heard, setup.names)
   if (!accepted.ok) return refuse(accepted.reason)
   if (state.held && heard.endedAt <= state.heldAt) return refuse("late")
-  if (state.held && !isGoOn(accepted.text, setup)) return refuse("hold")
-  if (!state.held && sentence.inWork) return refuse("idle")
+  if (state.held && !isGoOn(spokenWords(accepted.text), setup)) return refuse("hold")
+  if (!state.held && !(heard.startedAt > state.idleAt)) return refuse("idle")
   return {
-    state: { ...state, held: false, running: true },
+    state: { ...state, held: false, running: true, spoken: true },
     effects: [{ type: "send", text: spokenText(accepted.text) }],
   }
 }
@@ -237,19 +238,9 @@ function startTurn(
   state: VoiceState,
   { text, source, by }: Extract<VoiceEvent, { type: "turn-started" }>,
 ): VoiceState {
-  const { origin } = state
   const next = { ...state, running: true }
-  if (source === VOICE_SOURCE || isSpoken(text)) return { ...next, origin: "voice", before: origin }
-  if (by === "editor") return { ...next, origin: "typed", before: origin }
-  // It can be a retry of the same prompt or a new turn, so one spoken turn is sufficient.
-  return origin === "voice" ? { ...next, before: "voice" } : next
-}
-
-/** The work ended. A sentence that he says now started before this end. */
-function endWork(state: VoiceState): VoiceState {
-  if (!state.running) return state
-  const sentences = state.sentences.map((s) => (s.ended ? s : { ...s, inWork: true }))
-  return { ...state, running: false, sentences }
+  if (source === VOICE_SOURCE || isSpoken(text)) return { ...next, origin: "voice", spoken: true }
+  return by === "editor" ? { ...next, origin: "typed" } : next
 }
 
 /** A blank line and a slash command are not requests. A path such as `/a/b` can start one. */
@@ -280,20 +271,11 @@ export function step(state: VoiceState, event: VoiceEvent, setup: VoiceSetup): V
     case "turn-started":
       return { state: startTurn(state, event), effects: [] }
     case "idle":
-      return { state: endWork(state), effects: [] }
-    case "turn-removed":
-      // The host can remove only a late note and keep a spoken prompt, so `voice` stays.
-      // What came before that is not known, so a second removal gives `voice`.
-      return {
-        state: {
-          ...state,
-          origin: state.origin === "voice" ? "voice" : state.before,
-          before: "voice",
-        },
-        effects: [],
-      }
-    case "rewound":
-      return { state: { ...state, origin: "voice", before: "voice" }, effects: [] }
+      return { state: { ...state, running: false, idleAt: event.at }, effects: [] }
+    case "history-cut":
+      // One cut can remove more than one turn, and the rules cannot know which turn is the last
+      // one now. So each earlier spoken request can be the one that runs again.
+      return { state: { ...state, origin: state.spoken ? "voice" : "typed" }, effects: [] }
     case "tick":
       return tick(state, event.at)
     case "heard": {

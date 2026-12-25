@@ -41,12 +41,12 @@ function names(text: string): string[] {
  */
 const KEY_NAMES = names(String.raw`
   \.ssh \.gnupg \.aws \.kube [._]netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent keychains
-  \.git/config \.htpasswd secrets\.py \.dev\.vars \.my\.cnf \.s3cfg \.boto rclone\.conf
+  \.git/config \.htpasswd secrets\.py \.dev\.vars(?!\.(example|sample|template)/).* \.my\.cnf \.s3cfg \.boto rclone\.conf
   \.mcp\.json rootkey\.csv accesskeys\.csv \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
   logins.*\.json key\d\.db.* cookies(-.*|\.(txt|json|sqlite|binarycookies).*)? fish_variables.* .*_history \.z?hist.*
   .*\.env(rc.*|(?!\.(example|sample|template)/)[^a-z/].*)? .*\.tf(state|vars).*
   id_[^./]*(?=/$) id_(rsa|dsa|ecdsa|ed25519).*
-  .*\.(pem|p8|p12|pfx|jks|kdbx|ppk|ovpn|keystore|asc)([.~].*)? (?!(.*[-_\s])?slides\.key/).*\.key([.~].*)?`)
+  .*\.(pem|p8|p12|pfx|jks|kdbx|ppk|ovpn|keystore)([.~].*)? (private|secret).*\.asc (?!(.*[-_\s])?slides\.key/).*\.key([.~].*)?`)
 const KEY_PLACE = new RegExp(`/(${KEY_NAMES.join("|").replaceAll(".*", "[^/]*")})/`)
 
 /** A file with one of these words in its path holds a secret, but not when it is source code. */

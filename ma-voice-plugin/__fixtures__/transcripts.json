@@ -309,6 +309,7 @@
     {
       "name": "a video that says the agent name: sent as speech, and the name later in the text is not enough",
       "language": "en",
+      "idle": [1200],
       "heard": [
         {
           "id": 1,
