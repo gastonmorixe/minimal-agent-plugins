@@ -20,6 +20,7 @@ private final class OpenRig {
     var now: TimeInterval = 100
     var log: [String] = []
     var tap: FakeOpenTap?
+    var noWindowServer = false
     var trusted = true
     var blocked = false
     var killed = false
@@ -85,6 +86,7 @@ private final class OpenRig {
         held: held, clock: { [unowned self] in now }, schedule: { _, _ in })
 
     lazy var effects = OpenEffects(
+        windowServer: { [unowned self] in WindowServer.refusal(absent: noWindowServer) },
         accessibility: { [unowned self] in trusted ? nil : (403, ["error": "ax"]) },
         gate: { [unowned self] in blocked ? ["error": "blocked"] : nil },
         disabled: { [unowned self] in killed ? "killed" : nil },
@@ -192,6 +194,16 @@ extension SelfTest {
         }
         check(SecureField.logBody(page)["url"] as? String == "<redacted>"
               && SecureField.logBody(page)["bundleId"] as? String == "com.apple.Safari", "the log has no URL")
+    }
+
+    /// Part of `windowServerChecks`.
+    static func openWindowServerCheck() {
+        let rig = OpenRig()
+        rig.noWindowServer = true
+        rig.trusted = false
+        let r = rig.open(app)
+        check(r.status == 503 && r.body["code"] as? String == "no_window_server" && rig.log.isEmpty,
+              "no window server refuses open")
     }
 
     /// Each refusal comes before a tap starts, and nothing opens.

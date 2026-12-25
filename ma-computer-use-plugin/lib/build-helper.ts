@@ -28,6 +28,13 @@ import { acquireLockWait, type Release } from "./spawn-lock.ts"
 /** The exit code when the Mac has no Swift compiler. */
 export const NO_COMPILER_EXIT = 3
 
+/**
+ * The exit code of `--selftest` when macOS runs with no WindowServer
+ * (`WindowServer.exitCode` in Swift, a test compares the two). The self-test
+ * cannot run there, so the build fails.
+ */
+export const NO_WINDOW_SERVER_EXIT = 69
+
 /** A build lock of a live process is stale after this time. The time limits below end a build before it. */
 const LOCK_STALE_MS = 600_000
 /** How long a second build waits for the first one. */
@@ -70,17 +77,23 @@ function requireCompiler(env: Record<string, string | undefined>): void {
   )
 }
 
-/** Run one build step with no stdin, so that it cannot wait for a person. */
+/**
+ * Run one build step with no stdin, so that it cannot wait for a person.
+ * `causes` gives the text for an exit code with a known cause.
+ */
 function run(
   what: string,
   command: string,
   args: string[],
   env: Record<string, string | undefined>,
   timeout: number,
+  causes: Readonly<Record<number, string>> = {},
 ): void {
   const r = spawnSync(command, args, { env, stdio: ["ignore", "inherit", "inherit"], timeout })
   if (r.status === 0) return
-  const cause = r.error?.message ?? (r.status === null ? `signal ${r.signal}` : `exit ${r.status}`)
+  const cause =
+    r.error?.message ??
+    (r.status === null ? `signal ${r.signal}` : (causes[r.status] ?? `exit ${r.status}`))
   throw new BuildError(`${what} failed (${cause}). The old helper binary was not changed.`)
 }
 
@@ -125,7 +138,10 @@ function buildLocked(opts: BuildOptions, bin: string): void {
     }
 
     console.log("Running --selftest...")
-    run("selftest", tmpBin, ["--selftest"], env, SELFTEST_TIMEOUT_MS)
+    run("selftest", tmpBin, ["--selftest"], env, SELFTEST_TIMEOUT_MS, {
+      [NO_WINDOW_SERVER_EXIT]:
+        "this Mac runs with no WindowServer, so the helper cannot be tested or used here. Build it on a Mac with a desktop session. For a dev build of the CLI with no helper, set MA_COMPILE_NO_HELPER=1",
+    })
 
     if (hashSources(sourcesDir, flags) !== sourcesSha256) {
       throw new BuildError(

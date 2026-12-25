@@ -201,6 +201,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- **The `Computer` helper no longer hangs on a Mac with no WindowServer**
+  (`ma-computer-use-plugin`). On such a Mac, for example a headless Mac with the service
+  disabled, macOS never returns from a call that makes an input event. Now each input and
+  `open` stop at once with the code `no_window_server`, and a `batch` stops there too.
+  `--selftest` stops with the exit code 69, and `cud build` fails and names the cause.
+  Tested on a real Mac with no WindowServer. Not tested: a locked screen and a session over
+  SSH. `helperVersion` is `17`.
 - **`Computer` `path` makes sharp corners in Excalidraw** (`ma-computer-use-plugin`). Tested
   offline only, with a model of the Excalidraw pen. No change of the helper.
   1. A corner of 45 degrees or more now gets 8 points of 1 pixel, each with the 20 ms pause.

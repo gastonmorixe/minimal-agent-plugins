@@ -15,7 +15,7 @@ import Foundation
 ///   ComputerUseHelper --sck-worker -> short-lived SCK capture/targets worker (stdin -> stdout JSON)
 ///   ComputerUseHelper --check      -> print permission status as JSON and exit
 ///   ComputerUseHelper --prompt     -> fire permission prompts + open Settings, exit
-///   ComputerUseHelper --selftest   -> run the offline checks, exit 0 or 1
+///   ComputerUseHelper --selftest   -> run the offline checks, exit 0, 1 or 69 (no window server)
 
 func logLine(_ s: String) {
     try? FileHandle.standardError.write(contentsOf: Data("[ComputerUseHelper] \(s)\n".utf8))
