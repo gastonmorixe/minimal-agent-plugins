@@ -71,7 +71,8 @@ export function phraseAt(
 
 /** The number of words that a phrase has at the end of a text, or 0. */
 export function phraseAtEnd(words: readonly SpokenWord[], phrases: readonly string[]): number {
-  for (let start = 0; start < words.length; start++) {
+  const longest = Math.max(0, ...phrases.map((phrase) => spokenWords(phrase).length))
+  for (let start = Math.max(0, words.length - longest); start < words.length; start++) {
     const length = phraseAt(words, phrases, start)
     if (length > 0 && start + length === words.length) return length
   }

@@ -276,3 +276,18 @@ describe("not a stop", () => {
     expect(hearSentence({ id: 1, stopped: false, ended: false }, heard, setup).rule).toBeUndefined()
   })
 })
+
+// A sound that repeats, for example a loop in a video, must not block the event loop.
+describe("a long sentence with repeated words is read fast", () => {
+  for (const part of ["Tyler ", "wait ", "no Tyler please ", "don't stop "]) {
+    test(part.trim(), () => {
+      const text = `${part.repeat(2000)}and more`
+      const setup = { names: NAMES, words: WORDS.en }
+      const sentence = { id: 1, stopped: false, ended: false }
+      const start = performance.now()
+      for (const final of [false, true]) hearSentence(sentence, { text, final, at: 1 }, setup)
+      // It takes less than 100 ms. With a time that grows with the square, it takes seconds.
+      expect(performance.now() - start).toBeLessThan(1000)
+    }, 60_000)
+  }
+})

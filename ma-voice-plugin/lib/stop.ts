@@ -56,8 +56,18 @@ const PART_END = /[.,;:!?¡¿…]/
 
 /** The position after all the phrases that follow each other from `at`. */
 export function skip(words: readonly SpokenWord[], phrases: readonly string[], at: number): number {
-  const length = phraseAt(words, phrases, at)
-  return length > 0 ? skip(words, phrases, at + length) : at
+  let end = at
+  for (let n = 1; n > 0; end += n) n = phraseAt(words, phrases, end)
+  return end
+}
+
+/** The result of {@link skip} for each position. One pass from the end, so a long text stays fast. */
+function skipEnds(words: readonly SpokenWord[], phrases: readonly string[]): number[] {
+  const ends = [...words.keys(), words.length]
+  for (let at = words.length - 1; at >= 0; at--) {
+    ends[at] = ends[at + phraseAt(words, phrases, at)] ?? at
+  }
+  return ends
 }
 
 /** What a stop word at `at` does. */
@@ -69,22 +79,24 @@ interface StopWord {
   readonly beforeDont: boolean
 }
 
-/** Read the stop word at one position, or undefined when there is none. */
-function stopWordAt(
+/** Read the stop word at each position, or undefined where there is none. */
+function stopWords(
   words: readonly SpokenWord[],
-  at: number,
   { names, words: lists }: VoiceSetup,
-): StopWord | undefined {
-  const anywhere = phraseAt(words, lists.anywhere, at)
-  const length = anywhere || phraseAt(words, lists.fullSentence, at)
-  if (length === 0) return undefined
+): Array<StopWord | undefined> {
   const known = [...names, ...lists.polite, ...lists.tail, ...lists.fullSentence]
-  const end = skip(words, known, at + length)
-  return {
-    anywhere: anywhere > 0,
-    toEnd: end === words.length,
-    beforeDont: phraseAt(words, lists.dont, end) > 0,
-  }
+  const ends = skipEnds(words, known)
+  return words.map((_, at) => {
+    const anywhere = phraseAt(words, lists.anywhere, at)
+    const length = anywhere || phraseAt(words, lists.fullSentence, at)
+    if (length === 0) return undefined
+    const end = ends[at + length] ?? words.length
+    return {
+      anywhere: anywhere > 0,
+      toEnd: end === words.length,
+      beforeDont: phraseAt(words, lists.dont, end) > 0,
+    }
+  })
 }
 
 /**
@@ -94,15 +106,19 @@ function stopWordAt(
  */
 function partRule(part: string, final: boolean, setup: VoiceSetup): StopRule | undefined {
   const words = spokenWords(part)
+  const stops = stopWords(words, setup)
   const skipped = [...setup.names, ...setup.words.polite]
+  const seen = new Set<number>()
   const starts = words.flatMap((_, i) => {
     const name = phraseAt(words, setup.names, i)
     return name > 0 ? [i + name] : []
   })
   for (const start of [0, ...starts]) {
     // "no" is a polite word, and "no sigas" is a stop phrase. So look before each skip.
-    for (let at = start, length = 1; length > 0; at += length) {
-      const stop = stopWordAt(words, at, setup)
+    // From a position that an earlier start read, the result is the same.
+    for (let at = start, length = 1; length > 0 && !seen.has(at); at += length) {
+      seen.add(at)
+      const stop = stops[at]
       if (stop?.anywhere || stop?.beforeDont) return "first-word"
       if (final && stop?.toEnd) return "full-sentence"
       length = phraseAt(words, skipped, at)
@@ -117,8 +133,7 @@ function partRule(part: string, final: boolean, setup: VoiceSetup): StopRule | u
  */
 function finalStop(text: string, setup: VoiceSetup): boolean {
   const words = spokenWords(text)
-  return words.some((_, at) => {
-    const stop = stopWordAt(words, at, setup)
+  return stopWords(words, setup).some((stop, at) => {
     const counts = stop?.toEnd || stop?.beforeDont
     return counts && phraseAtEnd(words.slice(0, at), setup.words.dont) === 0
   })
