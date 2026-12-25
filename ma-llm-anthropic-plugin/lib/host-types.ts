@@ -115,7 +115,7 @@ export interface ModelEntry {
   pricing: MTokRate
   vendorIds?: Readonly<Record<string, string>>
   /** The image size that the model sees. Absent: unknown (a model not in the catalog). */
-  imageSeen?: MediaLimits["seen"]
+  seen?: MediaLimits["seen"]
   /**
    * Token estimator for the tokenizer family of this model (the provider sets
    * it, usually from `ma-token-estimate-kit`). When absent, the model has NO
@@ -173,7 +173,7 @@ export interface MediaLimits {
   maxItemsPerRequest: number
   maxDimension: number | null
   manyImages?: { threshold: number; maxDimension: number }
-  seen?: { maxSide: number; maxTokens: number; patch: number }
+  seen?: { maxSide: number; maxPixels?: number; patches?: { size: number; max: number } }
 }
 
 /**

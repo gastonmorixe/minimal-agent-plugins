@@ -45,10 +45,10 @@ const ANTHROPIC_DEFAULT_MIME_TYPES: readonly string[] = [
  * catalog (`models.ts`) gives each model its tier. The patch size is in
  * https://platform.claude.com/docs/en/build-with-claude/vision-coordinates.
  */
-export const IMAGE_SEEN_HIGH = { maxSide: 2576, maxTokens: 4784, patch: 28 } as const
+export const IMAGE_SEEN_HIGH = { maxSide: 2576, patches: { size: 28, max: 4784 } } as const
 
 /** The tier of the models before Claude 4.7. See {@link IMAGE_SEEN_HIGH}. */
-export const IMAGE_SEEN_STANDARD = { maxSide: 1568, maxTokens: 1568, patch: 28 } as const
+export const IMAGE_SEEN_STANDARD = { maxSide: 1568, patches: { size: 28, max: 1568 } } as const
 
 /** The model facts that {@link anthropicMediaLimits} reads. */
 export interface AnthropicMediaLimitsInput {
@@ -56,7 +56,7 @@ export interface AnthropicMediaLimitsInput {
   /** The model capabilities. Absent: the provider default set (images and documents). */
   capabilities?: Partial<Pick<Capabilities, "modalities" | "inputMimeTypes">>
   /** The image size that the model sees, from the catalog. Absent: unknown. */
-  imageSeen?: MediaLimits["seen"]
+  seen?: MediaLimits["seen"]
 }
 
 /**
@@ -84,7 +84,7 @@ export function anthropicMediaLimits(opts?: AnthropicMediaLimitsInput): MediaLim
     maxItemsPerRequest: is200k ? 100 : 600,
     maxDimension: 8000,
     manyImages: { threshold: 20, maxDimension: 3000 },
-    ...(opts?.imageSeen ? { seen: opts.imageSeen } : {}),
+    ...(opts?.seen ? { seen: opts.seen } : {}),
   }
 }
 

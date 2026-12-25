@@ -94,8 +94,8 @@ describe("mediaLimits(model)", () => {
   })
 
   // https://platform.claude.com/docs/en/build-with-claude/vision (resolution tiers)
-  const STANDARD = { maxSide: 1568, maxTokens: 1568, patch: 28 }
-  const HIGH = { maxSide: 2576, maxTokens: 4784, patch: 28 }
+  const STANDARD = { maxSide: 1568, patches: { size: 28, max: 1568 } }
+  const HIGH = { maxSide: 2576, patches: { size: 28, max: 4784 } }
   const seenOf = (id: string) => anthropicAdapter.mediaLimits!(resolveModel(id)).seen
 
   it("seen: the standard tier for models before 4.7, the high tier for all others", () => {

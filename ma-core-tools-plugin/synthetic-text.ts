@@ -265,6 +265,15 @@ function globSkippedDirs(facts: SyntheticFacts): string {
 
 // --- tool_text.Read media texts (core media/PROMPTS.ts, read-file part) ---
 
+/** The scale of an image with hints. "" for each other image, and with an old core. */
+function scaleText(facts: SyntheticFacts): string {
+  const proved = optBool(facts, "scaleProved")
+  if (proved === undefined) return ""
+  const scale = optNum(facts, "scale")
+  if (scale === undefined) return ", no proved scale"
+  return `, scale=${scale} points for each pixel${proved ? "" : " (not proved for this model)"}`
+}
+
 function imageSummary(facts: SyntheticFacts): string {
   const k = "tool_text.Read.image_summary"
   // Written before the send: the provider can refuse the image, so do not say that the model saw it.
@@ -272,8 +281,8 @@ function imageSummary(facts: SyntheticFacts): string {
     facts.width !== undefined ? `${str(k, facts, "width")}x${str(k, facts, "height")} ` : ""
   const base = `[${str(k, facts, "subtype")} image ${dims}${formatBytes(num(k, facts, "sizeBytes"))} attached below]`
   const fitted = facts.fittedStrategy
-  if (fitted) return `${base.slice(0, -1)}, resized to fit (${String(fitted)})]`
-  return base
+  const resized = fitted ? `, resized to fit (${String(fitted)})` : ""
+  return `${base.slice(0, -1)}${resized}${scaleText(facts)}]`
 }
 
 // --- mode.* (core modes/PROMPTS.ts) ---

@@ -673,7 +673,7 @@ export const anthropicAdapter: ProviderAdapter & {
     return anthropicMediaLimits({
       contextWindow: model.capabilities.contextWindow,
       capabilities: model.capabilities,
-      imageSeen: model.imageSeen,
+      seen: model.seen,
     })
   },
 
