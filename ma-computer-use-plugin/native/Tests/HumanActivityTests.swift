@@ -239,6 +239,22 @@ enum HumanActivityTests {
         for t in [CGEventType.keyDown, .keyUp] {
             check("key class", c.classify(type: t, userData: 0, now: 0) == .key)
         }
+        // Volume up, down and mute, brightness up and down, then F14 to F18.
+        let system: Set<Int64> = [0x48, 0x49, 0x4A, 0x90, 0x91, 0x6B, 0x71, 0x6A, 0x40, 0x4F]
+        for code in Int64(0)...0xFF {
+            check("key \(code) alone", HumanClassifier.isSystemKey(code, flags: []) == system.contains(code))
+            check("key \(code) with Fn and Caps Lock",
+                  HumanClassifier.isSystemKey(code, flags: [.maskSecondaryFn, .maskAlphaShift]) == system.contains(code))
+        }
+        for flag in [CGEventFlags.maskCommand, .maskAlternate, .maskControl, .maskShift] {
+            check("a system key with modifier \(flag.rawValue) is the user",
+                  system.allSatisfy { !HumanClassifier.isSystemKey($0, flags: [flag, .maskSecondaryFn]) })
+        }
+        for t in [CGEventType.keyDown, .keyUp] {
+            check("a system key is not the user", c.classify(type: t, userData: 0, systemKey: true, now: 0) == nil)
+        }
+        check("a modifier is always the user",
+              c.classify(type: .flagsChanged, userData: 0, systemKey: true, now: 0) == .modifier)
         check("modifier class", c.classify(type: .flagsChanged, userData: 0, now: 0) == .modifier)
         check("click class", c.classify(type: .leftMouseDown, userData: 0, now: 0) == .click)
         check("scroll class", c.classify(type: .scrollWheel, userData: 0, now: 0) == .scroll)
@@ -625,6 +641,10 @@ enum HumanActivityTests {
         check("an arrow key that is down is only a key", held([.maskSecondaryFn, .maskNumericPad], keys: [0x7B]) == [.key])
         check("F3 as Mission Control is only a key", held(stale, keys: [0xA0]) == [.key])
         check("each other key of the Fn flag is only a key", HeldInput.fnKeys.allSatisfy { held(stale, keys: [$0]) == [.key] })
+        // Brightness, volume and mute, also as F14 to F18, can be held during a call.
+        for code in [0x48, 0x49, 0x4A, 0x90, 0x91, 0x6B, 0x71, 0x6A, 0x40, 0x4F] as [CGKeyCode] {
+            check("the system key \(code) that is down is not held", held(stale, keys: [code]).isEmpty)
+        }
         check("two other keys give one entry", held(stale, keys: [0x7B, 0x7C]) == [.key])
         check("Fn and a different key are two entries", held(stale, keys: [0x3F, 0x7B]) == [.fn, .key])
         check("no key code is two times in the Fn list", Set(HeldInput.fnKeys).count == HeldInput.fnKeys.count)

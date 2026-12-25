@@ -857,6 +857,30 @@ enum SelfTest {
                   "F7 event type \(event?.type.rawValue ?? 0) has the tag")
         }
 
+        // The detector reads real events. No event is posted.
+        var human = HumanClassifier()
+        func classOf(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = .maskSecondaryFn, tag: Int64 = 0) -> HumanInputClass? {
+            guard let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return .held }
+            e.flags = flags
+            e.setIntegerValueField(.eventSourceUserData, value: tag)
+            return human.classify(event: e, type: e.type, now: 0)
+        }
+        for down in [true, false] {
+            // Volume, mute and brightness, then F14 to F18, which BetterDisplay makes of them.
+            for code in [0x48, 0x49, 0x4A, 0x90, 0x91, 0x6B, 0x71, 0x6A, 0x40, 0x4F] as [CGKeyCode] {
+                check(classOf(code, down: down) == nil, "the system key \(code) does not stop the agent, down \(down)")
+                for flag in [CGEventFlags.maskCommand, .maskAlternate, .maskControl, .maskShift] {
+                    check(classOf(code, down: down, flags: flag) == .key,
+                          "the system key \(code) with modifier \(flag.rawValue) stops the agent, down \(down)")
+                }
+            }
+            // A, Space, Esc, F1, Mission Control and Spotlight.
+            for code in [0x00, 0x31, 0x35, 0x7A, 0xA0, 0xB1] as [CGKeyCode] {
+                check(classOf(code, down: down) == .key, "the key \(code) stops the agent, down \(down)")
+                check(classOf(code, down: down, tag: agentEventTag) == nil, "the key \(code) of the agent does not, down \(down)")
+            }
+        }
+
         // Two points, because the real pointer can be at one of them.
         for p in [CGPoint(x: 123, y: 45), CGPoint(x: 321, y: 54)] {
             for dx: Int32 in [0, 2] {

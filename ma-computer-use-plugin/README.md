@@ -290,8 +290,12 @@ pauses, and the time plan needs 17.4 s (calculated). For a live test, `CUD_PATH_
 
 Live test of helper 14, 2026-12-24, 20:01 to 20:05 EST, with 8 ms after each point: `path` lost
 31 of 120 points in a test window and 35 of 120 in Excalidraw. The stop passed: the button came
-up 11 ms after the first mouse movement. Helper 15 has the longer pause. It has no live test yet,
-and the cause of the loss is not proven.
+up 11 ms after the first mouse movement.
+
+Live test of helper 15, 23:28 to 23:31 EST, with 20 ms: `path` lost 0 of 120 points in the test
+window (3 of 3 runs) and in Excalidraw (1 run). With 8 ms, the test window lost 1 of 120 in 3 of 3
+runs, much less than with helper 14, so the cause of the loss is not proven. This test calls the
+helper directly: the small steps and the check of the starts have no live test.
 
 ### Open an app or a page
 
@@ -576,9 +580,16 @@ continues by itself.
 A modifier key or a mouse button that you hold also counts as active. When it is still
 held at the end of the wait, the error names it and `held` has its name, for example
 `["fn"]`. Press and release that key. macOS can keep the Fn flag on with no key down, so
-Fn counts only while Fn, a function key, an arrow key or a navigation key is down. For a key
+Fn counts only while Fn, a function key (not F14 to F18), an arrow key or a navigation key is down. For a key
 that is not Fn, the error says only "a key", and `held` has `key`. For Command, Shift, Option and Control the flag alone
 counts. Caps Lock never counts.
+
+The keys for brightness, volume and mute do not count, because alone they change no app. The
+same is true for F14 to F18, because a display app such as BetterDisplay changes the keys into
+these. With Command, Option, Control or Shift they count. To know them, the helper compares the
+code of each key with this short list and forgets it at once. A press directly before a call can
+add a wait of 0.4 s. Known limit: if an app uses one of these keys alone as a shortcut, that key
+does not stop the agent.
 
 A browser can keep secure input on after a password field lost the focus. Then bring a
 different app to the front and try again. The `hint` of `secure_input` says the same.

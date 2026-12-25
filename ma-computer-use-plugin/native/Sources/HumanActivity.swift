@@ -8,9 +8,10 @@ import Carbon.HIToolbox
 // Human input detector (Wave 1C). The agent stops its input when the user uses
 // the keyboard or the mouse.
 //
-// Privacy: this file never reads the key code of an event, a character or a
-// pointer position. It keeps only the time and the class of the last human event, and a
-// count of the events. The tap stays on for `linger` after the last session, so
+// Privacy: this file never reads a character or a pointer position. It compares the code
+// of a key with the short list `HumanClassifier.systemKeys` (sound, brightness, F14 to F18) and
+// its modifiers, and forgets it at once: it never keeps, logs or gives it. It keeps only the time and the
+// class of the last human event, and a count of the events. The tap stays on for `linger` after the last session, so
 // that the next call knows if the user is idle. The end of the tap clears the
 // data. The sum of the move deltas stays in the memory of the classifier. The check for a
 // held button or modifier gives only its name. While the Fn flag is on, it asks
@@ -75,10 +76,11 @@ enum HeldInput: String, Equatable, Sendable {
     static let fnKey: CGKeyCode = 0x3F
     /// The other keys that can set the Fn flag (HIToolbox/Events.h): F1 to F20, Help,
     /// Forward Delete, Home, End, Page Up, Page Down and the arrows. 0xA0 is F3 as
-    /// Mission Control, which is not in Events.h.
+    /// Mission Control, which is not in Events.h. F14 to F18 are not here: see
+    /// `HumanClassifier.systemKeys`.
     static let fnKeys: [CGKeyCode] = [
         0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
-        0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+        0x67, 0x6F, 0x69, 0x50, 0x5A,
         0x72, 0x75, 0x73, 0x77, 0x74, 0x79,
         0x7B, 0x7C, 0x7D, 0x7E,
         0xA0,
@@ -222,16 +224,29 @@ struct HumanClassifier {
         .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
         .otherMouseDown, .otherMouseUp,
     ]
+    /// Keys that, alone, change only the sound or the display, so they do not stop the agent:
+    /// 1. Volume up, volume down and mute (HIToolbox/Events.h), then brightness up and down
+    ///    (Cosmo_USB2ADB.c of IOHIDFamily).
+    /// 2. F14 to F18. A display app such as BetterDisplay changes the keys of 1 into these,
+    ///    and an old Apple keyboard has the brightness on F14 and F15. An app can also use
+    ///    one as a shortcut, and that then does not stop the agent.
+    static let systemKeys: Set<Int64> = [
+        0x48, 0x49, 0x4A, 0x90, 0x91,
+        0x6B, 0x71, 0x6A, 0x40, 0x4F,
+    ]
+    /// With one of these, a system key does more: Option opens System Settings, and
+    /// Command with brightness changes the displays.
+    static let modifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
     static let mask: CGEventMask = eventTypes.reduce(0) { $0 | (CGEventMask(1) << $1.rawValue) }
 
     private var sumX = 0.0
     private var sumY = 0.0
     private var lastMove: TimeInterval?
 
-    /// The human class, or nil for an agent event or a move that is too small.
-    /// `dx` and `dy` apply only to move types.
-    mutating func classify(type: CGEventType, userData: Int64, dx: Int64 = 0, dy: Int64 = 0,
-                           now: TimeInterval) -> HumanInputClass? {
+    /// The human class, or nil for an agent event, one of `systemKeys` or a move that is
+    /// too small. `systemKey` applies only to keys, `dx` and `dy` only to move types.
+    mutating func classify(type: CGEventType, userData: Int64, systemKey: Bool = false,
+                           dx: Int64 = 0, dy: Int64 = 0, now: TimeInterval) -> HumanInputClass? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { return .tapDisabled }
         if userData == agentEventTag { return nil }
         switch type {
@@ -251,9 +266,34 @@ struct HumanClassifier {
             return .click
         case .flagsChanged:
             return .modifier
+        case .keyDown, .keyUp:
+            return systemKey ? nil : .key
         default:
             return .key
         }
+    }
+
+    /// True for one of `systemKeys` with none of `modifiers`.
+    static func isSystemKey(_ code: Int64, flags: CGEventFlags) -> Bool {
+        systemKeys.contains(code) && flags.isDisjoint(with: modifiers)
+    }
+
+    /// Reads only the tag, for a move the two deltas, and for a key its code and modifiers.
+    mutating func classify(event: CGEvent, type: CGEventType, now: TimeInterval) -> HumanInputClass? {
+        // The event of a disabled tap has no data.
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            return classify(type: type, userData: 0, now: now)
+        }
+        let isMove = Self.moveTypes.contains(type)
+        let isKey = type == .keyDown || type == .keyUp
+        return classify(
+            type: type,
+            userData: event.getIntegerValueField(.eventSourceUserData),
+            systemKey: isKey && Self.isSystemKey(event.getIntegerValueField(.keyboardEventKeycode),
+                                                 flags: event.flags),
+            dx: isMove ? event.getIntegerValueField(.mouseEventDeltaX) : 0,
+            dy: isMove ? event.getIntegerValueField(.mouseEventDeltaY) : 0,
+            now: now)
     }
 }
 
@@ -1038,16 +1078,9 @@ private final class EventTapRunner: HumanTap, @unchecked Sendable {
         if !expected { onExit() }
     }
 
-    /// Reads only the tag and, for a move, the two deltas.
     fileprivate func handle(type: CGEventType, event: CGEvent) {
         let disabled = type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
-        let isMove = HumanClassifier.moveTypes.contains(type)
-        let kind = classifier.classify(
-            type: type,
-            userData: disabled ? 0 : event.getIntegerValueField(.eventSourceUserData),
-            dx: isMove ? event.getIntegerValueField(.mouseEventDeltaX) : 0,
-            dy: isMove ? event.getIntegerValueField(.mouseEventDeltaY) : 0,
-            now: HumanActivityMonitor.uptime())
+        let kind = classifier.classify(event: event, type: type, now: HumanActivityMonitor.uptime())
         // Record first, so a checkpoint never sees a gap with no notice.
         if let kind { onHuman(kind) }
         if disabled {

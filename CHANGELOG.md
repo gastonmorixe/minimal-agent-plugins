@@ -160,9 +160,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 - **The helper version is now 15** (`ma-computer-use-plugin`). Versions 10 to 13 were
   never installed alone. Live test of 14, 2026-12-24, 20:01 to 20:05 EST: a held Fn key
   and the stop on a mouse movement passed (button up after 11 ms), and 13 of 13 password
-  cases passed. The version 9 control failed, as it must. No picture proves the text of the
-  status badge. `path` lost 31 of 120 points in a test window and 35 of 120 in Excalidraw.
-  Version 15 changes the timing of `path`, and it has no live test yet. From source, run
+  cases passed. The version 9 control failed, as it must. `path` lost 31 of 120 points in a
+  test window and 35 of 120 in Excalidraw. Live test of 15, 23:28 to 23:31 EST: `path` lost 0
+  of 120 points in the test window (3 of 3 runs) and in Excalidraw (1 run). With the old pause
+  of 8 ms, the test window lost 1 of 120 in 3 of 3 runs, not 31. A picture shows the status
+  badge with its text. From source, run
   `bun run bin/cud.ts build --if-needed`. The next `Computer` call then replaces an
   older helper.
 - **The kill switch error tells the agent to ask the user**
@@ -200,13 +202,22 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   file and renamed, so another session that shows the jobs gets the old list or the new one.
   Not fixed: two processes with one session id can still lose records, or use one job id two
   times.
+- **The brightness, volume and mute keys no longer stop `Computer`** (`ma-computer-use-plugin`).
+  The helper took each key as "the user is active", so a change of the display brightness
+  stopped a drawing. It now compares the code of a key with a short list and forgets it. It
+  never keeps or logs a key. The list also has F14 to F18, because an app such as BetterDisplay
+  changes the keys into these. With Command, Option, Control or Shift, they still stop the
+  agent. So do typing, a click, a scroll and a mouse move. Live test with a person: a drawing of
+  40 strokes continued during the brightness and volume keys. It stopped after a mouse move and
+  after the space bar.
 - **`Computer` `path` gives each point more time** (`ma-computer-use-plugin`). Helper 14
   waited 8 ms after each point, and apps lost about a quarter of the points. The probable
   cause, not proven: moves that come in one frame are joined. Now the pause is 20 ms after each
   point that the model gave, and 8 ms after a point that `curve` adds. The time plan uses the
   same pauses, so fewer strokes fit in one call: 60 strokes of 12 points need 17.4 s, and
   9.5 s before (calculated). In a long stroke, the helper checks the window after each 11
-  moves, about as often in time as before. `helperVersion` is `15`. Not live tested.
+  moves, about as often in time as before. `helperVersion` is `15`. Live test: 0 of 120 points
+  lost in Excalidraw, see "The helper version is now 15".
 - `17:45:59 -0500` **The status file of a background job is never half written**
   (`ma-background-plugin`). The runner now writes a temporary file in the same folder and
   renames it. Before, it wrote into the file, so a reader could find it empty. This failed
