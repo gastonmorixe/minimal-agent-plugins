@@ -42,7 +42,7 @@ function names(text: string): string[] {
 const KEY_NAMES = names(String.raw`
   \.ssh \.gnupg \.aws \.kube [._]netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent keychains
   \.git/config \.htpasswd secrets\.py \.dev\.vars(?!\.(example|sample|template)/).* \.my\.cnf \.s3cfg \.boto rclone\.conf
-  \.mcp\.json rootkey\.csv accesskeys\.csv \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
+  wp-config\.php config/database\.yml \.mcp\.json rootkey\.csv accesskeys\.csv \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
   logins.*\.json key\d\.db.* cookies(-.*|\.(txt|json|sqlite|binarycookies).*)? fish_variables.* .*_history \.z?hist.*
   .*\.env(rc.*|(?!\.(example|sample|template)/)[^a-z/].*)? .*\.tf(state|vars).*
   id_[^./]*(?=/$) id_(rsa|dsa|ecdsa|ed25519).*
@@ -106,10 +106,10 @@ function foldName(name: string): string {
 
 /**
  * An absolute path in NFC, with no empty part and no `.`, or undefined. This
- * module cannot resolve `..`.
+ * module cannot resolve `..`. A path with NUL or another control character is refused.
  */
 function cleanPath(path: unknown): string | undefined {
-  if (typeof path !== "string" || !path.startsWith("/")) return undefined
+  if (typeof path !== "string" || !path.startsWith("/") || /\p{Cc}/u.test(path)) return undefined
   const parts = path
     .normalize("NFC")
     .split("/")

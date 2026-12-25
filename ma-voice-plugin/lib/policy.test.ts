@@ -356,6 +356,26 @@ describe("after a spoken request", () => {
     }
   })
 
+  test("Read refuses two settings files that hold a password", () => {
+    for (const name of ["wp-config.php", "site/WP-Config.php", "config/database.yml"]) {
+      expect([name, read(`/a/${name}`)]).toEqual([name, "voice"])
+    }
+    for (const name of ["wp-config-sample.php", "database.yml", "config/database.ts"]) {
+      expect([name, read(`/a/${name}`)]).toEqual([name, "ok"])
+    }
+  })
+
+  test("Read refuses a path with a control character", () => {
+    for (const mark of ["\u0000", "\u0001", "\t", "\n", "\u001B", "\u007F", "\u0085"]) {
+      const path = `/a/notes${mark}.txt`
+      expect([path, read(path)]).toEqual([path, "voice"])
+      const typed = read(path, { roots: ROOTS, realPath: "/a/notes.txt" })
+      expect([path, typed]).toEqual([path, "voice"])
+      const real = read("/a/notes.txt", { roots: ROOTS, realPath: path })
+      expect([path, real]).toEqual([path, "voice"])
+    }
+  })
+
   test("each forbidden action is refused", () => {
     for (const action of COMPUTER_WAITS) {
       expect([action, computer({ action })]).toEqual([action, "voice"])

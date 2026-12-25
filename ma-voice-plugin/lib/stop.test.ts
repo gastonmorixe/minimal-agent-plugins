@@ -286,7 +286,7 @@ describe("a long sentence with repeated words is read fast", () => {
       const sentence = { id: 1, stopped: false, ended: false }
       const start = performance.now()
       for (const final of [false, true]) hearSentence(sentence, { text, final, at: 1 }, setup)
-      // It takes less than 100 ms. With a time that grows with the square, it takes seconds.
+      // It takes about 100 ms. With a time that grows with the square, it takes seconds.
       expect(performance.now() - start).toBeLessThan(1000)
     }, 60_000)
   }

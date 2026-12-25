@@ -198,6 +198,34 @@ describe("a sentence with the name while a turn runs", () => {
     }
   })
 
+  test("a hyphen or a dash can join the name to other words while work runs", () => {
+    const dashes = ["-", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212"]
+    const types = (text: string): string[] =>
+      effects(working, said(1, text, 10)).map((effect) => effect.type)
+    for (const dash of dashes) {
+      for (const words of [
+        ["Tyler", "stop"],
+        ["stop", "Tyler"],
+        ["Tyler", "abort"],
+        ["please", "Tyler", "abort"],
+      ]) {
+        const text = words.join(dash)
+        expect([text, types(text)]).toEqual([text, ["stop"]])
+      }
+      const goOn = `Tyler${dash}continue`
+      expect([goOn, effects(working, said(1, goOn, 10))]).toEqual([goOn, refused("running")])
+    }
+    // The name itself can have a hyphen.
+    const jean = { ...setup, names: ["Jean-Luc"] }
+    expect(step(working, said(1, "Jean-Luc, abort", 10), jean).effects).toEqual(named)
+    // When idle, a hyphen makes one word. "Tyler's" is always a different word.
+    const idle = after([IDLE], working)
+    for (const text of ["Tyler-stop", "stop-Tyler", "Tyler's car is red"]) {
+      expect([text, effects(idle, said(1, text, 10))]).toEqual([text, refused("no-name")])
+    }
+    expect(effects(working, said(1, "Tyler's car is red", 10))).toEqual(refused("no-name"))
+  })
+
   test("continue can have polite words, but not no", () => {
     const es = { ...setup, words: WORDS.es }
     const late: VoiceEvent = {
@@ -303,6 +331,32 @@ describe("a sentence with the name while a turn runs", () => {
     // A hold does not change.
     const held = after([partial, said(2, "stop", 15), idleAt(20)], working)
     expect(effects(held, said(1, "Tyler, continue", 900, 10))).toEqual(sent("continue"))
+  })
+
+  test("a sentence with a wrong start time is not sent", () => {
+    const abort = (startedAt: number, endedAt: number): VoiceEvent => ({
+      ...{ type: "heard", id: 1, text: "Tyler, abort", final: true, at: 900 },
+      ...{ startedAt, endedAt },
+    })
+    const { POSITIVE_INFINITY, NEGATIVE_INFINITY } = Number
+    // After an `idle`, and before the first one.
+    for (const state of [after([idleAt(20)], working), after([ON])]) {
+      for (const [start, end] of [
+        [POSITIVE_INFINITY, 15],
+        [POSITIVE_INFINITY, 900],
+        [NEGATIVE_INFINITY, 900],
+        [Number.NaN, 900],
+        [31, 30],
+      ] as const) {
+        const result = effects(state, abort(start, end))
+        expect([start, end, result]).toEqual([start, end, refused("idle")])
+      }
+      const endless = abort(POSITIVE_INFINITY, POSITIVE_INFINITY)
+      expect(effects(state, endless)).toEqual(refused("late"))
+      for (const start of [21, 30]) {
+        expect([start, effects(state, abort(start, 30))]).toEqual([start, sent("abort")])
+      }
+    }
   })
 
   test("a sentence that started after idle is a normal request", () => {

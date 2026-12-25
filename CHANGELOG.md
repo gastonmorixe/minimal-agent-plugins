@@ -57,6 +57,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- `21:55:53 -0500` **Voice input rules: small corrections** (`ma-voice-plugin`). While
+  work runs or waits, the agent name joined to a word by a hyphen ("Tyler-stop") is a
+  stop. A sentence with a wrong start time is not sent. After speech, `Read` also refuses
+  `wp-config.php`, `config/database.yml` and a path with a control character. No host
+  loads the package.
 - `20:51:02 -0500` **Voice input rules: safer stops and file reads** (`ma-voice-plugin`).
   While work runs or waits, a sentence with the agent name at any position is a stop.
   Only the name plus a continue word does nothing. A sentence that started before the

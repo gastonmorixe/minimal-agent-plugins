@@ -85,7 +85,8 @@ export type VoiceEvent =
 /**
  * The reason why a final text is not sent. `hold`: it is not a continue word.
  * `running`: it is a continue word, and the work runs. `idle`: he started to
- * speak while work ran or waited, and it ended before the final text.
+ * speak while work ran or waited, and it ended before the final text. Also when
+ * the start time is wrong.
  */
 export type VoiceRefusal = AcceptRefusal | "hold" | "running" | "idle"
 
@@ -184,16 +185,36 @@ function isGoOn(words: readonly SpokenWord[], { words: lists }: VoiceSetup): boo
 }
 
 /**
+ * Put a space in place of each ASCII hyphen, so "Tyler-stop" is two words.
+ * `spokenWords` already splits a text at the other hyphens and dashes.
+ */
+function splitHyphens(text: string): string {
+  return text.replaceAll("-", " ")
+}
+
+/**
  * What a final text does while work runs or waits. The agent name at any position
- * is a stop: a request cannot wait behind the work, because it can be a stop with
- * other words. A false stop only holds.
+ * is a stop, also when a hyphen joins it to other words: a request cannot wait
+ * behind the work, because it can be a stop with other words. A false stop only holds.
  */
 function hearInWork(text: string, setup: VoiceSetup): VoiceEffect {
-  const words = spokenWords(text)
-  const named = words.some((_, at) => phraseAt(words, setup.names, at) > 0)
+  const words = spokenWords(splitHyphens(text))
+  const names = setup.names.map(splitHyphens)
+  const named = words.some((_, at) => phraseAt(words, names, at) > 0)
   if (!named) return { type: "refused", reason: "no-name" }
-  const goOn = isGoOn(words.slice(phraseAt(words, setup.names, 0)), setup)
+  const goOn = isGoOn(words.slice(phraseAt(words, names, 0)), setup)
   return goOn ? { type: "refused", reason: "running" } : { type: "stop", rule: "named" }
+}
+
+/**
+ * True when he started to speak after the last `idle`. A start after the end is wrong.
+ * `NaN` and an infinite start never pass: `acceptSentence` refused an infinite end before.
+ */
+function startedAfterIdle(
+  { startedAt, endedAt }: Extract<VoiceEvent, { type: "heard" }>,
+  idleAt: number,
+): boolean {
+  return startedAt <= endedAt && startedAt > idleAt
 }
 
 /** Read a partial or a final text. */
@@ -222,7 +243,7 @@ function hear(
   if (!accepted.ok) return refuse(accepted.reason)
   if (state.held && heard.endedAt <= state.heldAt) return refuse("late")
   if (state.held && !isGoOn(spokenWords(accepted.text), setup)) return refuse("hold")
-  if (!state.held && !(heard.startedAt > state.idleAt)) return refuse("idle")
+  if (!state.held && !startedAfterIdle(heard, state.idleAt)) return refuse("idle")
   return {
     state: { ...state, held: false, running: true, spoken: true },
     effects: [{ type: "send", text: spokenText(accepted.text) }],
