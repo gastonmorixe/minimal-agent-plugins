@@ -213,11 +213,26 @@ interface PendingDeltaTurn {
   matchedPrefixLen: number
   uploadedMedia: ReadonlyMap<string, string>
   holdsInFlightLock: boolean
+  /** The owner id of this turn in the state. A fork has none. */
+  ownerId?: string
   /** Set by an HTTP error that ends the turn. */
   blame?: PrefixBlame
 }
 
 const pendingTurns = new WeakMap<CanonicalRequest, PendingDeltaTurn>()
+
+/**
+ * The state of the session, if this turn still owns it. The store can remove a
+ * state while its turn is open (LRU), and a newer turn then has a new one.
+ */
+function ownedState(
+  sessionId: string,
+  pending: PendingDeltaTurn | undefined,
+): DeltaSessionState | undefined {
+  if (pending?.isFork) return undefined
+  const state = getDeltaSession(sessionId)
+  return pending && state?.inFlightOwner !== pending.ownerId ? undefined : state
+}
 
 function resolveSessionId(req: CanonicalRequest, ctxSessionId: string): string {
   const fromCtx = ctxSessionId.trim()
@@ -282,6 +297,7 @@ function buildSurfaceRequest(
     sessionId: string
     state: DeltaSessionState | undefined
     holdsInFlightLock: boolean
+    ownerId?: string
     turnId?: string
     envelopeOpts?: BuildDeltaEnvelopeOptions
   },
@@ -300,6 +316,7 @@ function buildSurfaceRequest(
 
   if (!opts.isFork && opts.state && opts.holdsInFlightLock) {
     opts.state.inFlight = true
+    opts.state.inFlightOwner = opts.ownerId
   }
 
   pendingTurns.set(req, {
@@ -311,6 +328,7 @@ function buildSurfaceRequest(
     matchedPrefixLen: envelope.prefix_len,
     uploadedMedia: new Map(envelope.media.map((m) => [m.sha256, m.media_type])),
     holdsInFlightLock: opts.holdsInFlightLock,
+    ...(opts.ownerId !== undefined ? { ownerId: opts.ownerId } : {}),
   })
 
   return {
@@ -362,7 +380,11 @@ export async function* translateDeltaStream(
     (done) => {
       deltaDone = done
     },
-    { ...opts, ...(useShortGrace ? SHORT_GRACE : { graceMs: DELTA_DONE_GRACE_MS }) },
+    {
+      ...opts,
+      ...(useShortGrace ? SHORT_GRACE : { graceMs: DELTA_DONE_GRACE_MS }),
+      ...(req.signal ? { signal: req.signal } : {}),
+    },
   )
 
   /** All chunks of the reply, also those that come after REPLY_END. */
@@ -388,7 +410,7 @@ export async function* translateDeltaStream(
     }
     // The reader ends quietly after a complete reply. A user stop still throws.
     if (tail.complete && !deltaDone && isUserAbort(req.signal)) throw req.signal?.reason
-    const state = getDeltaSession(sessionId)
+    const state = ownedState(sessionId, pending)
     if (state && deltaDone) state.noDeltaDone = false
     else if (state && isProxy && step.value) state.noDeltaDone = true
     const close = tail.closingChunk(streamedToolCalls, deltaDone !== undefined)
@@ -435,6 +457,7 @@ export async function* translateDeltaStream(
         matchedPrefixLen: pending?.matchedPrefixLen,
         expectedAssistantText: streamedText,
         expectedToolCalls,
+        ownerId: pending?.ownerId,
       })
       committed = true
     }
@@ -455,6 +478,7 @@ export async function* translateDeltaStream(
         uploadedMedia: pending?.uploadedMedia,
         blame,
         notProxy: !isProxy && !deltaDone,
+        ownerId: pending?.ownerId,
       })
     }
     pendingTurns.delete(req)
@@ -496,6 +520,7 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
       isFork: false,
       state,
       holdsInFlightLock: true,
+      ownerId: randomUUID(),
     })
   },
 
@@ -516,43 +541,36 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     const sessionId = pending?.sessionId ?? resolveSessionId(input.req, input.ctx.sessionId)
     const isFork = pending?.isFork ?? false
     const wireSessionId = pending?.wireSessionId ?? sessionId
-    const state = isFork ? undefined : getDeltaSession(sessionId)
+    const turn = {
+      sessionId,
+      wireSessionId,
+      isFork,
+      holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
+      ownerId: pending?.ownerId,
+    }
 
     if (status === 409 && code === "turn_in_flight") {
       if (attempt >= 1) return undefined
       await abortableSleep(TURN_IN_FLIGHT_RETRY_MS, input.req.signal)
-      return buildSurfaceRequest(input, {
-        sessionId,
-        wireSessionId,
-        isFork,
-        state,
-        holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
-      })
+      return buildSurfaceRequest(input, { ...turn, state: ownedState(sessionId, pending) })
     }
+    const state = ownedState(sessionId, pending)
 
     if (status === 422 && code === "media_missing" && attempt === 0) {
       // Keep the valid prefix; only re-upload the media of the outgoing tail.
       state?.sentMedia.clear()
       return buildSurfaceRequest(input, {
-        sessionId,
-        wireSessionId,
-        isFork,
+        ...turn,
         state,
-        holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
         envelopeOpts: { forceFull: false, forceResendMedia: true },
       })
     }
 
-    if (!isFork && state) {
-      resetDeltaSession(state)
-    }
+    if (state) resetDeltaSession(state)
 
     return buildSurfaceRequest(input, {
-      sessionId,
-      wireSessionId,
-      isFork,
+      ...turn,
       state,
-      holdsInFlightLock: pending?.holdsInFlightLock ?? !isFork,
       envelopeOpts: { forceFull: true, forceResendMedia: true },
     })
   },
@@ -562,8 +580,8 @@ export const openAIChatDeltaCodec: RetryableSurfaceCodec = {
     if (pending && !pending.isFork && pending.holdsInFlightLock) {
       // No blame yet: a network error, or a stop before the headers.
       const blame = pending.blame ?? (isUserAbort(input.req.signal) ? undefined : "none")
-      const { sessionId, matchedPrefixLen, uploadedMedia } = pending
-      markDeltaDirty(sessionId, { matchedPrefixLen, uploadedMedia, blame })
+      const { sessionId, matchedPrefixLen, uploadedMedia, ownerId } = pending
+      markDeltaDirty(sessionId, { matchedPrefixLen, uploadedMedia, blame, ownerId })
     }
     pendingTurns.delete(input.req)
   },

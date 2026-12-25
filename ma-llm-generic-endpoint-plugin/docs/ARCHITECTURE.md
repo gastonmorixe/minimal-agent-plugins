@@ -192,6 +192,7 @@ Session state lives in an in-memory `Map<string, DeltaSessionState>` keyed by `r
 | `expectedToolCalls`     | `StreamedToolCall[] \| undefined` | `delta.tool_calls` joined with the rules of the proxy and sorted by `index`, checked on the appended assistant turn.                             |
 | `sentMedia`             | `Map<string, string>`             | Media confirmed uploaded to this session: decoded-byte sha256 to the last uploaded media type.                                                   |
 | `inFlight`              | `boolean`                         | `true` while a primary turn holds the session lock.                                                                                              |
+| `inFlightOwner`         | `string \| undefined`             | The id of the turn that holds the lock. A late end of an older turn has a different id, so it changes nothing.                                   |
 | `dirty`                 | `boolean`                         | `true` when the last turn did not commit. It does not select the prefix.                                                                         |
 | `scopeKey`              | `string \| undefined`             | The target that the prefix is valid for (`deltaScopeKey`). It holds no credential.                                                               |
 | `tryFull`               | `boolean \| undefined`            | `true` while each turn is a full resend, because the prefix can be the cause of a failure. The prefix stays in the state.                        |

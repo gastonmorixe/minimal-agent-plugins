@@ -208,6 +208,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   `--selftest` stops with the exit code 69, and `cud build` fails and names the cause.
   Tested on a real Mac with no WindowServer. Not tested: a locked screen and a session over
   SSH. `helperVersion` is `17`.
+- `15:29:24 -0500` **A late end of an old delta turn does not change a newer turn**
+  (`ma-llm-generic-endpoint-plugin`). Each turn of the `openai-chat-delta` format now has an
+  owner id. The store can remove the state of a session while its turn is open (more than 256
+  sessions). Before, the old turn could then end, reset or commit the state of the newer turn.
+  A parallel `:fork:` turn with no `delta.done` also does not shorten the wait of the session
+  any more. An abort now ends a reply that is silent, also when the body does not react to it.
+  Needs the `signal` option of `readDeltaSse` from core.
 - **`Computer` `path` makes sharp corners in Excalidraw** (`ma-computer-use-plugin`). Tested
   offline only, with a model of the Excalidraw pen. No change of the helper.
   1. A corner of 45 degrees or more now gets 8 points of 1 pixel, each with the 20 ms pause.
