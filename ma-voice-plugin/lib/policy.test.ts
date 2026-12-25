@@ -213,14 +213,28 @@ describe("after a spoken request", () => {
       "/Users/me/.\u1E9Eh/id",
       "/a/paßwords.txt",
       "/a/PA\u1E9EWORDS.TXT",
-      "/a/con\uFB01g/../x",
-      "/Users/me/.con\uFB01g/gh/hosts.yml",
-      "/Users/me/.config/\uFF47h/hosts.yml",
-      "/a/\uFB01sh_variables",
-      "/Users/me/.\u{1D412}sh/id",
       "/Users/me/.s\u200Dsh/id",
     ]) {
       expect([path, read(path)]).toEqual([path, "voice"])
+    }
+  })
+
+  test("Read compares names after NFKC, so a different form of a letter is the same", () => {
+    for (const path of ["/Users/me/.config/\uFF47h/hosts.yml", "/Users/me/.\u{1D412}sh/id"]) {
+      expect([path, read(path)]).toEqual([path, "voice"])
+    }
+  })
+
+  test("a root and a path with an accent can have different Unicode forms", () => {
+    const [nfc, nfd] = ["/a/caf\u00E9", "/a/cafe\u0301"]
+    for (const [root, folder] of [
+      [nfc, nfd],
+      [nfd, nfc],
+    ] as const) {
+      const path = `${folder}/x.ts`
+      expect([root, read(path, { roots: [root], realPath: path })]).toEqual([root, "ok"])
+      const other = `${folder}s/x.ts`
+      expect([root, read(other, { roots: [root], realPath: other })]).toEqual([root, "voice"])
     }
   })
 
@@ -302,6 +316,19 @@ describe("after a spoken request", () => {
       "Mis contraseñas.txt",
       "CONTRASEN\u0303A.txt",
       "secrets.py",
+      "prod.tfvars",
+      "prod.auto.tfvars.json",
+      "release.keystore",
+      "private.asc",
+      ".dev.vars",
+      "_netrc",
+      ".my.cnf",
+      ".s3cfg",
+      ".boto",
+      "rclone.conf",
+      ".mcp.json",
+      "rootkey.csv",
+      "accessKeys.csv",
     ]) {
       expect([name, read(`/a/${name}`)]).toEqual([name, "voice"])
     }

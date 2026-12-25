@@ -40,12 +40,13 @@ function names(text: string): string[] {
  * `.key` file with the name "slides" is a presentation.
  */
 const KEY_NAMES = names(String.raw`
-  \.ssh \.gnupg \.aws \.kube \.netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent keychains
-  \.git/config \.htpasswd secrets\.py \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
+  \.ssh \.gnupg \.aws \.kube [._]netrc \.pgpass \.npmrc \.pypirc \.mtplx \.minimal-agent keychains
+  \.git/config \.htpasswd secrets\.py \.dev\.vars \.my\.cnf \.s3cfg \.boto rclone\.conf
+  \.mcp\.json rootkey\.csv accesskeys\.csv \.config/(gh|op) \.docker/config\.json auth\.json \.claude\.json.* login\s+data.* chat\.db.*
   logins.*\.json key\d\.db.* cookies(-.*|\.(txt|json|sqlite|binarycookies).*)? fish_variables.* .*_history \.z?hist.*
-  .*\.env(rc.*|(?!\.(example|sample|template)/)[^a-z/].*)? .*\.tfstate.*
+  .*\.env(rc.*|(?!\.(example|sample|template)/)[^a-z/].*)? .*\.tf(state|vars).*
   id_[^./]*(?=/$) id_(rsa|dsa|ecdsa|ed25519).*
-  .*\.(pem|p8|p12|pfx|jks|kdbx|ppk|ovpn)([.~].*)? (?!(.*[-_\s])?slides\.key/).*\.key([.~].*)?`)
+  .*\.(pem|p8|p12|pfx|jks|kdbx|ppk|ovpn|keystore|asc)([.~].*)? (?!(.*[-_\s])?slides\.key/).*\.key([.~].*)?`)
 const KEY_PLACE = new RegExp(`/(${KEY_NAMES.join("|").replaceAll(".*", "[^/]*")})/`)
 
 /** A file with one of these words in its path holds a secret, but not when it is source code. */
@@ -98,15 +99,21 @@ function fieldsPermitted(call: Readonly<Record<string, unknown>>): boolean {
  * macOS disk are equal here. `toLowerCase` alone keeps `\u00DF`, but the disk
  * reads it as `ss`. The upper case has the full form.
  */
-export function foldName(name: string): string {
+function foldName(name: string): string {
   const plain = name.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "")
   return plain.toLowerCase().toUpperCase().toLowerCase()
 }
 
-/** An absolute path with no empty part and no `.`, or undefined. This module cannot resolve `..`. */
+/**
+ * An absolute path in NFC, with no empty part and no `.`, or undefined. This
+ * module cannot resolve `..`.
+ */
 function cleanPath(path: unknown): string | undefined {
   if (typeof path !== "string" || !path.startsWith("/")) return undefined
-  const parts = path.split("/").filter((part) => part !== "" && part !== ".")
+  const parts = path
+    .normalize("NFC")
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
   return parts.length === 0 || parts.includes("..") ? undefined : `/${parts.join("/")}`
 }
 

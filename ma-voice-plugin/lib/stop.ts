@@ -57,7 +57,7 @@ export interface StopResult {
 const PART_END = /[.,;:!?¡¿…]/
 
 /** The position after all the phrases that follow each other from `at`. */
-function skip(words: readonly SpokenWord[], phrases: readonly string[], at: number): number {
+export function skip(words: readonly SpokenWord[], phrases: readonly string[], at: number): number {
   const length = phraseAt(words, phrases, at)
   return length > 0 ? skip(words, phrases, at + length) : at
 }
@@ -124,12 +124,6 @@ function finalStop(text: string, setup: VoiceSetup): boolean {
     const counts = stop?.toEnd || stop?.beforeDont
     return counts && phraseAtEnd(words.slice(0, at), setup.words.dont) === 0
   })
-}
-
-/** True when a text has a stop word at any position. */
-export function hasStopWord(text: string, setup: VoiceSetup): boolean {
-  const words = spokenWords(text)
-  return words.some((_, at) => stopWordAt(words, at, setup) !== undefined)
 }
 
 /** True when a partial text ends with an `anywhere` word that has no `dont` phrase before it. */

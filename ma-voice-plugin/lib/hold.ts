@@ -14,11 +14,11 @@
 
 import { type AcceptRefusal, acceptSentence } from "./accept.ts"
 import {
-  hasStopWord,
   hearSentence,
   lastWordDue,
   type Sentence,
   type StopRule,
+  skip,
   tickSentence,
   type VoiceSetup,
 } from "./stop.ts"
@@ -42,10 +42,6 @@ export interface VoiceState {
   readonly origin: "typed" | "voice"
   /** The origin to use when the host removes the turn that runs. */
   readonly before: "typed" | "voice"
-  /** The texts of the saved queue that started no turn until now. */
-  readonly restored: readonly string[]
-  /** The typed lines that started no turn until now. */
-  readonly typed: readonly string[]
   readonly sentences: readonly Sentence[]
   /** The largest id that `sentences` does not hold now. An id up to it is old. */
   readonly oldId: number
@@ -55,9 +51,19 @@ export interface VoiceState {
 export type VoiceEvent =
   | { readonly type: "on" }
   | { readonly type: "off"; readonly at: number }
+  /** He pushed Enter on a line. It ends a hold, and it does not change the origin. */
   | { readonly type: "typed"; readonly text: string }
   | { readonly type: "tick"; readonly at: number }
-  | { readonly type: "turn-started"; readonly text: string; readonly source?: string }
+  | {
+      readonly type: "turn-started"
+      readonly text: string
+      readonly source?: string
+      /**
+       * The host sets it only for a turn that starts from a line of its editor, typed
+       * after its start. A retry, a wake, an expanded command and the saved queue have no mark.
+       */
+      readonly by?: "editor"
+    }
   /** No turn runs, and no request waits in the host. */
   | { readonly type: "idle" }
   /** The last turn left the history, for example after Esc, or a hook refused it. */
@@ -76,8 +82,8 @@ export type VoiceEvent =
 
 /**
  * The reason why a final text is not sent. `hold`: it is not a continue word.
- * `running`: it is a continue word, and the work runs. `idle`: he said a
- * stop word while work ran or waited, and it ended before the final text.
+ * `running`: it is a continue word, and the work runs. `idle`: he started to
+ * speak while work ran or waited, and it ended before the final text.
  */
 export type VoiceRefusal = AcceptRefusal | "hold" | "running" | "idle"
 
@@ -102,8 +108,6 @@ export const START: VoiceState = {
   running: false,
   origin: "typed",
   before: "typed",
-  restored: [],
-  typed: [],
   sentences: [],
   oldId: -1,
 }
@@ -114,11 +118,11 @@ export const START: VoiceState = {
  *
  * @param history - The user texts of the full session log. A compact removes the
  *   mark from the history of the model, so that history is not sufficient.
- * @param queue - The texts of the saved queue, in sequence.
+ * @param queue - The texts of the saved queue.
  */
 export function startState(history: readonly string[], queue: readonly string[]): VoiceState {
   const origin = [...history, ...queue].some(isSpoken) ? "voice" : "typed"
-  return { ...START, running: queue.length > 0, origin, before: origin, restored: queue }
+  return { ...START, running: queue.length > 0, origin, before: origin }
 }
 
 /** The number of old sentences to keep, so that a second final text has no effect. */
@@ -168,10 +172,27 @@ function tick(start: VoiceState, at: number, due = at): VoiceStep {
   return { state, effects }
 }
 
-/** True when the text is only a continue word. */
-function isGoOn(text: string, setup: VoiceSetup): boolean {
+/** True when the text is only a continue word, with polite words. "No" is not polite here. */
+function isGoOn(text: string, { words: lists }: VoiceSetup): boolean {
   const words = spokenWords(text)
-  return phraseAt(words, setup.words.goOn, 0) === words.length
+  const polite = lists.polite.filter((word) => word !== "no")
+  const at = skip(words, polite, 0)
+  const length = phraseAt(words, lists.goOn, at)
+  return length > 0 && skip(words, polite, at + length) === words.length
+}
+
+/**
+ * What a final text does while work runs or waits. A request cannot wait behind
+ * the work, because it can be a stop with other words. The age and the polite
+ * words before the name have no effect.
+ */
+function hearInWork({ text, at }: { text: string; at: number }, setup: VoiceSetup): VoiceEffect {
+  const words = spokenWords(text)
+  const start = words[skip(words, setup.words.polite, 0) - 1]?.end ?? 0
+  const named = acceptSentence({ text: text.slice(start), endedAt: at, at }, setup.names)
+  if (!named.ok && named.reason === "no-name") return { type: "refused", reason: "no-name" }
+  if (named.ok && isGoOn(named.text, setup)) return { type: "refused", reason: "running" }
+  return { type: "stop", rule: "named" }
 }
 
 /** Read a partial or a final text. */
@@ -192,17 +213,15 @@ function hear(
     state,
     effects: [{ type: "refused", reason }],
   })
-  const accepted = acceptSentence(heard, setup.names)
-  const goOn = accepted.ok && isGoOn(accepted.text, setup)
-  if (state.running && !state.held && (accepted.ok || accepted.reason !== "no-name")) {
-    // A request cannot wait behind the work, because it can be a stop with other words.
-    if (goOn) return refuse("running")
-    return { state: hold(state, heard.at), effects: [{ type: "stop", rule: "named" }] }
+  if (state.running && !state.held) {
+    const effect = hearInWork(heard, setup)
+    return { state: effect.type === "stop" ? hold(state, heard.at) : state, effects: [effect] }
   }
+  const accepted = acceptSentence(heard, setup.names)
   if (!accepted.ok) return refuse(accepted.reason)
   if (state.held && heard.endedAt <= state.heldAt) return refuse("late")
-  if (state.held && !goOn) return refuse("hold")
-  if (!state.held && sentence.inWork && hasStopWord(heard.text, setup)) return refuse("idle")
+  if (state.held && !isGoOn(accepted.text, setup)) return refuse("hold")
+  if (!state.held && sentence.inWork) return refuse("idle")
   return {
     state: { ...state, held: false, running: true },
     effects: [{ type: "send", text: spokenText(accepted.text) }],
@@ -210,24 +229,20 @@ function hear(
 }
 
 /**
- * Set who gave the turn that starts. A turn that he did not type, for example a
- * retry, a wake or an expanded command, keeps the origin of the turn before it.
+ * Set who gave the turn that starts. Only the mark of the host makes it typed. No
+ * text is compared: a cron turn can have the same text as a line that he typed.
+ * Each other turn keeps the origin of the turn before it.
  */
-function startTurn(start: VoiceState, text: string, source: string | undefined): VoiceState {
-  // The host runs the saved queue first and in sequence. So a saved text is not a line that
-  // he typed now, and after a text that is not in the queue, no saved text can come.
-  const saved = source === undefined ? start.restored.indexOf(text) : -1
-  const rest = saved < 0 ? [] : start.restored.slice(saved + 1)
-  const restored = source === undefined ? rest : start.restored
-  const state = { ...start, running: true, restored }
-  if (source === VOICE_SOURCE || isSpoken(text)) {
-    return { ...state, origin: "voice", before: state.origin }
-  }
-  const line = source === undefined && saved < 0 ? state.typed.indexOf(text) : -1
+function startTurn(
+  state: VoiceState,
+  { text, source, by }: Extract<VoiceEvent, { type: "turn-started" }>,
+): VoiceState {
+  const { origin } = state
+  const next = { ...state, running: true }
+  if (source === VOICE_SOURCE || isSpoken(text)) return { ...next, origin: "voice", before: origin }
+  if (by === "editor") return { ...next, origin: "typed", before: origin }
   // It can be a retry of the same prompt or a new turn, so one spoken turn is sufficient.
-  if (line < 0) return state.origin === "voice" ? { ...state, before: "voice" } : state
-  // The host keeps the sequence, so an older line can start no turn now.
-  return { ...state, origin: "typed", before: state.origin, typed: state.typed.slice(line + 1) }
+  return origin === "voice" ? { ...next, before: "voice" } : next
 }
 
 /** The work ended. A sentence that he says now started before this end. */
@@ -260,11 +275,10 @@ export function step(state: VoiceState, event: VoiceEvent, setup: VoiceSetup): V
     }
     case "typed": {
       if (!isRequest(event.text)) return { state, effects: [] }
-      const lines = [...state.typed, event.text]
-      return { state: { ...state, held: false, running: true, typed: lines }, effects: [] }
+      return { state: { ...state, held: false, running: true }, effects: [] }
     }
     case "turn-started":
-      return { state: startTurn(state, event.text, event.source), effects: [] }
+      return { state: startTurn(state, event), effects: [] }
     case "idle":
       return { state: endWork(state), effects: [] }
     case "turn-removed":
@@ -279,11 +293,7 @@ export function step(state: VoiceState, event: VoiceEvent, setup: VoiceSetup): V
         effects: [],
       }
     case "rewound":
-      // The host also emptied its queue.
-      return {
-        state: { ...state, origin: "voice", before: "voice", restored: [], typed: [] },
-        effects: [],
-      }
+      return { state: { ...state, origin: "voice", before: "voice" }, effects: [] }
     case "tick":
       return tick(state, event.at)
     case "heard": {
