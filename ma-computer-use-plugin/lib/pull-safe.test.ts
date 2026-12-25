@@ -12,6 +12,7 @@
 import "../tests-preload.ts"
 
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -24,6 +25,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+
+import { leaseDirForSocket } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
 import { dispose, type HandlerDeps, recoverWithDeps, runWithDeps } from "../handlers/computer.ts"
 
@@ -341,7 +344,8 @@ describe("an older helper of the same protocol gets reads and no input", () => {
       const r = await call({ action: route, ...CALLS[route][1] })
       expect(r.content).not.toContain("this call did nothing")
       const sent = { wait: "find", batch: "apps" }[route as string] ?? route
-      expect(helper.requests.slice(1)).toEqual([sent])
+      // The first call of a session pings again after its lease.
+      expect(helper.requests).toEqual(["ping", "ping", sent])
       expect(helper.proc.signalCode).toBeNull()
     })
   }
@@ -364,6 +368,16 @@ describe("an older helper of the same protocol gets reads and no input", () => {
       expect(r.content).toContain("this call did nothing")
     })
   }
+
+  test("a refused input makes no lease, and a read makes one", async () => {
+    const helper = oldHelper()
+    const lease = join(leaseDirForSocket(sock), String(process.pid))
+    await call(KEY)
+    expect(helper.requests).toEqual(["ping"])
+    expect(existsSync(lease)).toBe(false)
+    await call({ action: "apps" })
+    expect(existsSync(lease)).toBe(true)
+  })
 
   test("refused, nothing sent: perms with a prompt, alone and in a batch", async () => {
     const helper = oldHelper()
@@ -418,17 +432,17 @@ describe("an older helper of the same protocol gets reads and no input", () => {
     })
     const sequence = [{ action: "apps" }, KEY, { action: "windows" }]
     const r = await call({ action: "batch", sequence, stopOnError: false })
-    expect(helper.requests).toEqual(["ping", "apps", "ping"])
+    expect(helper.requests).toEqual(["ping", "ping", "apps", "ping"])
     expect(r.content).toContain("helper_changed")
     expect(r.infraError).toBeUndefined()
   })
 
-  test("a batch with two inputs pings one more time only", async () => {
+  test("a batch with two inputs pings one time before its first input", async () => {
     const helper = oldHelper({ helperVersion: HELPER_VERSION })
     const r = await call({ action: "batch", sequence: [{ action: "apps" }, KEY, KEY] })
     expect(r.is_error).toBe(false)
     const input = ["inputSession", "key", "key", "inputSession"]
-    expect(helper.requests).toEqual(["ping", "apps", "ping", ...input])
+    expect(helper.requests).toEqual(["ping", "ping", "apps", "ping", ...input])
   })
 
   test("a helper with no password redaction gets no read", async () => {

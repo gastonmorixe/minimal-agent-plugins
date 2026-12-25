@@ -183,6 +183,18 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- **The `Computer` helper stops after the last session closed** (`ma-computer-use-plugin`).
+  Before, it continued for 10 minutes or more. Now it stops after 10 s with no session and no
+  request, also after a crash or a `kill -9` of the session. Measured with a private helper:
+  10.2 to 11.7 s. While one other session is open, it stays. `CUD_IDLE_MS` still sets a
+  different time. The time while the Mac sleeps does not count for the 10 s. It counts for the
+  24 hours after which a lease with no call ends. There was no test with a real sleep. A web
+  server has one lease for all its sessions, until the server stops. `helperVersion` is `16`.
+- **A `Computer` call that comes while the helper stops is not lost** (`ma-computer-use-plugin`).
+  Before, such a call could fail with `request failed: ENOENT`. Now the first call of a session
+  writes its lease and pings again, and a helper that stops refuses the ping. Then a new helper
+  starts and waits for the lock of the old one. A session with older plugin code can still lose
+  such a call.
 - `22:10:00 -0500` **More than 20 images in a request no longer stop an Anthropic session**
   (`ma-llm-anthropic-plugin`). The plugin now declares the limit of the API: with more than
   20 images in a request, also images in tool results, no side can be over 3000 px

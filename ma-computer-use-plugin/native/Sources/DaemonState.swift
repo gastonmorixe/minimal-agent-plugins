@@ -24,7 +24,9 @@ final class DaemonState {
         let socketInode: UInt64
         let socketPath: String?
         let activeRequests: Int
-        let lastActivityAt: Int64
+        /// On `HumanActivityMonitor.uptime`, so a sleep of the Mac does not count.
+        let lastActivityAt: TimeInterval
+        let leaseSeen: Bool
     }
 
     private let lock = NSLock()
@@ -34,7 +36,9 @@ final class DaemonState {
     private var socketInode: UInt64 = 0
     private var socketPath: String?
     private var activeRequests: Int = 0
-    private var lastActivityAt: Int64 = nowEpochMs()
+    private var lastActivityAt = HumanActivityMonitor.uptime()
+    private var leaseSeen = false
+    private var closing = false
 
     func setSocket(path: String, inode: UInt64) {
         lock.lock()
@@ -65,15 +69,36 @@ final class DaemonState {
     func beginWork() {
         lock.lock()
         activeRequests += 1
-        lastActivityAt = nowEpochMs()
+        lastActivityAt = HumanActivityMonitor.uptime()
         lock.unlock()
     }
 
     func endWork() {
         lock.lock()
         activeRequests = max(0, activeRequests - 1)
-        lastActivityAt = nowEpochMs()
+        lastActivityAt = HumanActivityMonitor.uptime()
         lock.unlock()
+    }
+
+    /// A session has a live lease now.
+    func noteLease() {
+        lock.withLock { leaseSeen = true }
+    }
+
+    /// True from the decision to exit. `ping` then gives a 503.
+    var isClosing: Bool { lock.withLock { closing } }
+
+    /// Refuse each new `ping`. False when a request runs.
+    func beginClosing() -> Bool {
+        lock.withLock {
+            guard activeRequests == 0 else { return false }
+            closing = true
+            return true
+        }
+    }
+
+    func cancelClosing() {
+        lock.withLock { closing = false }
     }
 
     func snapshot() -> Snapshot {
@@ -85,10 +110,44 @@ final class DaemonState {
             socketInode: socketInode,
             socketPath: socketPath,
             activeRequests: activeRequests,
-            lastActivityAt: lastActivityAt
+            lastActivityAt: lastActivityAt,
+            leaseSeen: leaseSeen
         )
         lock.unlock()
         return snap
+    }
+}
+
+/// When the helper stops itself. Pure: the caller gives the time, on
+/// `HumanActivityMonitor.uptime`. That clock stops while the Mac sleeps.
+struct ExitRule {
+    /// The time with no lease and no request after the last session closed.
+    static let leaseGrace: TimeInterval = 10
+
+    let idleMs: Int64
+    /// `CUD_IDLE_MS` is set. Then only `idleMs` counts.
+    let explicit: Bool
+    /// The first check with no live lease after one with a lease.
+    private var emptySince: TimeInterval?
+
+    init(idleMs: Int64, explicit: Bool) {
+        self.idleMs = idleMs
+        self.explicit = explicit
+    }
+
+    /// The reason to exit now, or nil.
+    mutating func reason(live: Int, state: DaemonState.Snapshot, now: TimeInterval) -> String? {
+        emptySince = live > 0 ? nil : emptySince ?? now
+        guard live == 0, state.activeRequests == 0 else { return nil }
+        if !explicit, state.leaseSeen, let emptySince {
+            let quiet = now - max(emptySince, state.lastActivityAt)
+            // Not `idleMs` too: the last request can be old when the session closes.
+            guard quiet >= Self.leaseGrace else { return nil }
+            return "the last session closed, and no request came for \(Int(quiet)) s (limit \(Int(Self.leaseGrace)) s)"
+        }
+        let idleFor = Int64((now - state.lastActivityAt) * 1000)
+        guard idleFor >= idleMs else { return nil }
+        return "idle for \(idleFor) ms with 0 live leases (limit \(idleMs) ms)"
     }
 }
 
@@ -105,11 +164,14 @@ enum LeaseMonitor {
 
     /// Count live leases in `leasesDir`. When `pruneStale` is true, dead or
     /// expired lease files are removed. When false (for `/ping`), the scan is
-    /// strictly read-only.
-    static func countLiveLeases(leasesDir: String, pruneStale: Bool, now: Date = Date()) -> Int {
+    /// strictly read-only. No folder gives 0. A folder that cannot be read gives nil:
+    /// a session can be open.
+    static func countLiveLeases(leasesDir: String, pruneStale: Bool, now: Date = Date()) -> Int? {
         guard directoryExists(leasesDir) else { return 0 }
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(atPath: leasesDir) else { return 0 }
+        // With no search permission, the names come but not the files.
+        guard access(leasesDir, R_OK | X_OK) == 0,
+              let entries = try? fm.contentsOfDirectory(atPath: leasesDir) else { return nil }
         var live = 0
         for name in entries {
             if name.hasPrefix(".") { continue }
@@ -158,8 +220,37 @@ enum LeaseMonitor {
         return nil
     }
 
-    /// Start periodic lease sweep and idle-exit timer.
-    /// Sweeps every 30s by default, or shorter when `CUD_IDLE_MS` is small.
+    /// One check: the reason to exit now, or nil. After a reason, `ping` gives a 503.
+    ///
+    /// The client writes its lease and then pings (handlers/computer.ts). So an
+    /// answer to that ping came before `beginClosing`, and the second count finds
+    /// its lease. A client with no answer starts a new helper.
+    ///
+    /// - onClosing: for the self-test. It runs between the two counts.
+    static func sweep(_ rule: inout ExitRule, state: DaemonState, leasesDir: String,
+                      now: TimeInterval, onClosing: () -> Void = {}) -> String? {
+        guard let live = countLiveLeases(leasesDir: leasesDir, pruneStale: true) else { return nil }
+        if live > 0 { state.noteLease() }
+        let snap = state.snapshot()
+        guard directoryExists(leasesDir) || rule.explicit || snap.leaseSeen else { return nil }
+        guard let reason = rule.reason(live: live, state: snap, now: now), state.beginClosing() else { return nil }
+        onClosing()
+        if countLiveLeases(leasesDir: leasesDir, pruneStale: false) != 0 || state.snapshot().activeRequests > 0 {
+            state.cancelClosing()
+            return nil
+        }
+        return reason
+    }
+
+    /// The time between two checks, in ms. With no `CUD_IDLE_MS`, the exit starts
+    /// 12 s after the last close at the latest: `ExitRule.leaseGrace` and two checks.
+    static func sweepMs(idleMs: Int64, explicit: Bool) -> Int64 {
+        if !explicit { return 1_000 }
+        return idleMs < 30_000 ? max(100, min(idleMs / 4, 1_000)) : 30_000
+    }
+
+    /// Start the periodic lease sweep and exit timer. The timer stops while the
+    /// Mac sleeps.
     static func startIdleMonitor(
         socketPath: String,
         queue: DispatchQueue,
@@ -167,25 +258,15 @@ enum LeaseMonitor {
     ) -> DispatchSourceTimer {
         let (idleMs, explicit) = Paths.idleTimeoutMs()
         let leasesDir = Paths.leasesDir(socketPath: socketPath)
-        let sweepMs: Int64
-        if idleMs < 30_000 {
-            sweepMs = max(100, min(idleMs / 4, 1_000))
-        } else {
-            sweepMs = 30_000
-        }
+        var rule = ExitRule(idleMs: idleMs, explicit: explicit)
 
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        let interval = DispatchTimeInterval.milliseconds(Int(sweepMs))
+        let interval = DispatchTimeInterval.milliseconds(Int(sweepMs(idleMs: idleMs, explicit: explicit)))
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler {
-            let dirExists = directoryExists(leasesDir)
-            guard dirExists || explicit else { return }
-            let live = dirExists ? countLiveLeases(leasesDir: leasesDir, pruneStale: true) : 0
-            let snap = DaemonState.shared.snapshot()
-            let idleFor = nowEpochMs() - snap.lastActivityAt
-            if snap.activeRequests == 0 && live == 0 && idleFor >= idleMs {
-                onIdleExit("idle for \(idleFor) ms with 0 live leases (limit \(idleMs) ms)")
-            }
+            if DaemonState.shared.isClosing { return }
+            let now = HumanActivityMonitor.uptime()
+            if let reason = sweep(&rule, state: .shared, leasesDir: leasesDir, now: now) { onIdleExit(reason) }
         }
         timer.resume()
         return timer

@@ -107,6 +107,34 @@ The handler and the CLI start `CUD_HELPER` (env) when it is set, else
 The handler also **auto-starts** the daemon on first tool use, so the agent doesn't
 have to call `start`. You still must `build` and grant permissions once.
 
+### When the helper stops
+
+Each process that uses `Computer` has a lease file, `<socket>.leases/<pid>`. The helper
+checks these files each second. A session of the CLI is one process. A web server is one
+process for all its sessions, so it keeps its lease until the server stops.
+
+1. The helper stops 10 s after the last process with a lease ended, if no request comes in that time.
+   The full time from the close to the exit is 15 s maximum. Measured: 10.2 to 11.7 s.
+2. A process that crashes or gets `kill -9` leaves its file. The helper sees that the process
+   is dead, removes the file and stops. Measured: 11.2 s.
+3. While one other process has a lease, the helper stays, also when no request comes.
+4. A process that sends no call for 24 hours loses its lease. If there is no other lease, the
+   helper stops. The next call starts a new one, with no error.
+5. A helper that never saw a lease, for example after `cud start`, stops only when the lease
+   folder exists and no request came for 10 minutes. With no folder, it does not stop itself.
+6. `CUD_IDLE_MS` replaces the 10 s and the 10 minutes with your time.
+7. If the helper cannot read the lease folder, it does not stop. If you delete the folder, the
+   helper sees no lease and stops after 10 s. The next call starts a new one.
+8. The time while the Mac sleeps does not count for the 10 s and the 10 minutes. It counts for
+   the 24 hours, because that is the age of a file. There was no test with a real sleep.
+
+Before it stops, the helper releases the mouse button and the keys that it holds. A call that
+comes during the exit gets a new helper. The new helper waits for the lock of the old one,
+so two helpers never use one socket.
+
+Known limit: a session with older plugin code sends no second ping. Its call can still fail
+when it comes at the moment of the exit.
+
 ### Protocol handshake
 
 `ping` gives `protocol` (`Router.protocolVersion` in Swift, `HELPER_PROTOCOL` in
@@ -144,7 +172,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `15`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `16`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -661,7 +689,7 @@ The fastlane equivalent is `cd native && fastlane mac notarize`.
 manifest.json            # declares the Computer tool
 handlers/computer.ts     # tool handler (thin unix-socket client)
 bin/cud.ts               # control CLI + auto-spawn
-lib/{badge-style,build-helper,client,embedded-helper,helper-stamp,missing-helper,path-start,path-target,paths,render,routes,spawn-lock,strokes,style,types}.ts
+lib/{badge-style,build-helper,client,embedded-helper,helper-stamp,missing-helper,path-start,path-target,paths,render,routes,session-lease,spawn-lock,strokes,style,types}.ts
 ui/setup.ts              # CLI only: installs the terminal kit into the style slots
 native/
   Sources/*.swift        # the daemon (build compiles these with swiftc)

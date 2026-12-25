@@ -1478,10 +1478,10 @@ enum HumanActivityTests {
 
     /// C1: a real AppKit quit in a child process, with no event tap and no post.
     static func quits() {
-        for name in ["held", "slow", "together"] {
+        for name in ["held", "slow", "together", "idle"] {
             let r = child(["--quit", name])
-            check("C1 quit, \(name): one shutdown, key up, reply [\(r.out)] exit \(r.code)",
-                  r.out == "works 1, key up true" && r.code == 0)
+            check("C1 quit, \(name): one shutdown, key and button up, reply [\(r.out)] exit \(r.code)",
+                  r.out == "works 1, key up true, button ups 1 before the server stop" && r.code == 0)
             check("C1 quit, \(name): ends in time, \(r.time) s", r.time < 3)
         }
     }
@@ -1500,11 +1500,14 @@ enum HumanActivityTests {
         app.setActivationPolicy(.prohibited)
         let rig = Rig()
         let key = HeldKey(rig)
-        let works = Count()
+        _ = rig.button.press(owner: "test", button: .left, at: .zero) { true }
+        let works = Count(), ups = Count()
         let queue = DispatchQueue(label: "test.quit")
         let shutdown = AppShutdown(queue: queue, limit: name == "slow" ? 0.3 : 1) { _ in
             works.add()
             rig.store.shutDown()
+            // The helper stops its server here (main.swift).
+            for _ in rig.ups { ups.add() }
             if name == "slow" { sleep(5) }
             if name == "together" { usleep(50_000) }
         }
@@ -1513,7 +1516,7 @@ enum HumanActivityTests {
         let observer = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
         ) { _ in
-            print("works \(works.value), key up \(key.isUp)")
+            print("works \(works.value), key up \(key.isUp), button ups \(ups.value) before the server stop")
             fflush(stdout)
         }
         let sources = [SIGTERM, SIGINT].map { number in
@@ -1528,6 +1531,8 @@ enum HumanActivityTests {
             timer.invalidate()
             // The key thread now waits for the main queue.
             usleep(60_000)
+            // `LeaseMonitor` stops the helper with no quit event.
+            if name == "idle" { return shutdown.start(reason: name) }
             if name == "together" {
                 kill(getpid(), SIGTERM)
                 kill(getpid(), SIGINT)

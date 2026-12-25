@@ -28,8 +28,6 @@ import { closeSync, existsSync, mkdirSync, openSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import {
-  createSessionLeaseHandle,
-  type SessionLeaseHandle,
   type SweepLeasesOptions,
   sweepLeases,
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
@@ -88,6 +86,7 @@ import {
   summarize,
 } from "../lib/render.ts"
 import { isMutatingRequest, isReadCall, type Route, validateToolInput } from "../lib/routes.ts"
+import { hasFreshLease, releaseSessionLeases, touchSessionLease } from "../lib/session-lease.ts"
 import { acquireLockWait, SpawnLockBusyError } from "../lib/spawn-lock.ts"
 import type {
   PluginLogger,
@@ -96,9 +95,6 @@ import type {
   TUIContext,
   TUIResult,
 } from "../lib/types.ts"
-
-/** Active session leases held by this process, keyed by socket path. */
-const sessionLeases = new Map<string, SessionLeaseHandle>()
 
 /** The calls of this process that use the helper now, keyed by socket path. */
 const activeCallsBySock = new Map<string, Set<{ trigger: object }>>()
@@ -188,42 +184,12 @@ function otherLivePids(sock: string): number[] {
   return sweepLeases(sock).livePids.filter((p) => p !== process.pid)
 }
 
-/** Whether the process-exit lease cleanup safety net is currently attached. */
-let exitHookAttached = false
-
-/** Sync safety-net cleanup on process exit if `dispose()` was bypassed. */
-function onProcessExitReleaseLeases(): void {
-  dispose()
-}
-
-/** Acquire or refresh this process's session lease for `sock`. */
-function touchSessionLease(sock: string): void {
-  const existing = sessionLeases.get(sock)
-  if (existing) {
-    existing.refresh()
-    return
-  }
-  const handle = createSessionLeaseHandle(sock)
-  sessionLeases.set(sock, handle)
-  if (!exitHookAttached) {
-    exitHookAttached = true
-    process.on("exit", onProcessExitReleaseLeases)
-  }
-}
-
 /**
  * Release all session leases held by this process without signaling the shared
  * daemon. Wired into `PluginLoader.dispose()` on shutdown.
  */
 export function dispose(): void {
-  if (exitHookAttached) {
-    exitHookAttached = false
-    process.off("exit", onProcessExitReleaseLeases)
-  }
-  for (const handle of sessionLeases.values()) {
-    handle.dispose()
-  }
-  sessionLeases.clear()
+  releaseSessionLeases()
   consecutiveTimeoutsBySock.clear()
   lastObservedPidBySock.clear()
 }
@@ -571,25 +537,25 @@ async function runCall(
     return p
   }
 
-  let up: EnsureResult
-  if (!deps.socketFetch && !existsSync(bin)) {
-    // Nothing can start a helper, so never stop the one on the socket (H3). Use
-    // it when it can serve. An abort throws here, and the check below gives it.
-    const running = await probe().catch(() => TIMEOUT)
-    if (running.kind === "absent") {
-      return {
-        kind: "tool_result",
-        content: missingHelperText(bin, hint),
-        is_error: true,
-        displayHeader: red(source ? "helper not built" : "helper not included"),
+  /** Get a helper that answers, or the result of the call that has none. */
+  const bringUp = async (): Promise<EnsureResult | DraftResult> => {
+    if (!deps.socketFetch && !existsSync(bin)) {
+      // Nothing can start a helper, so never stop the one on the socket (H3). Use
+      // it when it can serve. An abort throws here, and the check below gives it.
+      const running = await probe().catch(() => TIMEOUT)
+      if (running.kind === "absent") {
+        return {
+          kind: "tool_result",
+          content: missingHelperText(bin, hint),
+          is_error: true,
+          displayHeader: red(source ? "helper not built" : "helper not included"),
+        }
       }
-    }
-    up =
-      running.kind === "answer"
+      return running.kind === "answer"
         ? useRunning(running.info, { oldBinaryHint })
         : busyError({ logPath: daemonLog })
-  } else {
-    up = await (deps.ensure ?? ensureDaemon)({
+    }
+    return await (deps.ensure ?? ensureDaemon)({
       sock,
       lockPath: spawnLockPath(env),
       probe,
@@ -610,6 +576,20 @@ async function runCall(
     })
   }
 
+  const hadLease = hasFreshLease(sock)
+  let up = await bringUp()
+  // The helper stops itself while no session has a lease, also directly after the
+  // ping above. After an answer to a ping that comes after the lease, it stays
+  // (`LeaseMonitor.sweep`). Not before the first ping: two new sessions would
+  // then stop each other from the sweep of a stuck helper.
+  const canServe = (r: EnsureResult): boolean =>
+    r.ok || (r.reads === true && isReadCall(v.route, v.body))
+  if (!hadLease && !("kind" in up) && canServe(up) && shouldManageRealLease(deps, env)) {
+    applyLeaseTouch(sock, deps, env)
+    up = await bringUp()
+  }
+  if ("kind" in up) return up
+
   if (ctx.abort?.aborted) {
     return abortedResult(ctx.abort, sock, trigger)
   }
@@ -619,7 +599,7 @@ async function runCall(
 
   // An older helper gets only calls that read. A batch is checked as one call
   // here, so no part of a batch with an input step runs.
-  if (!up.ok && !(up.reads && isReadCall(v.route, v.body))) {
+  if (!up.ok && !canServe(up)) {
     const infraError =
       up.header === "helper busy"
         ? "helper_timeout"

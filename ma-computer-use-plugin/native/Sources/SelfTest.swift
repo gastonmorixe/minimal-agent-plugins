@@ -163,6 +163,8 @@ enum SelfTest {
         modifierSequenceChecks()
         readTimeChecks()
         httpParseChecks()
+        exitRuleChecks()
+        leaseSweepChecks()
         snapshotRequestChecks()
         findChecks()
         SnapshotFormatTests.run()
@@ -174,8 +176,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 15,
-              "ping gives helperVersion 15")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 16,
+              "ping gives helperVersion 16")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count
@@ -1005,6 +1007,129 @@ enum SelfTest {
                                      ("targets", 10_000, 10_000), ("targets", 10_001, 10_000),
                                      ("find", nil, 25), ("find", 0, 1), ("find", 501, 500)] as [(String, Int?, Int)] {
             check(Router.readLimit(route, limit) == want, "limit \(limit ?? -1) of \(route) is \(want)")
+        }
+    }
+
+    /// The exit rule on a fake clock.
+    private static func exitRuleChecks() {
+        func state(at: TimeInterval = 0, active: Int = 0, seen: Bool = true) -> DaemonState.Snapshot {
+            .init(lastCaptureOkAt: nil, consecutiveTimeouts: 0, activeWorkerPid: nil, socketInode: 0, socketPath: nil,
+                  activeRequests: active, lastActivityAt: at, leaseSeen: seen)
+        }
+        /// The first second with a reason. The state and the lease count come from the time.
+        func exit(_ idleMs: Int64 = 600_000, explicit: Bool = false, until: Int = 2_000,
+                  _ at: (Int) -> (live: Int, state: DaemonState.Snapshot)) -> Int? {
+            var rule = ExitRule(idleMs: idleMs, explicit: explicit)
+            return (0...until).first { t in
+                let (live, state) = at(t)
+                return rule.reason(live: live, state: state, now: TimeInterval(t)) != nil
+            }
+        }
+        check(exit { ($0 < 100 ? 1 : 0, state()) } == 110, "exit: 10 s after the last session closed")
+        check(exit { ($0 < 700 ? 1 : 0, state()) } == 710, "exit: also 10 s when the last request is older than 10 min")
+        check(exit { ($0 < 100 ? 2 : 1, state()) } == nil, "exit: two sessions and one closes, the helper stays")
+        check(exit(until: 90_000) { _ in (1, state()) } == nil, "exit: a session that is idle for 25 h keeps the helper")
+        check(exit { ($0 < 100 || (105..<200).contains($0) ? 1 : 0, state()) } == 210,
+              "exit: a new lease in the 10 s starts the time again")
+        check(exit { ($0 < 100 ? 1 : 0, state(at: $0 < 106 ? 0 : 106)) } == 116, "exit: a request in the 10 s starts the time again")
+        check(exit { ($0 < 100 ? 1 : 0, state(at: $0 < 150 ? 0 : 150, active: $0 < 150 ? 1 : 0)) } == 160,
+              "exit: never during a request")
+        check(exit { _ in (0, state(seen: false)) } == 600, "exit: with no lease ever, the limit is 10 min")
+        check(exit { _ in (0, state()) } == 10, "exit: a lease that only a ping saw counts")
+        check(exit(60_000, explicit: true) { ($0 < 100 ? 1 : 0, state(at: 90)) } == 150,
+              "exit: CUD_IDLE_MS replaces the 10 s")
+        check(exit(2_000, explicit: true) { _ in (0, state(seen: false)) } == 2, "exit: a short CUD_IDLE_MS works with no lease")
+        // The full time from the close to the decision is 12 s maximum.
+        check(LeaseMonitor.sweepMs(idleMs: 600_000, explicit: false) == 1_000, "exit: a check each 1 s")
+        check(LeaseMonitor.sweepMs(idleMs: 600_000, explicit: true) == 30_000
+              && LeaseMonitor.sweepMs(idleMs: 1_000, explicit: true) == 250, "exit: CUD_IDLE_MS keeps its check times")
+        // `clock_gettime(3)`: CLOCK_UPTIME_RAW does not increment while the system is asleep.
+        let raw = TimeInterval(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000_000
+        check(abs(DaemonState().snapshot().lastActivityAt - raw) < 1, "exit: the clock stops while the Mac sleeps")
+    }
+
+    /// The lease files on disk: a dead process, a live one, an old lease, and a new
+    /// lease between the two counts.
+    private static func leaseSweepChecks() {
+        let fm = FileManager.default
+        // Short, because a socket path has a limit of 103 bytes.
+        let base = (NSTemporaryDirectory() as NSString).appendingPathComponent("cu-\(UUID().uuidString.prefix(8))")
+        let sock = (base as NSString).appendingPathComponent("c.sock")
+        let dir = Paths.leasesDir(socketPath: sock)
+        defer {
+            chmod(dir, 0o700)
+            try? fm.removeItem(atPath: base)
+        }
+        func lease(_ pid: pid_t) {
+            fm.createFile(atPath: (dir as NSString).appendingPathComponent("\(pid)"), contents: Data("{\"pid\":\(pid)}".utf8))
+        }
+        func left() -> [String] { ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).sorted() }
+        do {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            child.arguments = ["60"]
+            try child.run()
+            let me = getpid()
+
+            // A new helper waits for the lock of the one that exits.
+            let lock = Paths.lockPath(socketPath: sock)
+            let old = try HTTPServer.takeLock(lock, wait: 0)
+            check((try? HTTPServer.takeLock(lock, wait: 0.1)) == nil, "lock: no second helper while the first one runs")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { close(old) }
+            let server = HTTPServer(socketPath: sock, pingHandler: { (200, [:]) }) { _, _, _, _ in (200, [:]) }
+            check((try? server.start()) != nil, "lock: a new helper starts when the old one ends")
+            server.stop()
+
+            // A session can close before the first sweep.
+            let pinged = DaemonState()
+            pinged.setSocket(path: sock, inode: 0)
+            _ = Router.pingResponse(state: pinged)
+            check(!pinged.snapshot().leaseSeen, "leases: a ping with no lease notes none")
+            lease(me)
+            _ = Router.pingResponse(state: pinged)
+            check(pinged.snapshot().leaseSeen, "leases: a ping notes a live lease")
+            try fm.removeItem(atPath: (dir as NSString).appendingPathComponent("\(me)"))
+
+            let state = DaemonState()
+            var rule = ExitRule(idleMs: 600_000, explicit: false)
+            let start = HumanActivityMonitor.uptime()
+            func sweep(_ at: TimeInterval, _ onClosing: () -> Void = {}) -> String? {
+                LeaseMonitor.sweep(&rule, state: state, leasesDir: dir, now: start + at, onClosing: onClosing)
+            }
+
+            lease(child.processIdentifier)
+            check(sweep(0) == nil && left().count == 1 && state.snapshot().leaseSeen, "leases: a live process keeps its lease")
+            kill(child.processIdentifier, SIGKILL)
+            child.waitUntilExit()
+            check(sweep(2) == nil && left().isEmpty, "leases: the file of a process that got SIGKILL goes away")
+            check(sweep(11) == nil && !state.isClosing && Router.pingResponse(state: state).status == 200,
+                  "leases: ping answers in the 10 s")
+
+            for mode: mode_t in [0o000, 0o444] {
+                chmod(dir, mode)
+                check(sweep(12.5) == nil && !state.isClosing, "leases: no exit when the folder cannot be read, mode \(mode)")
+                chmod(dir, 0o700)
+                state.cancelClosing()
+            }
+            check(sweep(12.6) { state.beginWork() } == nil && !state.isClosing,
+                  "leases: a request that comes during the decision stops the exit")
+            state.endWork()
+
+            // A session starts at the moment of the exit. Its ping came before the 503.
+            check(sweep(13) { lease(me) } == nil && !state.isClosing, "leases: a lease that comes during the decision stops the exit")
+            state.beginWork()
+            check(sweep(14) == nil && !state.beginClosing(), "leases: no exit during a request")
+            state.endWork()
+
+            // A lease of a live process with no call for more than 24 h.
+            let dayAgo = Date(timeIntervalSinceNow: -LeaseMonitor.maxLeaseAgeSeconds - 60)
+            try fm.setAttributes([.modificationDate: dayAgo], ofItemAtPath: (dir as NSString).appendingPathComponent("\(me)"))
+            check(sweep(20) == nil && left().isEmpty, "leases: a lease with no call for 24 h goes away")
+            check(sweep(29) == nil && sweep(31) != nil, "leases: then the helper stops after 10 s")
+            check(state.isClosing && Router.pingResponse(state: state).status == 503, "leases: ping gives a 503 during the exit")
+        } catch {
+            check(false, "leases: setup: \(error.localizedDescription)")
         }
     }
 

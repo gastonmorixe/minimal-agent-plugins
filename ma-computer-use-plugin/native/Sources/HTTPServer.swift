@@ -60,18 +60,7 @@ final class HTTPServer {
 
         // 1. Acquire exclusive non-blocking flock BEFORE touching socketPath.
         let lockPath = Paths.lockPath(socketPath: socketPath)
-        let lfd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lfd >= 0 else {
-            throw err("open(\(lockPath)) failed: \(errnoString())")
-        }
-        if flock(lfd, LOCK_EX | LOCK_NB) != 0 {
-            let e = errno
-            close(lfd)
-            if e == EWOULDBLOCK || e == EAGAIN {
-                throw err("another daemon holds \(lockPath) (flock EWOULDBLOCK)")
-            }
-            throw err("flock(\(lockPath)) failed: \(String(cString: strerror(e)))")
-        }
+        let lfd = try Self.takeLock(lockPath)
 
         var cleanupLock = true
         defer {
@@ -82,7 +71,7 @@ final class HTTPServer {
         unlink(socketPath)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw err("socket() failed: \(errnoString())") }
+        guard fd >= 0 else { throw Self.err("socket() failed: \(Self.errnoString())") }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
 
         var addr = sockaddr_un()
@@ -91,7 +80,7 @@ final class HTTPServer {
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
         guard pathBytes.count <= maxLen else {
             close(fd)
-            throw err("socket path too long (\(pathBytes.count) > \(maxLen)): \(socketPath)")
+            throw Self.err("socket path too long (\(pathBytes.count) > \(maxLen)): \(socketPath)")
         }
         withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
             ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen + 1) { dst in
@@ -112,7 +101,7 @@ final class HTTPServer {
         umask(oldMask)
         guard bindResult == 0 else {
             close(fd)
-            throw err("bind() failed: \(String(cString: strerror(bindErrno)))")
+            throw Self.err("bind() failed: \(String(cString: strerror(bindErrno)))")
         }
         _ = fchmodat(AT_FDCWD, socketPath, 0o600, AT_SYMLINK_NOFOLLOW)
 
@@ -120,7 +109,7 @@ final class HTTPServer {
             let e = errno
             close(fd)
             unlink(socketPath)
-            throw err("listen() failed: \(String(cString: strerror(e)))")
+            throw Self.err("listen() failed: \(String(cString: strerror(e)))")
         }
 
         var st = stat()
@@ -128,7 +117,7 @@ final class HTTPServer {
             let e = errno
             close(fd)
             unlink(socketPath)
-            throw err("lstat(\(socketPath)) failed: \(String(cString: strerror(e)))")
+            throw Self.err("lstat(\(socketPath)) failed: \(String(cString: strerror(e)))")
         }
 
         // Write daemon metadata into the locked file.
@@ -161,6 +150,29 @@ final class HTTPServer {
 
         DaemonState.shared.setSocket(path: socketPath, inode: UInt64(st.st_ino))
         startSocketMonitor(expectedDev: st.st_dev, expectedIno: st.st_ino)
+    }
+
+    /// The longest time that a helper needs to exit after its `ping` gives a 503: the
+    /// limit of `AppShutdown` (1 s) and its `exit(0)` (0.5 s).
+    static let lockWait: TimeInterval = 2
+
+    /// The lock file with its `flock`. A client can start this helper while the old one
+    /// still exits, so wait for the lock. The lock keeps two helpers off one socket.
+    static func takeLock(_ path: String, wait: TimeInterval = lockWait) throws -> Int32 {
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw err("open(\(path)) failed: \(errnoString())") }
+        let end = HumanActivityMonitor.uptime() + wait
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let e = errno
+            if e == EWOULDBLOCK, HumanActivityMonitor.uptime() < end {
+                usleep(20_000)
+                continue
+            }
+            close(fd)
+            if e == EWOULDBLOCK { throw err("another daemon holds \(path) (flock EWOULDBLOCK)") }
+            throw err("flock(\(path)) failed: \(String(cString: strerror(e)))")
+        }
+        return fd
     }
 
     /// Run the accept loop (blocks the calling thread). Call on a background thread.
@@ -565,10 +577,10 @@ final class HTTPServer {
         }
     }
 
-    private func err(_ message: String) -> NSError {
+    private static func err(_ message: String) -> NSError {
         NSError(domain: "ComputerUseHelper.HTTPServer", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func errnoString() -> String { String(cString: strerror(errno)) }
+    private static func errnoString() -> String { String(cString: strerror(errno)) }
 }

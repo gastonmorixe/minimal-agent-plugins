@@ -57,21 +57,25 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 15
+    static let helperVersion = 16
 
-    /// Side-effect-free `/ping` handler. Safe to call off `HTTPServer.work`
+    /// `/ping` handler. It only notes a live lease, so that also a session shorter than
+    /// one sweep of `LeaseMonitor` counts. Safe to call off `HTTPServer.work`
     /// concurrently with slow captures or AX calls.
-    static func pingResponse() -> (status: Int, json: Any) {
-        let snap = DaemonState.shared.snapshot()
+    static func pingResponse(state: DaemonState = .shared) -> (status: Int, json: Any) {
+        // The client reads each status that is not 200 as "no helper", and starts one.
+        if state.isClosing { return (503, ["error": "the helper stops now"]) }
+        let snap = state.snapshot()
         let leaseCount: Int
         if let sock = snap.socketPath {
             leaseCount = LeaseMonitor.countLiveLeases(
                 leasesDir: Paths.leasesDir(socketPath: sock),
                 pruneStale: false
-            )
+            ) ?? 0
         } else {
             leaseCount = 0
         }
+        if leaseCount > 0 { state.noteLease() }
         var info: [String: Any] = [
             "ok": true,
             "version": version,
