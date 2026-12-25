@@ -25,7 +25,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 
-import { buildHelper, NO_COMPILER_EXIT } from "./build-helper.ts"
+import { buildHelper, NO_COMPILER_EXIT, NO_WINDOW_SERVER_EXIT } from "./build-helper.ts"
 import { HELPER_PROTOCOL, HELPER_VERSION } from "./client.ts"
 import { HELPER_KEY } from "./embedded-helper.ts"
 import * as helperStamp from "./helper-stamp.ts"
@@ -143,6 +143,27 @@ describe("cud build --if-needed", () => {
     expect(errors.join()).toContain("selftest failed (exit 1)")
     expect(snapshot()).toEqual(before)
     expect(readdirSync(join(pkg, "native", "build")).length).toBe(2)
+  })
+
+  test("a self-test with no window server names the cause, and keeps the old binary", async () => {
+    await build()
+    const before = snapshot()
+    sources(HELPER_PROTOCOL, HELPER_VERSION, "// new\n")
+    compiler(NO_WINDOW_SERVER_EXIT)
+    expect(await build()).toBe(1)
+    expect(errors.join()).toContain("selftest failed (this Mac runs with no WindowServer")
+    expect(errors.join()).toContain("MA_COMPILE_NO_HELPER=1")
+    expect(snapshot()).toEqual(before)
+  })
+
+  test("the exit code is the one of the Swift side, and the check comes before the other checks", () => {
+    const src = (name: string) =>
+      readFileSync(join(import.meta.dir, "..", "native", "Sources", name), "utf8")
+    expect(src("WindowServer.swift")).toContain(`exitCode: Int32 = ${NO_WINDOW_SERVER_EXIT}`)
+    const selfTest = src("SelfTest.swift")
+    const gate = selfTest.indexOf("if WindowServer.isAbsent()")
+    expect(gate).toBeGreaterThan(0)
+    expect(gate).toBeLessThan(selfTest.indexOf("inputRouteChecks()"))
   })
 
   test("sources that change during the build give no new binary", async () => {

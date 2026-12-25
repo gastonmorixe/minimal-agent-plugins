@@ -115,6 +115,8 @@ struct InputEffects {
     typealias Reply = (status: Int, json: Any)
     typealias Checkpoint = () -> InputStop?
 
+    /// The 503 when macOS runs with no WindowServer. It comes before all other checks.
+    var windowServer: () -> Reply?
     /// The 403 when Accessibility is absent.
     var accessibility: () -> Reply?
     /// The kill switch and the rate limit.
@@ -156,6 +158,7 @@ struct InputEffects {
     var perform: (_ el: String, _ action: String, Checkpoint) -> [String: Any]
 
     static let live = InputEffects(
+        windowServer: { WindowServer.refusal(absent: WindowServer.isAbsent()) },
         accessibility: { Router.accessibilityError() },
         gate: { Safety.shared.gate(route: $0) },
         disabled: { Safety.shared.disabled ? Safety.shared.disabledMessage() : nil },
@@ -376,6 +379,7 @@ extension Router {
     static func handleInput(_ route: String, _ body: Body, clientGone: @escaping () -> Bool,
                             endsAt: TimeInterval, store: InputSessionStore,
                             effects: InputEffects) -> Reply {
+        if let refused = effects.windowServer() { return refused }
         if let refused = effects.accessibility() { return refused }
         if let blocked = effects.gate(route) { return (429, blocked) }
         // A number that does not fit its native type must not trap the daemon.
@@ -602,6 +606,7 @@ extension Router {
             if let id = body.string("session") { store.end(id: id) }
             return (200, ["ok": true])
         case "begin":
+            if let refused = effects.windowServer() { return refused }
             if let refused = effects.accessibility() { return refused }
             if let message = effects.disabled() { return (429, ["error": message]) }
             switch store.begin(clientGone: clientGone) {

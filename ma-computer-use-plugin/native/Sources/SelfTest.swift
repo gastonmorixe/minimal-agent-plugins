@@ -2,7 +2,8 @@ import ApplicationServices
 import Foundation
 
 /// Offline checks of the pure geometry and retention functions. Run with
-/// `ComputerUseHelper --selftest`. Exit 0 when all checks pass, else 1.
+/// `ComputerUseHelper --selftest`. Exit 0 when all checks pass, 1 when
+/// one fails, and `WindowServer.exitCode` when macOS runs with no WindowServer.
 enum SelfTest {
     private static var passed = 0
     private static var failed: [String] = []
@@ -19,6 +20,15 @@ enum SelfTest {
     }
 
     static func run() -> Int32 {
+        // First, and before the first event: with no window server a later check never returns.
+        windowServerChecks()
+        if WindowServer.isAbsent() {
+            // Never in the form "N/N passed", which a build reads as a pass.
+            print("selftest: stopped, \(WindowServer.message)")
+            for name in failed { print("FAIL: \(name)") }
+            return failed.isEmpty ? WindowServer.exitCode : 1
+        }
+
         // Two displays: main 1512x982 at 0,0 and an external 1920x1080 to the right,
         // plus one display above the main one with a negative y.
         let main = CGRect(x: 0, y: 0, width: 1512, height: 982)
@@ -176,8 +186,8 @@ enum SelfTest {
               "ping gives protocol 3")
         // N1: the client orders helpers by this number, not by the file mtime.
         let helperVersion = (ping.json as? [String: Any])?["helperVersion"] as? Int
-        check(helperVersion == Router.helperVersion && Router.helperVersion == 16,
-              "ping gives helperVersion 16")
+        check(helperVersion == Router.helperVersion && Router.helperVersion == 17,
+              "ping gives helperVersion 17")
         binaryChecks(ping.json as? [String: Any])
 
         let total = passed + failed.count

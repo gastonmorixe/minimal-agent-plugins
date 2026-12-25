@@ -566,6 +566,12 @@ describe("item 9: a wait in a batch", () => {
   })
 })
 
+describe("isInputStop: no_window_server", () => {
+  test("a Mac with no window server cannot get the next input either", () => {
+    expect(isInputStop({ ok: false, code: "no_window_server", error: "x" })).toBe(true)
+  })
+})
+
 describe("T7: isInputStop recognizes client_gone", () => {
   test("client_gone is a stop code", () => {
     expect(isInputStop({ code: "client_gone" })).toBe(true)

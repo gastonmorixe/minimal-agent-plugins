@@ -79,6 +79,8 @@ struct OpenEffects {
         case failed(String)
     }
 
+    /// As `InputEffects.windowServer`.
+    var windowServer: () -> InputEffects.Reply?
     var accessibility: () -> InputEffects.Reply?
     var gate: () -> [String: Any]?
     var disabled: () -> String?
@@ -100,6 +102,7 @@ struct OpenEffects {
 extension Router {
     static func handleOpen(_ body: Body, clientGone: @escaping () -> Bool, endsAt: TimeInterval,
                            store: InputSessionStore, effects: OpenEffects) -> Reply {
+        if let refused = effects.windowServer() { return refused }
         if let refused = effects.accessibility() { return refused }
         if let blocked = effects.gate() { return (429, blocked) }
         let request: OpenRequest
@@ -318,6 +321,7 @@ struct OpenRun {
 
 extension OpenEffects {
     static let live = OpenEffects(
+        windowServer: { WindowServer.refusal(absent: WindowServer.isAbsent()) },
         accessibility: { Router.accessibilityError() },
         gate: { Safety.shared.gate(route: "open") },
         disabled: { Safety.shared.disabled ? Safety.shared.disabledMessage() : nil },

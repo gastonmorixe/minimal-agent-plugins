@@ -57,7 +57,7 @@ enum Router {
     /// clients must get, and bump `HELPER_VERSION` to the same number. It alone
     /// cannot refuse an old helper: the client ignores it when it cannot read
     /// the binary. `protocolVersion` does that.
-    static let helperVersion = 16
+    static let helperVersion = 17
 
     /// `/ping` handler. It only notes a live lease, so that also a session shorter than
     /// one sweep of `LeaseMonitor` counts. Safe to call off `HTTPServer.work`

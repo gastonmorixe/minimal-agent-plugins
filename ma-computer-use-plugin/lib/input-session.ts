@@ -16,8 +16,9 @@ import { errorBody, isErrorBody } from "./render.ts"
 export const END_SESSION_TIMEOUT_MS = 1_000
 
 /**
- * The codes of `InputStop` in HumanActivity.swift that a client can get, and
- * `helper_changed` from {@link helperChanged}.
+ * The codes of `InputStop` in HumanActivity.swift that a client can get,
+ * `helper_changed` from {@link helperChanged}, and `no_window_server` from
+ * WindowServer.swift.
  */
 const STOP_CODES: ReadonlySet<unknown> = new Set([
   "helper_changed",
@@ -27,6 +28,7 @@ const STOP_CODES: ReadonlySet<unknown> = new Set([
   "permission_denied_403",
   "human_detector_unavailable",
   "client_gone",
+  "no_window_server",
 ])
 
 /** True when the helper stopped the input. Do not send the request again. */

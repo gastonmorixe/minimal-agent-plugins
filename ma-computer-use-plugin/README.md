@@ -174,7 +174,7 @@ together when a route or a field changes in a way that an old helper cannot serv
 
 All checkouts and the compiled CLI share one socket. So `ping` also gives
 `helperVersion` (`Router.helperVersion` in Swift, `HELPER_VERSION` in
-`lib/client.ts`, now `16`), and the handler uses these rules in this sequence. Each
+`lib/client.ts`, now `17`), and the handler uses these rules in this sequence. Each
 stop here needs a good binary on the disk:
 
 1. A lower `protocol`, or none: stop the helper and start this one.
@@ -627,8 +627,14 @@ idle. The first call after the tap was off always waits the full 0.4 s. It gives
 | `session_expired`            |    409 | The session of the batch ended (3 s idle, or 35 s total) |
 | `permission_denied_403`      |    403 | No Input Monitoring grant                                |
 | `human_detector_unavailable` |    503 | No watch for the user, a busy helper, or a locked screen |
+| `no_window_server`           |    503 | macOS runs with no WindowServer (see below)              |
 
 Each of these codes stops a `batch`, also with `stopOnError: false`.
+
+On a Mac with no WindowServer process, for example a headless Mac with the service disabled,
+macOS never returns from a call that makes an input event. So the helper refuses each input
+and `open` at once with `no_window_server`, and `--selftest` stops with the exit code 69.
+`cud build` then fails: build the helper on a Mac with a desktop session.
 
 With `yielded_to_human`, `userInput` has the class of your last input: `pointer_move`,
 `click`, `scroll`, `key`, `modifier`, `held` or `unknown`. The error text has it too. It never

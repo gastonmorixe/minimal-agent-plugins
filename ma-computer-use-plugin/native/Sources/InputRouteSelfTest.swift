@@ -23,6 +23,7 @@ final class RouteRig {
     var tap: FakeRouteTap?
     var tapError: HumanActivityError?
     var secure = false
+    var noWindowServer = false
     var trusted = true
     var blocked = false
     var killed = false
@@ -184,6 +185,7 @@ final class RouteRig {
         })
 
     lazy var effects = InputEffects(
+        windowServer: { [unowned self] in WindowServer.refusal(absent: noWindowServer) },
         accessibility: { [unowned self] in trusted ? nil : (403, ["error": "ax"]) },
         gate: { [unowned self] _ in blocked ? ["error": "blocked"] : nil },
         disabled: { [unowned self] in killed ? "killed" : nil },
