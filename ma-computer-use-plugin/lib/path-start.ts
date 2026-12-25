@@ -12,7 +12,10 @@
  * the window that is in front at its start, and this check reads that window.
  *
  * Known limits: it does not know the edge of a panel far from its controls, or a
- * control that has no element in the tree.
+ * control that has no element in the tree. It can refuse a good start on a shape that a
+ * canvas app shows as a button or a link, in a small signature field that has the role of
+ * a control, or where a scroll area hides a control that is still in the tree. The error
+ * gives the way out.
  *
  * @module lib/path-start
  */
@@ -349,6 +352,9 @@ async function readTarget(
   return front ? only(await read({ windowId: front.windowId })) : only(app)
 }
 
+/** What the check did when it cannot tell that all starts are good, for `startCheck`. */
+type SkippedCheck = "did not run" | "saw only a part of the window"
+
 /**
  * Find the strokes that start on a control. It sends one read, or three when windows of
  * the app overlap at a start. It never throws.
@@ -356,18 +362,18 @@ async function readTarget(
  * @param body - The daemon body of the `path`, with its strokes in screen points.
  * @param socketFetch - The transport to the helper.
  * @param signal - The abort signal of the call.
- * @param onSkip - Called when the check could not run.
+ * @param onSkip - Called when the check could not run, or found nothing in a cut tree.
  * @returns The error body, or null when the path can run.
  */
 export async function pathStartError(
   body: Record<string, unknown>,
   socketFetch: SocketFetch,
   signal?: AbortSignal,
-  onSkip?: () => void,
+  onSkip?: (what: SkippedCheck) => void,
 ): Promise<PathStartError | null> {
   const target = await readTarget(body, socketFetch, signal)
   if (!target) {
-    onSkip?.()
+    onSkip?.("did not run")
     return null
   }
   const { tree, complete } = target
@@ -386,7 +392,11 @@ export async function pathStartError(
     if (hit) bad.push({ index, name: hit.name })
   }
   const first = bad[0]
-  if (first === undefined) return null
+  if (first === undefined) {
+    // The part that is missing can have a control at a start.
+    if (!complete) onSkip?.("saw only a part of the window")
+    return null
+  }
 
   // A tree with a missing part can have a control in the area. An open dialog can block
   // the page behind it, or be only a cookie banner: the area is in it only when all starts
@@ -419,16 +429,19 @@ export async function pathStartError(
 export function withPathStart(socketFetch: SocketFetch): SocketFetch {
   return async (route, body, opts) => {
     const isPath = route === "mouse" && body?.op === "path"
-    let skipped = false
-    const onSkip = (): void => {
-      skipped = true
+    let skipped: SkippedCheck | undefined
+    const onSkip = (what: SkippedCheck): void => {
+      skipped = what
     }
     const refused = isPath ? await pathStartError(body, socketFetch, opts?.signal, onSkip) : null
     if (refused) return { status: 409, body: refused }
     const res = await socketFetch(route, body, opts)
     if (!skipped || res.body === null || typeof res.body !== "object") return res
-    const startCheck =
-      "The check for strokes that start on a control did not run. Give `windowId`, and look at a screenshot."
+    const advice =
+      body?.windowId === undefined
+        ? "Give `windowId`, and look at a screenshot."
+        : "Look at a screenshot."
+    const startCheck = `The check for strokes that start on a control ${skipped}. ${advice}`
     return { ...res, body: { ...res.body, startCheck } }
   }
 }

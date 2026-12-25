@@ -10,18 +10,26 @@
 // oxlint-disable-next-line import/no-unassigned-import -- it keeps the tests away from the live helper
 import "../tests-preload.ts"
 
-import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 
 import { leaseDirForSocket } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
-import { dispose, runWithDeps } from "../handlers/computer.ts"
+import { dispose, recoverWithDeps, runWithDeps } from "../handlers/computer.ts"
 
 import { HELPER_PROTOCOL, HELPER_VERSION } from "./client.ts"
-import type { TUIContext, TUIResult } from "./types.ts"
+import type { ToolRecoveryContext, TUIContext, TUIResult } from "./types.ts"
 
 let dir = ""
 let sock = ""
@@ -161,5 +169,69 @@ describe("a call while the helper stops itself", () => {
     h.stopAfterPing()
     expect(await h.call()).toMatchObject({ is_error: false })
     expect(h.seen).toEqual(["ping", "start", "ping", "apps"])
+  })
+})
+
+describe("a lease that this process cannot use", () => {
+  /** The result of one call, with the error text when the call throws. */
+  async function callWith(h: ReturnType<typeof fakeHelper>, mode: number): Promise<TUIResult> {
+    chmodSync(dirname(leaseFile), mode)
+    try {
+      return await h.call().catch((e: unknown) => ({
+        kind: "tool_result",
+        content: `thrown: ${String(e)}`,
+        is_error: true,
+      }))
+    } finally {
+      chmodSync(dirname(leaseFile), 0o755)
+    }
+  }
+
+  for (const [name, mode] of [
+    ["a folder that it cannot search", 0o000],
+    ["a folder that it cannot write to", 0o555],
+  ] as const)
+    test(`${name}: a clear tool error, and no request`, async () => {
+      mkdirSync(dirname(leaseFile))
+      const h = fakeHelper()
+      const r = await callWith(h, mode)
+      const text = r.kind === "tool_result" ? r.content : ""
+      expect(text).not.toContain("thrown")
+      expect(r).toMatchObject({ kind: "tool_result", is_error: true })
+      expect(text).toContain("EACCES")
+      expect(text).toContain(leaseFile)
+      // A ping, or the start of a helper, can come before it.
+      expect(text).toContain("The action was not sent")
+      expect(text).not.toContain("Nothing was sent")
+      expect(h.seen).not.toContain("apps")
+      // With the access back, the next call works.
+      expect(await h.call()).toMatchObject({ is_error: false })
+    })
+
+  test("the recovery gives the same text, and does not throw", async () => {
+    mkdirSync(dirname(leaseFile))
+    chmodSync(dirname(leaseFile), 0o555)
+    try {
+      const r = await recoverWithDeps(
+        {
+          trigger: { type: "tool", name: "Computer", input: { action: "apps" } },
+          infraError: "daemon_unreachable",
+          packageDir: "/pkg",
+        } as unknown as ToolRecoveryContext,
+        {
+          env: { CUD_DIR: dir },
+          extract: () => ({ ok: true, path: "/bin/helper" }),
+          probe: async () => ({
+            kind: "answer",
+            info: { protocol: HELPER_PROTOCOL, helperVersion: HELPER_VERSION, pid: 100 },
+          }),
+        },
+      ).catch((e: unknown) => ({ recovered: true, detail: `thrown: ${String(e)}` }))
+      expect(r.recovered).toBe(false)
+      expect(r.detail).toContain("EACCES")
+      expect(r.detail).toContain(leaseFile)
+    } finally {
+      chmodSync(dirname(leaseFile), 0o755)
+    }
   })
 })

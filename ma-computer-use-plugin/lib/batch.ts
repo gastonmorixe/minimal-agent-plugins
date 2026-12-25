@@ -38,6 +38,7 @@ import {
   type ValidationResult,
   validateToolInput,
 } from "./routes.ts"
+import { settlePlanner, settleSeconds } from "./strokes.ts"
 import type { ToolAttachment } from "./types.ts"
 import { createProgressCheck } from "./wait-progress.ts"
 
@@ -622,7 +623,7 @@ export interface BatchStepSummary {
   held?: unknown[]
   /** The full warning of the helper, because `summary` cuts it. */
   warning?: string
-  /** The check of the starts of a `path` did not run (lib/path-start.ts). */
+  /** The check of the starts of a `path` did not run, or saw only a part (lib/path-start.ts). */
   startCheck?: string
   el?: string
   /** The helper could not check for a password field. The other fields of the body come with it. */
@@ -685,6 +686,24 @@ function errorMessage(e: unknown): string {
 }
 
 /**
+ * The body of a single call. The start of the helper possibly used a part of the time, so
+ * a `path` is planned again for the time that is left. Each other body does not change.
+ *
+ * @param v - The validated input.
+ * @param input - The raw tool input of the same call.
+ * @param leftMs - The time to the end of the call.
+ */
+export function timedBody(
+  v: Extract<ValidationResult, { ok: true }>,
+  input: unknown,
+  leftMs: number,
+): Record<string, unknown> {
+  if (v.route !== "mouse" || v.body.op !== "path") return v.body
+  const timed = validateToolInput(input, {}, settleSeconds(leftMs, false))
+  return timed.ok ? timed.body : v.body
+}
+
+/**
  * Execute a validated `batch` sequence in order, resolving `$prev`/`$N` refs
  * between steps, forwarding screenshot attachments, and stopping on the first
  * error when `stopOnError` is true (the default). Each outcome that is not
@@ -726,6 +745,7 @@ async function runSteps(
   /** A step sent a request, so there can be refs from before the quiet wait. */
   let stepRan = false
   const lastInput = sequence.findLastIndex((step) => isInputRequest(String(step.action)))
+  const settleLimit = settlePlanner(sequence)
 
   const bodyNow = (ok: boolean): BatchBody => ({
     ok,
@@ -770,8 +790,13 @@ async function runSteps(
     const rawAction = typeof rawStep.action === "string" ? rawStep.action : "unknown"
 
     const resolved = resolveStepRefs(rawStep, rawBodies, moved)
+    const left = (deps.deadline ?? Number.POSITIVE_INFINITY) - now()
     const v: ValidationResult = resolved.ok
-      ? validateToolInput(resolved.resolved, deps.paths)
+      ? validateToolInput(
+          resolved.resolved,
+          deps.paths,
+          settleLimit(i, settleSeconds(left, session.isOpen())),
+        )
       : resolved
     if (!v.ok || v.route === "batch") {
       const msg = v.ok

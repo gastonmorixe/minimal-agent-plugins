@@ -33,7 +33,7 @@ import {
 } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
 import { withBadgeStyle } from "../lib/badge-style.ts"
-import { type BatchPartial, executeBatch, executeWait } from "../lib/batch.ts"
+import { type BatchPartial, executeBatch, executeWait, timedBody } from "../lib/batch.ts"
 import {
   ABSENT,
   binaryIdentityOf,
@@ -86,7 +86,12 @@ import {
   summarize,
 } from "../lib/render.ts"
 import { isMutatingRequest, isReadCall, type Route, validateToolInput } from "../lib/routes.ts"
-import { hasFreshLease, releaseSessionLeases, touchSessionLease } from "../lib/session-lease.ts"
+import {
+  hasFreshLease,
+  LeaseFileError,
+  releaseSessionLeases,
+  touchSessionLease,
+} from "../lib/session-lease.ts"
 import { acquireLockWait, SpawnLockBusyError } from "../lib/spawn-lock.ts"
 import type {
   PluginLogger,
@@ -451,6 +456,15 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
   const active: ActiveCall = {}
   try {
     return sealResult(await runCall(ctx, deps, active), ctx.sideband, deps.frameId)
+  } catch (e) {
+    // The lease comes before the action. Only a ping or a start of the helper can come first.
+    if (!(e instanceof LeaseFileError)) throw e
+    return {
+      kind: "tool_result",
+      content: `Computer: ${e.message}`,
+      is_error: true,
+      displayHeader: red("lease file"),
+    }
   } finally {
     active.end?.()
   }
@@ -785,7 +799,8 @@ async function runCall(
 
   let res: { status: number; body: unknown }
   try {
-    res = await socketFetch(v.route, v.body, ctx.abort ? { signal: ctx.abort } : undefined)
+    const body = timedBody(v, trigger.input, deadline - now())
+    res = await socketFetch(v.route, body, ctx.abort ? { signal: ctx.abort } : undefined)
   } catch (e) {
     return requestFailed(e)
   }
@@ -991,6 +1006,9 @@ export async function recoverWithDeps(
     }
 
     return { recovered: false, detail: "restarted daemon did not answer /ping in time" }
+  } catch (e) {
+    if (e instanceof LeaseFileError) return { recovered: false, detail: e.message }
+    throw e
   } finally {
     release()
   }

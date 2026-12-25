@@ -127,6 +127,8 @@ process for all its sessions, so it keeps its lease until the server stops.
    helper sees no lease and stops after 10 s. The next call starts a new one.
 8. The time while the Mac sleeps does not count for the 10 s and the 10 minutes. It counts for
    the 24 hours, because that is the age of a file. There was no test with a real sleep.
+9. If a session cannot read or write its lease file, the action is not sent, and the error has the
+   path and the cause, for example `EACCES`. A ping or a start of the helper can come before it.
 
 Before it stops, the helper releases the mouse button and the keys that it holds. A call that
 comes during the exit gets a new helper. The new helper waits for the lock of the old one,
@@ -298,21 +300,41 @@ Before the first stroke, the plugin reads the controls of the window (`lib/path-
    draws in the focused window, and refuses a start that a different window covers.
 5. The check never stops a drawing because it could not run. Then the result has `startCheck`, for
    example when the app gives no answer in 1 s, or when the starts are in two windows. A `batch` has
-   one read only, so there it also comes when windows of the app overlap at a start.
+   one read only, so there it also comes when windows of the app overlap at a start. It also comes
+   when the tree was cut and no bad start was found.
 6. It does not find a panel or a button that is not in the Accessibility tree, or a popover
    above a dialog when it is smaller than 100 x 100 or has no dialog role.
+7. It can refuse a good start: on a shape that a canvas app shows as a button or a link, in a small
+   signature field with the role of a control, or where a scroll area hides a control that is still
+   in the tree. Then use the operations of rule 3.
 
-The plugin also adds small steps of 1 or 2 points (`SETTLE_STEPS`), because a drawing app that smooths
-the pointer cuts ends and corners: 9 at the end of each stroke, and 3 at each corner of 45 degrees or
-more. They get the 8 ms pause. When the time plan is more than 20 s, corners get no steps, and then
-ends get none.
+The plugin also adds small steps, because a drawing app that smooths the pointer cuts ends and corners:
+
+1. The end of each stroke gets 9 steps of 1 or 2 points (`SETTLE_STEPS`), with the 8 ms pause.
+2. A corner of 45 degrees or more gets 8 slow points (`SLOW_CORNER_STEPS`), 1 pixel back and to the
+   corner again, with the 20 ms pause. This adds about 0.18 s for each corner (calculated). With
+   `curve: true`, it gets 3 fast steps.
+3. The end of a closed shape is a corner too, when the gap to its start is 8 points or less. Its 8
+   slow points replace the 9 steps, and the last point stays the same.
+4. When the time plan is more than 20 s, a corner gets 6 slow points, then 3 fast steps, then none.
+   After that, ends get none. All `path` steps of one `batch` share the 20 s. A path that needs less
+   gives the rest to the others.
+5. A slow start of the helper, or slow steps before the `path`, make this time shorter. An `open` or
+   a `wait` between two paths counts with its full time limit, and a `find` or a `snapshot` with 8 s.
+   Known limit: a slow `activate` or `screenshot`, or a `json` `snapshot` of more than 8 s, between
+   two paths can still give `path_too_long_for_time` for the second path.
+6. Known limit: the plan keeps 4 s for the start check and to activate the app, but the helper permits
+   8 s to activate, so after slow steps a `path` can get this error before its first stroke.
+
+The slow corners have no live test.
 
 Known limits: the helper checks only the first point of a stroke for a cover or a password field,
 so start with a small call and look at a screenshot.
 
 The pause after each given point is 20 ms (`InputService.pathPointPause`), more than one frame at
-60 Hz. The pause after a point that `curve` adds is 8 ms (`curvePointPause`), because a lost one
-changes the line by a small distance only. So 60 strokes of 12 points take about 14.3 s of
+60 Hz. A slow point at a corner has the same pause. The pause after a point that `curve` adds, or
+after a fast step, is 8 ms (`curvePointPause`), because a lost one changes the line by a small
+distance only. So 60 strokes of 12 points take about 14.3 s of
 pauses, and the time plan needs 17.4 s (calculated). For a live test, `CUD_PATH_PAUSE_MS` (8 to
 50) changes the first pause, only in a helper with its own `CUD_SOCK`.
 

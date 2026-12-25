@@ -26,7 +26,7 @@ export const PATH_ONLY_FIELDS = ["strokes", "box", "view", "curve"] as const
 /**
  * The distances back from a point, in screen points, so that a drawing app with
  * smoothing gets to it. The last one is 0, so that the line ends at its point. A corner
- * gets these steps one time.
+ * gets these steps one time when there is no time for {@link SLOW_CORNER_STEPS}.
  */
 export const SETTLE_STEPS: readonly number[] = [2, 1, 0]
 
@@ -34,11 +34,34 @@ export const SETTLE_STEPS: readonly number[] = [2, 1, 0]
 export const END_ROUNDS = 3
 
 /**
+ * The counts of slow points at a sharp corner: the first one that the time permits. They
+ * go 1 pixel back and to the corner again, and each one has the long pause. Excalidraw
+ * keeps one move for each frame, drops an equal one, and goes half of the way to it. So
+ * a pause alone does nothing, and fast points are lost. Each count is even, so that the
+ * last point is the corner.
+ */
+export const SLOW_CORNER_STEPS: readonly number[] = [8, 6]
+
+/**
  * The most planned time of a `path` with the small steps, in seconds. A longer plan gets
- * fewer steps. The helper has 30 s, less 1 s of margin, less 5 s or less for a quiet
- * user, and less the time to activate the app.
+ * fewer steps. It is the 30 s of a request, less the two reserves below. All paths of a
+ * `batch` share this time: see {@link settlePlanner}.
  */
 export const MAX_SETTLED_SECONDS = 20
+
+/**
+ * The time that a `path` needs before its first stroke, and that its plan does not have:
+ * 1 s of margin of the helper, and 4 s for the check of the starts and to activate the app.
+ * The helper permits 8 s to activate (`activateBudget`). A reserve for that costs corners
+ * in each usual call.
+ */
+const PATH_RESERVE_SECONDS = 5
+
+/** The longest wait of the helper for a quiet user. A batch has it one time only. */
+const QUIET_WAIT_SECONDS = 5
+
+/** The largest gap between the start and the end of a closed shape: the limit of Excalidraw. */
+const CLOSED_GAP = 8
 
 /** The times of `PathPlan` and `InputService` in the helper, in seconds. A test compares them. */
 export const HELPER_TIMES = {
@@ -62,7 +85,9 @@ interface Mapping {
 
 /**
  * The result of {@link preparePath}. `given` has, for each stroke, the indexes of the
- * points that the model gave. It is absent when the curve added no point.
+ * points with the long pause: those of the model, and the slow points at a corner. The
+ * others come from the curve or are fast small steps. It is absent when all points have
+ * the long pause.
  * `noTarget` has the strokes in screen points when only the target is missing.
  */
 export type PathResult =
@@ -135,7 +160,7 @@ function controlPoint(before: Point, p: Point, next: Point): Point {
   return [at(0), at(1)]
 }
 
-/** The points of one stroke, and the indexes of those that the model gave. */
+/** The points of one stroke, and the indexes of those with the long pause. */
 interface Line {
   points: Point[]
   given: number[]
@@ -193,27 +218,62 @@ function distanceFromLine(c: Point, p: Point, q: Point): number {
   return Math.abs(dx * (c[1] - p[1]) - dy * (c[0] - p[0])) / Math.hypot(dx, dy)
 }
 
+/** The small steps at a sharp corner: a count of slow points, or {@link SETTLE_STEPS}, or none. */
+type CornerSteps = number | "fast" | "none"
+
+const samePoint = (p: Point, q: Point): boolean => p[0] === q[0] && p[1] === q[1]
+
+/** The vector from `p` to `q`. */
+const vector = (p: Point, q: Point): Point => [q[0] - p[0], q[1] - p[1]]
+
+/** True when a line that comes from `back` and goes to `on` turns 45 degrees or more. */
+const isCorner = (back: Point, on: Point): boolean =>
+  back[0] * on[0] + back[1] * on[1] > -Math.SQRT1_2 * Math.hypot(...back) * Math.hypot(...on)
+
+/** The vector of the first line of a closed shape. Undefined: the stroke is not closed. */
+function closedStart(points: readonly Point[]): Point | undefined {
+  const [start, end] = [points[0], points.at(-1)]
+  if (!start || !end || points.length < 4) return undefined
+  if (Math.hypot(...vector(start, end)) > CLOSED_GAP) return undefined
+  const second = points.find((p) => !samePoint(p, start))
+  return second && vector(start, second)
+}
+
 /**
  * Add small steps at the end of a stroke, and with `corners` also at each sharp
  * corner. A drawing app that smooths the pointer moves only a part of the way to each
  * new point. With no such steps, it cuts the end of the line and the corners.
- * `given` stays the points of the model, so the steps get the short pause.
+ * Only the slow points of a corner go into `given`, so the other steps get the short pause.
+ * The end of a closed shape is a corner too. Its slow points replace the steps of the end:
+ * they are on the last line and stop on its end, so the shape and its gap stay the same.
  */
-function settled(line: Line, corners: boolean): Line {
+function settled(line: Line, corners: CornerSteps): Line {
+  const own = new Set(line.given)
   const points: Point[] = []
-  const at: number[] = []
+  const given: number[] = []
+  /** The nearest different point before the present one. */
+  let before: Point | undefined
   for (const [i, p] of line.points.entries()) {
-    at.push(points.push(p) - 1)
-    const before = line.points[i - 1]
+    const at = points.push(p) - 1
+    if (own.has(i)) given.push(at)
     const after = line.points[i + 1]
-    if (before === undefined || (after !== undefined && !corners)) continue
-    const [bx, by] = [before[0] - p[0], before[1] - p[1]]
+    // Only the last one of equal points gets the steps.
+    if (after !== undefined && samePoint(p, after)) continue
+    const from = before
+    before = p
+    if (from === undefined || (after !== undefined && corners === "none")) continue
+    const [bx, by] = vector(p, from)
     const back = Math.hypot(bx, by)
-    if (back === 0) continue
-    if (after !== undefined) {
-      const [ax, ay] = [after[0] - p[0], after[1] - p[1]]
-      // A turn of less than 45 degrees is not a corner.
-      if (bx * ax + by * ay <= -Math.SQRT1_2 * back * Math.hypot(ax, ay)) continue
+    const on = after === undefined ? closedStart(line.points) : vector(p, after)
+    const sharp = on !== undefined && isCorner([bx, by], on)
+    if (after !== undefined && !sharp) continue
+    if (sharp && typeof corners === "number") {
+      // 1 full pixel on x or y. An app can use whole pixels only, and with less on both,
+      // the point can be equal to the corner there, and Excalidraw drops it.
+      const part = Math.min(1, 1 / Math.max(Math.abs(bx), Math.abs(by)))
+      const near: Point = [p[0] + bx * part, p[1] + by * part]
+      for (let k = 0; k < corners; k++) given.push(points.push(k % 2 === 0 ? near : p) - 1)
+      continue
     }
     const rounds = after === undefined ? END_ROUNDS : 1
     for (let k = 0; k < rounds * SETTLE_STEPS.length; k++) {
@@ -221,7 +281,7 @@ function settled(line: Line, corners: boolean): Line {
       points.push([p[0] + bx * part, p[1] + by * part])
     }
   }
-  return { points, given: line.given.map((i) => at[i] as number) }
+  return { points, given }
 }
 
 /** The planned seconds of one stroke: `PathPlan` in PathInput.swift. */
@@ -240,7 +300,7 @@ function strokeSeconds(count: number, given: number): number {
  * for each stroke more than the plan of the helper.
  *
  * @param strokes - The flat strokes.
- * @param given - The indexes of the points of the model. Undefined: all points.
+ * @param given - The indexes of the points with the long pause. Undefined: all points.
  */
 export function pathSeconds(strokes: readonly number[][], given?: readonly number[][]): number {
   return strokes.reduce((sum, s, i) => {
@@ -249,27 +309,29 @@ export function pathSeconds(strokes: readonly number[][], given?: readonly numbe
   }, 0)
 }
 
-/** Add the small steps that the time permits: at ends and corners, at ends, or none. */
-function withSettle(lines: readonly Line[]): readonly Line[] {
-  for (const corners of [true, false]) {
-    const all = lines.map((line) => settled(line, corners))
-    const seconds = all.reduce((sum, l) => sum + strokeSeconds(l.points.length, l.given.length), 0)
-    if (seconds <= MAX_SETTLED_SECONDS) return all
-  }
-  return lines
+/** The planned seconds of all the lines. */
+const linesSeconds = (lines: readonly Line[]): number =>
+  lines.reduce((sum, l) => sum + strokeSeconds(l.points.length, l.given.length), 0)
+
+/**
+ * The lines with each level of small steps, from the most time to the least: slow or fast
+ * ones at the corners, only those at the ends, and none. A smooth curve has the fast ones
+ * in place of the slow ones.
+ */
+function settleLevels(lines: readonly Line[], smooth: boolean): ReadonlyArray<readonly Line[]> {
+  const corners: CornerSteps[] = [...SLOW_CORNER_STEPS, "fast", "none"]
+  const levels = corners.map((c) => (smooth && typeof c === "number" ? "fast" : c))
+  return [...levels.map((c) => lines.map((line) => settled(line, c))), lines]
 }
 
 /** Two decimals are sufficient for a screen point, and the request stays small. */
 const round = (n: number): number => Math.round(n * 100) / 100
 
-/**
- * Check the body of a `path`, and calculate its strokes in screen points.
- *
- * @param body - The tool input, without `action`.
- * @returns The flat strokes for the helper, or the error text.
- */
-export function preparePath(body: Record<string, unknown>): PathResult {
-  const failed = (text: string): PathResult => ({ ok: false, error: `mouse path: ${text}` })
+/** Check the body of a `path`, and map its strokes to the screen, with the curve. */
+function linesOf(
+  body: Record<string, unknown>,
+): { ok: true; lines: Line[] } | { ok: false; error: string } {
+  const failed = (text: string) => ({ ok: false as const, error: `mouse path: ${text}` })
   const { strokes, view, box, curve, button } = body
   const other = ["el", "bundleId"].find((k) => body[k] !== undefined)
   if (other !== undefined) return failed(`'${other}' is not a target here. Use windowId or pid.`)
@@ -304,7 +366,122 @@ export function preparePath(body: Record<string, unknown>): PathResult {
     // A curve can go a small distance past its points.
     lines.push(mapping ? { ...line, points: line.points.map(mapping.keep) } : line)
   }
-  const all = withSettle(lines)
+  return { ok: true, lines }
+}
+
+/**
+ * The planned seconds that a `path` can use when it starts now. It can be less than 0.
+ *
+ * @param leftMs - The time to the end of the call. The session of the helper ends later.
+ * @param quiet - The helper waited for a quiet user before, in the session of the batch.
+ */
+export function settleSeconds(leftMs: number, quiet: boolean): number {
+  const reserve = PATH_RESERVE_SECONDS + (quiet ? 0 : QUIET_WAIT_SECONDS)
+  return Math.min(MAX_SETTLED_SECONDS, leftMs / 1000 - reserve)
+}
+
+/**
+ * Select a level of {@link settleLevels} for each path, so that all together stay in
+ * `limit` seconds: the best level that all can have, and then a better one for each path
+ * that has the time. When no level fits, each path has only its own points.
+ */
+function shareLevels(paths: ReadonlyArray<readonly number[]>, limit: number): number[] {
+  const last = (paths[0]?.length ?? 1) - 1
+  const at = (path: number, level: number): number => paths[path]?.[level] ?? 0
+  const sum = (level: number): number => paths.reduce((s, _, i) => s + at(i, level), 0)
+  let common = 0
+  while (common < last && sum(common) > limit) common++
+  const levels = paths.map(() => common)
+  let used = sum(common)
+  for (let raised = true; raised; ) {
+    raised = false
+    for (const [i, level] of levels.entries()) {
+      const next = used - at(i, level) + at(i, level - 1)
+      if (level === 0 || next > limit) continue
+      levels[i] = level - 1
+      used = next
+      raised = true
+    }
+  }
+  return levels
+}
+
+/**
+ * The time limits of the slow steps, in ms. For `open` and `wait` it is the default. For
+ * `find` and the compact `snapshot` it is `shortWalkBudget` in AXService.swift, and a late
+ * read can add some seconds. A `json` snapshot can take longer: it has no such limit.
+ */
+const SLOW_STEP_MS: ReadonlyMap<unknown, number> = new Map([
+  ["open", 10_000],
+  ["wait", 5_000],
+  ["find", 8_000],
+  ["snapshot", 8_000],
+])
+
+/** The planned time of one step that is not a stroke: its own limit, or the start check. */
+function stepSeconds(step: Record<string, unknown>): number {
+  const { action, op, timeoutMs } = step
+  const limit = SLOW_STEP_MS.get(action)
+  if (limit === undefined) return op === "path" ? 1 : 0
+  // The other steps do not read `timeoutMs`.
+  const own = (action === "open" || action === "wait") && typeof timeoutMs === "number"
+  return (own ? timeoutMs : limit) / 1000
+}
+
+/**
+ * Plan the small steps of all paths in a `batch`: together they stay in
+ * {@link MAX_SETTLED_SECONDS} and in the time that is left. Ask for each path directly
+ * before it starts, because the steps before it can be slow. A path gets slow corners only
+ * when each step of {@link SLOW_STEP_MS} up to the last path can also use its full time.
+ *
+ * @param steps - The steps of the batch, as the model gave them.
+ * @returns The limit for {@link preparePath} of the step at `index`, from the result of
+ *   {@link settleSeconds}. Undefined: not a path, or a path with an error.
+ */
+export function settlePlanner(
+  steps: ReadonlyArray<Record<string, unknown>>,
+): (index: number, seconds: number) => number | undefined {
+  const plans = steps.map((step) => {
+    if (step.action !== "mouse" || step.op !== "path") return undefined
+    // A null field counts as absent, as in `validateToolInput`.
+    const body = Object.fromEntries(Object.entries(step).filter(([, v]) => v !== null))
+    const got = linesOf(body)
+    return got.ok ? settleLevels(got.lines, body.curve === true).map(linesSeconds) : undefined
+  })
+  const end = plans.findLastIndex((p) => p !== undefined) + 1
+  /** The level with no slow corners. */
+  const fast = SLOW_CORNER_STEPS.length
+  let used = 0
+  return (index, seconds) => {
+    const own = plans[index]
+    if (own === undefined) return undefined
+    const open = plans.slice(index).filter((p) => p !== undefined)
+    const later = steps.slice(index + 1, end).reduce((sum, s) => sum + stepSeconds(s), 0)
+    const levelFor = (left: number): number =>
+      shareLevels(open, Math.min(left, MAX_SETTLED_SECONDS - used))[0] ?? 0
+    // The later steps can be faster than their limit, so they take only the slow corners.
+    const level = Math.max(levelFor(seconds), Math.min(fast, levelFor(seconds - later)))
+    const limit = own[level] ?? 0
+    used += limit
+    return limit
+  }
+}
+
+/**
+ * Check the body of a `path`, and calculate its strokes in screen points.
+ *
+ * @param body - The tool input, without `action`.
+ * @param limit - The most planned seconds with the small steps.
+ * @returns The flat strokes for the helper, or the error text.
+ */
+export function preparePath(
+  body: Record<string, unknown>,
+  limit: number = MAX_SETTLED_SECONDS,
+): PathResult {
+  const got = linesOf(body)
+  if (!got.ok) return got
+  const levels = settleLevels(got.lines, body.curve === true)
+  const all = levels.find((lines) => linesSeconds(lines) <= limit) ?? got.lines
   const out = all.map((l) => l.points.flatMap(([x, y]) => [round(x), round(y)]))
   const added = all.some((l) => l.given.length < l.points.length)
   // Last, so that the model gets each other error first, and the points are known here.

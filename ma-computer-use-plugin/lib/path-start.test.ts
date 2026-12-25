@@ -495,6 +495,35 @@ test("a check that did not run is in the result", async () => {
   expect(r.body).toMatchObject({ ok: true, startCheck: expect.stringContaining("did not run") })
 })
 
+describe("the text of startCheck", () => {
+  const path = (target: Record<string, unknown>) => ({ op: "path", strokes: [FREE], ...target })
+  const textOf = async (socketFetch: SocketFetch, target: Record<string, unknown>) => {
+    const r = await withPathStart(socketFetch)("mouse", path(target))
+    return (r.body as { startCheck?: string }).startCheck
+  }
+  const failed: SocketFetch = async (route) => {
+    if (route === "snapshot") throw new Error("no answer")
+    return { status: 200, body: { ok: true } }
+  }
+
+  test("a cut tree with no bad start tells that the check saw only a part", async () => {
+    const cut = helper(EXCALIDRAW, { truncated: true })
+    expect(await textOf(cut.socketFetch, { windowId: 7 })).toContain("only a part of the window")
+    expect(cut.calls.map((c) => c.route)).toEqual(["snapshot", "mouse"])
+    // A full tree gives no text, and a bad start in a cut tree is still refused.
+    expect(await textOf(helper(EXCALIDRAW).socketFetch, { windowId: 7 })).toBeUndefined()
+    expect(await check([[500, 400, 600, 600]], EXCALIDRAW, { truncated: true })).not.toBeNull()
+  })
+
+  test("it asks for windowId only when the call has none", async () => {
+    expect(await textOf(failed, { pid: 5 })).toContain("Give `windowId`")
+    const text = await textOf(failed, { windowId: 7 })
+    expect(text).toContain("did not run")
+    expect(text).toContain("screenshot")
+    expect(text).not.toContain("windowId")
+  })
+})
+
 describe("the calls to the helper", () => {
   const INPUT = { action: "mouse", op: "path", windowId: 7, strokes: [[500, 400, 600, 600]] }
 
@@ -552,6 +581,15 @@ describe("the calls to the helper", () => {
       isError: true,
       body: { completed: 2, last: { code: "path_starts_on_control" } },
     })
+    expect(h.calls.map((c) => c.route)).toEqual(["key", "snapshot"])
+  })
+
+  test("the handler does the check in a batch too, and sends no stroke", async () => {
+    const h = helper(EXCALIDRAW)
+    const sequence = [{ action: "key", key: "p" }, INPUT, { action: "apps" }]
+    const r = await run({ action: "batch", sequence }, withFakeInputSession(h.socketFetch))
+    expect(r.is_error).toBe(true)
+    expect(r.content).toContain("path_starts_on_control")
     expect(h.calls.map((c) => c.route)).toEqual(["key", "snapshot"])
   })
 })

@@ -408,8 +408,13 @@ function actionHint(action: string): string {
  *
  * @param input - The raw tool input.
  * @param paths - The agent cwd and home, to make `outputDir` absolute.
+ * @param settleLimit - For a `path`: the most planned seconds with its small steps.
  */
-export function validateToolInput(input: unknown, paths: PathContext = {}): ValidationResult {
+export function validateToolInput(
+  input: unknown,
+  paths: PathContext = {},
+  settleLimit?: number,
+): ValidationResult {
   if (!input || typeof input !== "object") return { ok: false, error: "input must be an object" }
   const o = withMouseClick(input as Record<string, unknown>)
   const action = o.action
@@ -557,12 +562,12 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
       if (op === "drag" && (!NUM(body.toX) || !NUM(body.toY)))
         return { ok: false, error: "mouse drag requires numeric toX and toY" }
       if (op === "path") {
-        const path = preparePath(body)
+        const path = preparePath(body, settleLimit)
         if (!path.ok) return path
         // The helper gets only screen points.
         for (const field of PATH_ONLY_FIELDS) delete body[field]
         body.strokes = path.strokes
-        // The helper gives these points more time than the points of the curve.
+        // The helper gives these points more time than the other ones.
         delete body.given
         if (path.given) body.given = path.given
       }
