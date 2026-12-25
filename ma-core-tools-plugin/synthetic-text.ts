@@ -265,13 +265,14 @@ function globSkippedDirs(facts: SyntheticFacts): string {
 
 // --- tool_text.Read media texts (core media/PROMPTS.ts, read-file part) ---
 
-/** The scale of an image with hints. "" for each other image, and with an old core. */
+/** What to do with the scale of an image with hints. "" for each other image, and with an old core. */
 function scaleText(facts: SyntheticFacts): string {
   const proved = optBool(facts, "scaleProved")
   if (proved === undefined) return ""
   const scale = optNum(facts, "scale")
-  if (scale === undefined) return ", no proved scale"
-  return `, scale=${scale} points for each pixel${proved ? "" : " (not proved for this model)"}`
+  if (scale === undefined) return ". No scale: do not calculate click positions from this image."
+  const doubt = proved ? "" : " (can be wrong for this model: check the first click)"
+  return `. To get points, multiply each pixel position by ${scale}${doubt}.`
 }
 
 function imageSummary(facts: SyntheticFacts): string {

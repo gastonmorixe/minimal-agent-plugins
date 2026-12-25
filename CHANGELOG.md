@@ -64,8 +64,9 @@ The `Computer` changes below are tested offline. An entry says when a live test 
   with hints. No tool gives hints yet, so pictures of the computer use plugin that are larger
   than the seen size still have wrong coordinates (a later change).
 - `08:55:00 -0500` **The text of an image with hints gives its scale** (`ma-core-tools-plugin`).
-  The line ends with `scale=0.65934 points for each pixel`, with `(not proved for this model)`
-  after it, or with `no proved scale`. The text of each other image does not change.
+  The line says what to do: `To get points, multiply each pixel position by 0.65934.` When the
+  scale is not proved, `(can be wrong for this model: check the first click)` comes before the
+  period. With no scale, the line says `No scale: do not calculate click positions from this image.` The text of each other image does not change.
 - `21:55:53 -0500` **Voice input rules: small corrections** (`ma-voice-plugin`). While
   work runs or waits, the agent name joined to a word by a hyphen ("Tyler-stop") is a
   stop. A sentence with a wrong start time is not sent. After speech, `Read` also refuses
