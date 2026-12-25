@@ -318,13 +318,17 @@ The plugin also adds small steps, because a drawing app that smooths the pointer
    slow points replace the 9 steps, and the last point stays the same.
 4. When the time plan is more than 20 s, a corner gets 6 slow points, then 3 fast steps, then none.
    After that, ends get none. All `path` steps of one `batch` share the 20 s. A path that needs less
-   gives the rest to the others.
+   gives the rest to the others. So does a path that drew nothing (`stopOnError: false`), if all
+   later steps still fit.
 5. A slow start of the helper, or slow steps before the `path`, make this time shorter. An `open` or
    a `wait` between two paths counts with its full time limit, and a `find` or a `snapshot` with 8 s.
-   Known limit: a slow `activate` or `screenshot`, or a `json` `snapshot` of more than 8 s, between
-   two paths can still give `path_too_long_for_time` for the second path.
+   A `type` counts with the time of its characters, and a `key` with its `holdMs`. Known limit: each
+   other slow step between two paths can still give `path_too_long_for_time` for the second path,
+   for example `activate`, `screenshot`, `perform`, `setValue` or a click that must activate its app.
+   So can a `find` or a `snapshot` of more than 8 s: `json`, or each one in a very slow app.
 6. Known limit: the plan keeps 4 s for the start check and to activate the app, but the helper permits
-   8 s to activate, so after slow steps a `path` can get this error before its first stroke.
+   8 s to activate. So a long `path` can get this error before its first stroke when the quiet wait
+   and the activation are slow, also with no slow step before it.
 
 The slow corners have no live test.
 

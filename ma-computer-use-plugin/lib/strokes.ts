@@ -418,28 +418,56 @@ const SLOW_STEP_MS: ReadonlyMap<unknown, number> = new Map([
   ["snapshot", 8_000],
 ])
 
-/** The planned time of one step that is not a stroke: its own limit, or the start check. */
+/** The wait and the check of the focus before a `type` or a `key`, and after a Return or a Tab. */
+const FOCUS_SECONDS = 0.1
+
+/** The time between the key down and the key up with no `holdMs`: `keyGapMs` in the helper. */
+const KEY_GAP_SECONDS = 0.02
+
+/**
+ * A high estimate for a `type`, from `charactersThatFit` in InputService.swift: 4 ms for
+ * each character, and a focus check of 20 ms after 25 of them. In the 0.5 s after the start,
+ * a Return or a Tab, each character has a check of 3 ms, 0.21 s maximum in total. It is too
+ * low after a click on a password field: the helper then checks each character for up to 5 s.
+ */
+function typeSeconds(text: string): number {
+  const controls = text.match(/\r\n|[\r\n\t]/g)?.length ?? 0
+  const checked = Math.min(text.length * 0.007, text.length * 0.0048 + (controls + 1) * 0.21)
+  return checked + controls * (KEY_GAP_SECONDS + FOCUS_SECONDS)
+}
+
+/**
+ * The planned time of one step that is not a stroke: its own limit, or the start check. 0 for
+ * a step whose time is not known here, for example `activate`, `perform` and `setValue`.
+ */
 function stepSeconds(step: Record<string, unknown>): number {
-  const { action, op, timeoutMs } = step
+  const { action, op, timeoutMs, text, holdMs } = step
+  if (action === "type") return FOCUS_SECONDS + (typeof text === "string" ? typeSeconds(text) : 0)
+  if (action === "key" || action === "keypress")
+    return FOCUS_SECONDS + Math.max(KEY_GAP_SECONDS, typeof holdMs === "number" ? holdMs / 1000 : 0)
   const limit = SLOW_STEP_MS.get(action)
   if (limit === undefined) return op === "path" ? 1 : 0
   // The other steps do not read `timeoutMs`.
   const own = (action === "open" || action === "wait") && typeof timeoutMs === "number"
-  return (own ? timeoutMs : limit) / 1000
+  // A step with a negative limit is refused, so it must not give time to the others.
+  return Math.max(0, own ? timeoutMs : limit) / 1000
 }
 
 /**
  * Plan the small steps of all paths in a `batch`: together they stay in
  * {@link MAX_SETTLED_SECONDS} and in the time that is left. Ask for each path directly
  * before it starts, because the steps before it can be slow. A path gets slow corners only
- * when each step of {@link SLOW_STEP_MS} up to the last path can also use its full time.
+ * when each step up to the last path can also use its full time: see {@link stepSeconds}.
  *
  * @param steps - The steps of the batch, as the model gave them.
+ * @param undrawn - The indexes of the paths that drew nothing. The caller adds them, and the
+ *   other paths then get their time, if all later steps still fit.
  * @returns The limit for {@link preparePath} of the step at `index`, from the result of
  *   {@link settleSeconds}. Undefined: not a path, or a path with an error.
  */
 export function settlePlanner(
   steps: ReadonlyArray<Record<string, unknown>>,
+  undrawn: ReadonlySet<number> = new Set(),
 ): (index: number, seconds: number) => number | undefined {
   const plans = steps.map((step) => {
     if (step.action !== "mouse" || step.op !== "path") return undefined
@@ -451,18 +479,26 @@ export function settlePlanner(
   const end = plans.findLastIndex((p) => p !== undefined) + 1
   /** The level with no slow corners. */
   const fast = SLOW_CORNER_STEPS.length
-  let used = 0
+  /** The planned seconds of each path that started. */
+  const started = new Map<number, number>()
   return (index, seconds) => {
     const own = plans[index]
     if (own === undefined) return undefined
+    let [used, drawn] = [0, 0]
+    for (const [i, planned] of started) {
+      used += planned
+      if (!undrawn.has(i)) drawn += planned
+    }
     const open = plans.slice(index).filter((p) => p !== undefined)
     const later = steps.slice(index + 1, end).reduce((sum, s) => sum + stepSeconds(s), 0)
-    const levelFor = (left: number): number =>
-      shareLevels(open, Math.min(left, MAX_SETTLED_SECONDS - used))[0] ?? 0
+    const levelFor = (left: number, before: number): number =>
+      shareLevels(open, Math.min(left, MAX_SETTLED_SECONDS - before))[0] ?? 0
     // The later steps can be faster than their limit, so they take only the slow corners.
-    const level = Math.max(levelFor(seconds), Math.min(fast, levelFor(seconds - later)))
+    const usual = Math.max(levelFor(seconds, used), Math.min(fast, levelFor(seconds - later, used)))
+    // The time of a path that drew nothing adds steps only when all later steps still fit.
+    const level = Math.min(usual, levelFor(seconds - later, drawn))
     const limit = own[level] ?? 0
-    used += limit
+    started.set(index, limit)
     return limit
   }
 }

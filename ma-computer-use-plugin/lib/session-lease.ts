@@ -33,7 +33,7 @@ export class LeaseFileError extends Error {
     const dir = leaseDirForSocket(sock)
     const code = (cause as NodeJS.ErrnoException).code ?? String(cause)
     super(
-      `cannot use the lease file ${join(dir, String(process.pid))} (${code}). The action was not sent. Make sure that you can read and write the folder ${dir}, then try again.`,
+      `cannot use the lease file ${join(dir, String(process.pid))} (${code}). Make sure that you can read and write the folder ${dir}, then try again.`,
       { cause },
     )
     this.name = "LeaseFileError"

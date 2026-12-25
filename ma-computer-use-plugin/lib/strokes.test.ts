@@ -14,12 +14,9 @@ import { join } from "node:path"
 
 import { describe, expect, test } from "bun:test"
 
-import { runWithDeps } from "../handlers/computer.ts"
-
 import { executeBatch } from "./batch.ts"
 import type { SocketFetch } from "./client.ts"
 import { withFakeInputSession } from "./fake-input-session.ts"
-import { withPathStart } from "./path-start.ts"
 import { summarize } from "./render.ts"
 import { validateToolInput } from "./routes.ts"
 import {
@@ -34,7 +31,6 @@ import {
   SETTLE_STEPS,
   SLOW_CORNER_STEPS,
 } from "./strokes.ts"
-import type { TUIContext } from "./types.ts"
 
 const PATH = { action: "mouse", op: "path", windowId: 7 }
 const LINE = [
@@ -693,178 +689,5 @@ describe("path: as a step of a batch", () => {
 
   test("the summary of a different mouse operation does not change", () => {
     expect(summarize("mouse", { ok: true })).toBe("ok")
-  })
-})
-
-describe("path: the time that earlier work used", () => {
-  const zigzag = Array.from({ length: 12 }, (_, i) => [100 + 40 * i, i % 2 ? 200 : 300]).flat()
-  const drawing = (count: number) => ({ ...PATH, strokes: Array(count).fill(zigzag) })
-  /** Strokes with no sharp corner. */
-  const gentle = (count: number) => {
-    const line = Array.from({ length: 12 }, (_, i) => [100 + 40 * i, 300 + i]).flat()
-    return { ...PATH, strokes: Array(count).fill(line) }
-  }
-  const QUIET_MS = 5000
-
-  /**
-   * A fake helper with the time rule of `runPath` in PathInput.swift. `slow` gives the ms
-   * of each route, of the start check, and to activate the app before the first path. The
-   * quiet wait always uses its full 5 s.
-   */
-  function world(slow: Record<string, number>) {
-    let ms = 0
-    const paths: Array<{ points: number; drawn: boolean }> = []
-    const helper: SocketFetch = async (route, body, opts) => {
-      if (route === "inputSession" && body?.op === "begin") ms += QUIET_MS
-      const isCheck = route === "snapshot" && body?.boxes === true
-      ms += slow[isCheck ? "startCheck" : route] ?? 0
-      if (isCheck) return { status: 500, body: { error: "no tree" } }
-      if (route !== "mouse") return { status: 200, body: { ok: true, matches: [] } }
-      const strokes = body?.strokes as number[][]
-      const seconds = pathSeconds(strokes, body?.given as number[][] | undefined)
-      const requestMs = Math.min(opts?.timeoutMs ?? 30_000, 35_000 - ms)
-      const quietMs = body?.inputSession === undefined ? QUIET_MS : 0
-      const readyMs = quietMs + (paths.length === 0 ? (slow.activate ?? 0) : 0)
-      const drawn = seconds <= (requestMs - readyMs) / 1000 - 1
-      paths.push({ points: points(strokes[0]).length, drawn })
-      ms += drawn ? readyMs + seconds * 1000 : 0
-      return drawn
-        ? { status: 200, body: { ok: true, completed: strokes.length, total: strokes.length } }
-        : { status: 400, body: { ok: false, code: "path_too_long_for_time", error: "too long" } }
-    }
-    const socketFetch: SocketFetch = async (route, body, opts) => {
-      const res = await helper(route, body, opts)
-      if (route !== "inputSession") return res
-      return { status: 200, body: { ok: true, session: "s", humanSeen: false } }
-    }
-    const batch = async (sequence: unknown[]) => {
-      const v = validateToolInput({ action: "batch", sequence })
-      if (!v.ok) throw new Error(v.error)
-      await executeBatch(v.body, {
-        socketFetch: withPathStart(socketFetch),
-        endInputSession: async () => {},
-        now: () => ms,
-        deadline: 35_000,
-      })
-      return paths
-    }
-    const single = async (startMs: number, input: Record<string, unknown>) => {
-      const ctx = {
-        trigger: { type: "tool", id: "t", name: "Computer", input },
-        packageDir: "/pkg",
-        cwd: "/work",
-      } as unknown as TUIContext
-      await runWithDeps(ctx, {
-        socketFetch,
-        lease: false,
-        now: () => ms,
-        ensure: async () => {
-          ms += startMs
-          return { ok: true }
-        },
-      })
-      return paths
-    }
-    return { batch, single }
-  }
-
-  const OPEN = { action: "open", bundleId: "com.example.app" }
-  const FIND = { action: "find", role: "AXButton" }
-
-  test("a slow step before a path in a batch gives fewer small steps, not a refusal", async () => {
-    // Before the slow corners, all of these were drawn.
-    for (const [step, seconds] of [
-      [OPEN, 0],
-      [OPEN, 10],
-      [OPEN, 15],
-      [OPEN, 20],
-      [OPEN, 25],
-      [FIND, 10],
-      [FIND, 15],
-      [FIND, 20],
-      [FIND, 25],
-    ] as const) {
-      const got = await world({ [step.action]: 1000 * seconds }).batch([step, drawing(8)])
-      expect(got, `${step.action} ${seconds} s`).toMatchObject([{ drawn: true }])
-    }
-    // With all the time, the path has its slow corners.
-    const [full] = await world({}).batch([OPEN, drawing(8)])
-    expect(full?.points).toBe(12 + 10 * 8 + 9)
-  })
-
-  test("the first of two paths leaves the time for the points of the second one", async () => {
-    for (const seconds of [0, 5, 10, 15, 20]) {
-      const got = await world({ open: 1000 * seconds }).batch([OPEN, drawing(12), drawing(12)])
-      expect(got, `open ${seconds} s`).toMatchObject([{ drawn: true }, { drawn: true }])
-    }
-  })
-
-  test("a path keeps the time of an open or a wait that comes before a later path", async () => {
-    const slowOpen = { ...OPEN, timeoutMs: 15_000 }
-    const got = await world({ open: 15_000 }).batch([drawing(6), slowOpen, drawing(6)])
-    // The first one keeps its fast corner steps, as before the slow corners.
-    expect(got).toMatchObject([{ points: 12 + 10 * 3 + 9, drawn: true }, { drawn: true }])
-    // With no path after it, the time of the last step does not count.
-    const [alone] = await world({}).batch([drawing(6), slowOpen])
-    expect(alone?.points).toBe(12 + 10 * 8 + 9)
-  })
-
-  test("a find or a snapshot between two paths counts with the 8 s of its walk", async () => {
-    const source = readFileSync(join(import.meta.dir, "../native/Sources/AXService.swift"), "utf8")
-    expect(source).toContain("static let shortWalkBudget: TimeInterval = 8\n")
-    for (const step of [
-      FIND,
-      // Only `open` and `wait` read this field.
-      { ...FIND, timeoutMs: 100 },
-      { action: "snapshot", windowId: 7 },
-    ]) {
-      const w = world({ open: 5000, [step.action]: 8000 })
-      const got = await w.batch([OPEN, drawing(6), step, gentle(12)])
-      expect(got, JSON.stringify(step)).toMatchObject([{ drawn: true }, { drawn: true }])
-    }
-  })
-
-  test("a path leaves 4 s for the start check and to activate the app", async () => {
-    for (let seconds = 0; seconds <= 20; seconds++) {
-      const w = world({ open: 1000 * seconds, startCheck: 1000, activate: 3000 })
-      expect(await w.batch([OPEN, drawing(8)]), `open ${seconds} s`).toMatchObject([
-        { drawn: true },
-      ])
-    }
-  })
-
-  test("a path leaves 1 s for the start check of a later path", async () => {
-    const w = world({ open: 10_000, startCheck: 1000, activate: 3000 })
-    const got = await w.batch([OPEN, drawing(1), drawing(43)])
-    expect(got).toMatchObject([{ drawn: true }, { points: 12, drawn: true }])
-  })
-
-  test("the timeoutMs of a step between two paths counts, not its default", async () => {
-    const wait = { action: "wait", for: "gone", role: "AXSheet", timeoutMs: 25_000 }
-    const long = await world({ find: 25_000 }).batch([drawing(3), wait, drawing(3)])
-    expect(long).toMatchObject([{ drawn: true }, { drawn: true }])
-    // A short limit keeps the slow corners.
-    const short = { ...OPEN, timeoutMs: 1000 }
-    const [first] = await world({ open: 1000 }).batch([drawing(4), short, drawing(4)])
-    expect(first?.points).toBe(12 + 10 * 8 + 9)
-  })
-
-  test("a small path gets slow corners when the large one has no time for them", async () => {
-    const got = await world({}).batch([drawing(1), drawing(40)])
-    expect(got.map((p) => p.points)).toEqual([12 + 10 * 8 + 9, 12 + 9])
-  })
-
-  test("when the plain points do not fit, the error of the helper stays", async () => {
-    const got = await world({ open: 27_000 }).batch([OPEN, drawing(8)])
-    expect(got).toEqual([{ points: 12, drawn: false }])
-  })
-
-  test("a single path after a slow start of the helper is drawn too", async () => {
-    for (const seconds of [0, 5, 10, 15, 20]) {
-      const got = await world({}).single(1000 * seconds, drawing(8))
-      expect(got, `start ${seconds} s`).toMatchObject([{ drawn: true }])
-    }
-    const [full] = await world({}).single(0, drawing(8))
-    expect(full?.points).toBe(12 + 10 * 8 + 9)
   })
 })

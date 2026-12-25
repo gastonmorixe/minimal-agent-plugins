@@ -461,7 +461,7 @@ export async function runWithDeps(ctx: TUIContext, deps: HandlerDeps): Promise<T
     if (!(e instanceof LeaseFileError)) throw e
     return {
       kind: "tool_result",
-      content: `Computer: ${e.message}`,
+      content: `Computer: The action was not sent: ${e.message}`,
       is_error: true,
       displayHeader: red("lease file"),
     }

@@ -192,8 +192,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
      closed shape starts and ends gets the slow points too, and so does a point given two times.
   2. All `path` steps of one `batch` now share the 20 s for small steps. Before, each had 20 s,
      so a third path could get `path_too_long_for_time`. A slow start of the helper, or slow steps
-     before a `path`, now give fewer small steps. Known limit: a slow `activate` or `screenshot`,
-     or a `json` `snapshot` of more than 8 s, between two paths can still cause that error.
+     before a `path`, now give fewer small steps. The plan also counts a long `type` and a `key`
+     with `holdMs`. A path that drew nothing gives its time to the others, if all later steps
+     still fit. Known limit: each other slow step between two paths, for example `activate`,
+     `screenshot` or `perform`, can still cause that error. So can a `find` or a `snapshot` of
+     more than 8 s: a `json` `snapshot`, or a very slow app.
   3. When the Accessibility tree was cut and no bad start was found, the result now has
      `startCheck`. The text asks for `windowId` only when the call had none.
   4. When a session cannot read or write its lease file, the call gives a tool error with the

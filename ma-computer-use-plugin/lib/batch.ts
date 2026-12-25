@@ -745,7 +745,9 @@ async function runSteps(
   /** A step sent a request, so there can be refs from before the quiet wait. */
   let stepRan = false
   const lastInput = sequence.findLastIndex((step) => isInputRequest(String(step.action)))
-  const settleLimit = settlePlanner(sequence)
+  /** The steps that failed and drew no part of a `path`. */
+  const undrawn = new Set<number>()
+  const settleLimit = settlePlanner(sequence, undrawn)
 
   const bodyNow = (ok: boolean): BatchBody => ({
     ok,
@@ -805,6 +807,7 @@ async function runSteps(
       addFailure(i, rawAction, msg)
       lastBody = { error: `step ${i} (${rawAction}): ${msg}` }
       rawBodies.push(FAILED_STEP)
+      undrawn.add(i)
       failed = true
       if (stopOnError) break
       continue
@@ -872,7 +875,8 @@ async function runSteps(
     const el = !stepErr ? extractPrimaryEl(stepBody) : undefined
     const matchedBy = !stepErr ? primaryMatchedBy(stepBody) : undefined
     const held = stepErr ? asRecord(stepBody)?.held : undefined
-    const { warning, error, startCheck } = asRecord(stepBody) ?? {}
+    const { warning, error, startCheck, completed, partial: part } = asRecord(stepBody) ?? {}
+    if (stepErr && !completed && part !== true) undrawn.add(i)
     const summary: BatchStepSummary = {
       ...focusUnknownFields(stepBody),
       index: i,

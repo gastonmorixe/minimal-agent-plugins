@@ -208,7 +208,7 @@ describe("a lease that this process cannot use", () => {
       expect(await h.call()).toMatchObject({ is_error: false })
     })
 
-  test("the recovery gives the same text, and does not throw", async () => {
+  test("the recovery gives the path and the cause, and does not throw", async () => {
     mkdirSync(dirname(leaseFile))
     chmodSync(dirname(leaseFile), 0o555)
     try {
@@ -230,6 +230,8 @@ describe("a lease that this process cannot use", () => {
       expect(r.recovered).toBe(false)
       expect(r.detail).toContain("EACCES")
       expect(r.detail).toContain(leaseFile)
+      // The read that failed was possibly sent before the recovery.
+      expect(r.detail).not.toContain("not sent")
     } finally {
       chmodSync(dirname(leaseFile), 0o755)
     }
