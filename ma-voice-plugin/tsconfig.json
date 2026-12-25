@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "files": ["../types/text-imports.d.ts"],
+  "include": ["**/*.ts"],
+  "exclude": ["**/node_modules", "**/.net-dbg", "**/dist", "**/build"]
+}

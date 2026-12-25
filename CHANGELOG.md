@@ -57,6 +57,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- `20:23:17 -0500` **Rules for voice input** (`ma-voice-plugin`, new). Pure functions with
+  no clock and no I/O: when a spoken word stops the agent, what ends a hold,
+  which sentence goes to the agent, and which tools run in a turn that came from
+  speech. After speech, only `Read` and the `Computer` actions that read, scroll,
+  move the pointer or show an app run. All others wait for a typed line. The
+  folder has no manifest, so no host loads it, and nothing uses the microphone.
+  Tested with invented transcripts only.
 - `18:25:15 -0500` **`Computer` can draw many freehand strokes in one call**
   (`ma-computer-use-plugin`). `mouse` with `op: "path"` takes `strokes`, maps the drawing
   space `view` to the canvas `box` with one scale, and can make smooth curves. The helper

@@ -1,0 +1,12 @@
+{
+  "name": "ma-voice-plugin",
+  "version": "0.1.2",
+  "private": true,
+  "description": "The pure rules for voice input: stop, accept, hold, tool policy and text for the model. It has no manifest yet, so no host loads it.",
+  "type": "module",
+  "scripts": {
+    "test": "bun test --pass-with-no-tests",
+    "typecheck": "bun run ../scripts/typecheck.ts",
+    "check": "bun run ../scripts/check.ts"
+  }
+}

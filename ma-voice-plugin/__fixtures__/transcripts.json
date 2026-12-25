@@ -1,0 +1,660 @@
+{
+  "about": "Invented transcripts. `partials` is [arrival ms, text so far]. `final` is the arrival of the final text, which is `finalText` or the last partial. `ended` is the end of the speech, by default the last partial. `expect` has every effect in time order.",
+  "names": ["Tyler", "Taylor"],
+  "cases": [
+    {
+      "name": "stop as the first word acts on the partial",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stop"]],
+          "final": 900
+        }
+      ],
+      "expect": [[100, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a changed partial: top, then stop",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "top"], [220, "stop"]],
+          "final": 900
+        }
+      ],
+      "expect": [[220, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a stop that changes back does not stop a second time",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stop"], [200, "top"], [300, "stop"], [800, "stop"]],
+          "final": 1500
+        }
+      ],
+      "expect": [[100, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "stop directly after the agent name",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler"], [250, "Tyler, stop"]],
+          "final": 1000
+        }
+      ],
+      "expect": [[250, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "stop after the agent name in the middle, with a second form of the name",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [
+            [100, "hey"],
+            [200, "hey Taylor"],
+            [350, "hey Taylor stop"],
+            [450, "hey Taylor stop that"]
+          ],
+          "final": 1200
+        }
+      ],
+      "expect": [[350, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "click that, stop: the comma makes stop the first word of a part",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "click"], [200, "click that"], [400, "click that, stop"]],
+          "final": 1100
+        }
+      ],
+      "expect": [[400, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a repeated partial does not start the 250 ms again",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[200, "click that"], [400, "click that stop"], [600, "Click that stop."]],
+          "final": 1100
+        }
+      ],
+      "expect": [[650, "stop", "last-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a final text with stop as the last word does not wait",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[200, "click that"]],
+          "final": 500,
+          "finalText": "Click that stop."
+        }
+      ],
+      "expect": [[500, "stop", "last-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "the bus stop is near",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [
+            [100, "the"],
+            [200, "the bus"],
+            [350, "the bus stop"],
+            [500, "the bus stop is"],
+            [700, "the bus stop is near"]
+          ],
+          "final": 1400
+        }
+      ],
+      "expect": [[1400, "refused", "no-name"]],
+      "mode": "listening"
+    },
+    {
+      "name": "a longer word is not a stop word",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stopping"], [200, "stopping non-stop"]],
+          "final": 1400
+        }
+      ],
+      "expect": [[1400, "refused", "no-name"]],
+      "mode": "listening"
+    },
+    {
+      "name": "wait counts only as the full sentence",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "wait"], [200, "wait for the page"]],
+          "final": 1000
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "hold"], [2100, "hold on"]],
+          "final": 2900
+        }
+      ],
+      "expect": [[1000, "refused", "no-name"], [2900, "stop", "full-sentence"]],
+      "mode": "hold"
+    },
+    {
+      "name": "un vuelo para Madrid never stops, also with a slow speaker",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [
+            [100, "un"],
+            [300, "un vuelo"],
+            [500, "un vuelo para"],
+            [1500, "un vuelo para Madrid"]
+          ],
+          "final": 2300
+        }
+      ],
+      "expect": [[2300, "refused", "no-name"]],
+      "mode": "listening"
+    },
+    {
+      "name": "para waits for the end of the sentence",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "para"]],
+          "final": 900,
+          "finalText": "¡Para!"
+        }
+      ],
+      "expect": [[900, "stop", "full-sentence"]],
+      "mode": "hold"
+    },
+    {
+      "name": "para ya",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "para"], [250, "para ya"]],
+          "final": 1000
+        }
+      ],
+      "expect": [[1000, "stop", "full-sentence"]],
+      "mode": "hold"
+    },
+    {
+      "name": "para with the name before or after it",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler para"]],
+          "final": 900,
+          "finalText": "Tyler, para."
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "para Tyler"]],
+          "final": 2900,
+          "finalText": "Para, Tyler."
+        }
+      ],
+      "expect": [[900, "stop", "full-sentence"], [2900, "stop", "full-sentence"]],
+      "mode": "hold"
+    },
+    {
+      "name": "Tyler, para Madrid is a request, not a stop",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler para"], [300, "Tyler, para Madrid"]],
+          "final": 1000
+        }
+      ],
+      "expect": [[1000, "send", "para Madrid"]],
+      "mode": "listening"
+    },
+    {
+      "name": "the Spanish words that act on the partial",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Alto"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "Detente"]],
+          "final": 2900
+        },
+        {
+          "id": 3,
+          "partials": [[4000, "cancela eso"]],
+          "final": 4900
+        },
+        {
+          "id": 4,
+          "partials": [[6000, "basta"]],
+          "final": 6900
+        },
+        {
+          "id": 5,
+          "partials": [[8000, "stop"]],
+          "final": 8900
+        }
+      ],
+      "expect": [
+        [100, "stop", "first-word"],
+        [2000, "stop", "first-word"],
+        [4000, "stop", "first-word"],
+        [6000, "stop", "first-word"],
+        [8000, "stop", "first-word"]
+      ],
+      "mode": "hold"
+    },
+    {
+      "name": "a Spanish stop word does not act in an English session",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "alto"]],
+          "final": 900
+        }
+      ],
+      "expect": [[900, "refused", "no-name"]],
+      "mode": "listening"
+    },
+    {
+      "name": "a request with the name goes to the agent",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler"], [300, "Tyler open"], [500, "Tyler open the news"]],
+          "final": 1200,
+          "finalText": "Tyler, open the news."
+        }
+      ],
+      "expect": [[1200, "send", "open the news."]],
+      "mode": "listening"
+    },
+    {
+      "name": "a video that says the agent name: sent as speech, and the name later in the text is not enough",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler bought"], [300, "Tyler bought a new car"]],
+          "final": 1000
+        },
+        {
+          "id": 2,
+          "partials": [[1500, "and then Tyler"], [1700, "and then Tyler sold it"]],
+          "final": 2400
+        }
+      ],
+      "expect": [[1000, "send", "bought a new car"], [2400, "refused", "no-name"]],
+      "mode": "listening"
+    },
+    {
+      "name": "a stop during a hold aborts again and stays in the hold",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stop"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "cancel"]],
+          "final": 2900
+        }
+      ],
+      "expect": [[100, "stop", "first-word"], [2000, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "speech with no name does not end a hold, a sentence with the name does",
+      "language": "es",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "alto"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "sigue"]],
+          "final": 2900
+        },
+        {
+          "id": 3,
+          "partials": [[4000, "Tyler sigue"]],
+          "final": 4900,
+          "finalText": "Tyler, sigue."
+        }
+      ],
+      "expect": [
+        [100, "stop", "first-word"],
+        [2900, "refused", "no-name"],
+        [4900, "send", "sigue."]
+      ],
+      "mode": "listening"
+    },
+    {
+      "name": "the third stop in 60 s needs no name",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[1000, "stop"]],
+          "final": 1800
+        },
+        {
+          "id": 2,
+          "partials": [[5000, "Tyler continue"]],
+          "final": 5800
+        },
+        {
+          "id": 3,
+          "partials": [[20000, "stop"]],
+          "final": 20800
+        },
+        {
+          "id": 4,
+          "partials": [[25000, "Tyler continue"]],
+          "final": 25800
+        },
+        {
+          "id": 5,
+          "partials": [[40000, "stop"]],
+          "final": 40800
+        },
+        {
+          "id": 6,
+          "partials": [[45000, "Tyler"], [45200, "Tyler stop"]],
+          "final": 46000
+        }
+      ],
+      "expect": [
+        [1000, "stop", "first-word"],
+        [5800, "send", "continue"],
+        [20000, "stop", "first-word"],
+        [25800, "send", "continue"],
+        [40000, "stop", "first-word"],
+        [45200, "stop", "first-word"]
+      ],
+      "mode": "hold"
+    },
+    {
+      "name": "a typed line ends the hold",
+      "language": "en",
+      "typed": [[2000, "go on"], [21000, "go on"]],
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[1000, "stop"]],
+          "final": 1800
+        },
+        {
+          "id": 2,
+          "partials": [[20000, "stop"]],
+          "final": 20800
+        },
+        {
+          "id": 3,
+          "partials": [[40000, "stop"], [40200, "stop Tyler"]],
+          "final": 41000
+        }
+      ],
+      "expect": [
+        [1000, "stop", "first-word"],
+        [20000, "stop", "first-word"],
+        [40000, "stop", "first-word"]
+      ],
+      "mode": "hold"
+    },
+    {
+      "name": "a late sentence is not sent, and a late stop still stops",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [],
+          "ended": 1000,
+          "final": 6001,
+          "finalText": "Tyler, open the news"
+        },
+        {
+          "id": 2,
+          "partials": [],
+          "ended": 7000,
+          "final": 15000,
+          "finalText": "Tyler, stop"
+        }
+      ],
+      "expect": [[6001, "refused", "late"], [15000, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a late sentence with the name does not end a hold",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stop"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [],
+          "ended": 2000,
+          "final": 9000,
+          "finalText": "Tyler, continue"
+        }
+      ],
+      "expect": [[100, "stop", "first-word"], [9000, "refused", "late"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a tag, a new line and a quote become plain text",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [],
+          "ended": 500,
+          "final": 900,
+          "finalText": "Tyler, find <b>news</b>\nand \"sport\""
+        }
+      ],
+      "expect": [[900, "send", "find &lt;b&gt;news&lt;/b&gt; and 'sport'"]],
+      "mode": "listening"
+    },
+    {
+      "name": "a slash is plain text after the mark",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [],
+          "ended": 500,
+          "final": 900,
+          "finalText": "/Tyler open the news"
+        },
+        {
+          "id": 2,
+          "partials": [],
+          "ended": 1500,
+          "final": 1900,
+          "finalText": "Tyler, /compact"
+        },
+        {
+          "id": 3,
+          "partials": [],
+          "ended": 2500,
+          "final": 2900,
+          "finalText": "Tyler\n ​/compact"
+        },
+        {
+          "id": 4,
+          "partials": [],
+          "ended": 3500,
+          "final": 3900,
+          "finalText": "Tyler ／compact"
+        }
+      ],
+      "expect": [
+        [900, "send", "open the news"],
+        [1900, "send", "/compact"],
+        [2900, "send", "/compact"],
+        [3900, "send", "/compact"]
+      ],
+      "mode": "listening"
+    },
+    {
+      "name": "the name with no request",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "Tyler"]],
+          "final": 900,
+          "finalText": "Tyler?"
+        }
+      ],
+      "expect": [[900, "refused", "empty"]],
+      "mode": "listening"
+    },
+    {
+      "name": "the final of a sentence comes after the first partial of the next one",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "click that"], [400, "click that stop"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [[500, "the"], [600, "the news"]],
+          "final": 1400
+        }
+      ],
+      "expect": [[650, "stop", "last-word"], [1400, "refused", "no-name"]],
+      "mode": "hold"
+    },
+    {
+      "name": "click that stop with no comma waits for 250 ms",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[200, "click that"], [400, "click that stop"]],
+          "final": 1100
+        }
+      ],
+      "expect": [[650, "stop", "last-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a stop between two sentences of one text is a stop, and nothing is sent",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[300, "Tyler open Safari"]],
+          "final": 2500,
+          "ended": 2000,
+          "finalText": "Tyler, open Safari. Stop. Do not open it."
+        }
+      ],
+      "expect": [[2500, "stop", "first-word"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a sentence from before the stop does not end the hold",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[900, "Tyler open the"]],
+          "final": 1200,
+          "finalText": "Tyler, open the news"
+        },
+        {
+          "id": 2,
+          "partials": [[1000, "stop"]],
+          "final": 1800
+        }
+      ],
+      "expect": [[1000, "stop", "first-word"], [1200, "refused", "late"]],
+      "mode": "hold"
+    },
+    {
+      "name": "continue from before the stop does not end the hold",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[900, "Tyler continue"]],
+          "final": 1200
+        },
+        {
+          "id": 2,
+          "partials": [[1000, "stop"]],
+          "final": 1800
+        }
+      ],
+      "expect": [[1000, "stop", "first-word"], [1200, "refused", "late"]],
+      "mode": "hold"
+    },
+    {
+      "name": "a new request during a hold is not sent",
+      "language": "en",
+      "heard": [
+        {
+          "id": 1,
+          "partials": [[100, "stop"]],
+          "final": 900
+        },
+        {
+          "id": 2,
+          "partials": [[2000, "Tyler open the news"]],
+          "final": 2800
+        }
+      ],
+      "expect": [[100, "stop", "first-word"], [2800, "refused", "hold"]],
+      "mode": "hold"
+    }
+  ]
+}

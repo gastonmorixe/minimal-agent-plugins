@@ -1,0 +1,30 @@
+{
+  "en": {
+    "anywhere": ["stop", "cancel"],
+    "fullSentence": ["wait", "hold on", "wait a minute"],
+    "polite": ["please", "no", "ok", "okay", "hey"],
+    "tail": ["it", "that", "this", "now"],
+    "dont": ["don't", "do not"],
+    "goOn": ["continue", "go on"]
+  },
+  "es": {
+    "anywhere": [
+      "alto",
+      "detente",
+      "detén",
+      "detenlo",
+      "cancela",
+      "cancélalo",
+      "basta",
+      "párate",
+      "stop",
+      "páralo",
+      "espérate"
+    ],
+    "fullSentence": ["para", "espera", "espera un momento"],
+    "polite": ["por favor", "please", "no", "ok", "okay", "hey", "oye", "ya"],
+    "tail": ["eso", "ahora", "ahora mismo", "it", "that", "this", "now"],
+    "dont": ["don't", "do not"],
+    "goOn": ["sigue", "continúa"]
+  }
+}
