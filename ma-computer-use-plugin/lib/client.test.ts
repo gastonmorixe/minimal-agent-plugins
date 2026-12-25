@@ -249,6 +249,6 @@ describe("runWithDeps: time limit and cwd", () => {
       socketFetch,
       ensure: async () => ({ ok: true }),
     })
-    expect(bodies).toEqual([{ outputDir: "/work/shots" }])
+    expect(bodies).toEqual([{ outputDir: "/work/shots", maxSize: 3000 }])
   })
 })

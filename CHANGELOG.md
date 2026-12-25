@@ -169,6 +169,20 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `22:10:00 -0500` **More than 20 images in a request no longer stop an Anthropic session**
+  (`ma-llm-anthropic-plugin`). The plugin now declares the limit of the API: with more than
+  20 images in a request, also images in tool results, no side can be over 3000 px
+  (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits). Core then
+  resizes the images that are over it before each send. An image that is only over the 5 MB
+  value of the plugin does not change before a send. The other limits do not change. This
+  needs a core with `manyImages` in `MediaLimits`.
+- `22:10:00 -0500` **A `Computer` screenshot of a large display keeps a correct `scale`**
+  (`ma-computer-use-plugin`). A `screenshot` with no `maxSize` now has at most 3000 px on its
+  long edge, also in a `batch`. The helper makes the image, so `scale` is correct for it if
+  the file is under the byte limit of the model. Core makes a larger file smaller.
+  Without this, core makes an image over 3000 px smaller for an Anthropic model, and a click
+  from its pixels can be wrong. A given `maxSize` does not change. With a value over 3000,
+  core can still make the image smaller. The helper does not change.
 - `18:47:50 -0500` **A reader never sees a part of the job list**
   (`ma-background-plugin`). The job index `<sid>.bgjobs.jsonl` is now written to a temporary
   file and renamed, so another session that shows the jobs gets the old list or the new one.

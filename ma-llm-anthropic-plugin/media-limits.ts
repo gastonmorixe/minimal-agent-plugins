@@ -55,7 +55,11 @@ export interface AnthropicMediaLimitsInput {
  * - 32 MB request budget is the hard API wall.
  * - 5 MB/item is a sane TUI default (configurable later), well under the wall.
  * - 100 images/request for 200k-context models, 600 otherwise.
- * - 8000px is the documented max dimension (we reject rather than resize).
+ * - 8000px is the documented max dimension.
+ * - 3000px is the documented max dimension in a request with more than 20
+ *   images, also images in tool results
+ *   (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits).
+ *   Core resizes an image that is over the limit.
  */
 export function anthropicMediaLimits(opts?: AnthropicMediaLimitsInput): MediaLimits {
   const is200k = (opts?.contextWindow ?? 0) >= 200_000
@@ -65,6 +69,7 @@ export function anthropicMediaLimits(opts?: AnthropicMediaLimitsInput): MediaLim
     maxRequestBytes: 32 * 1024 * 1024,
     maxItemsPerRequest: is200k ? 100 : 600,
     maxDimension: 8000,
+    manyImages: { threshold: 20, maxDimension: 3000 },
   }
 }
 

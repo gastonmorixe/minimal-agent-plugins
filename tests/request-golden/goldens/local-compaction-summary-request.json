@@ -728,7 +728,7 @@
                 "type": "number"
               },
               "maxSize": {
-                "description": "For `screenshot`: the maximum width or height in pixels, 64 or more.",
+                "description": "For `screenshot`: the maximum side in pixels, 64 or more (default 3000).",
                 "type": "number"
               },
               "mode": {

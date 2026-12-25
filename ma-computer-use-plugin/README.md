@@ -307,8 +307,10 @@ than 5 s and then loads needs it.
    display), `area` (`x`, `y`, `w`, `h` in global points, all four necessary),
    `window` (`windowId`, `el`, or `pid`/`bundleId` with an optional `title`), and
    `app` (`pid` or `bundleId`). `window` and `app` have no default target.
-3. `maxSize` (64 or more) limits the long edge in pixels. `cursor` shows the
-   pointer (default on for `screen` and `area`).
+3. `maxSize` (64 or more, default 3000) limits the long edge in pixels. With a
+   larger value, or a file over the byte limit of the model, the host can make
+   the image smaller, and then `scale` is not correct for that image. `cursor` shows the pointer (default on
+   for `screen` and `area`).
 4. The result has `mode`, `bbox` (global points), `scale` (output pixels per
    point, `width / bbox.w`), `display` and `displayId`. A pixel `(px, py)` is the
    point `(bbox[0] + px / scale, bbox[1] + py / scale)`.

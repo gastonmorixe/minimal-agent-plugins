@@ -167,6 +167,16 @@ describe("adapter run(): lazy Files API upload", () => {
     expect(sentContent(messages[1]!)[0].source).toEqual({ type: "file", file_id: "file_up1" })
   })
 
+  it("a smaller copy of an image gets its own upload, not the old file_id", async () => {
+    const { client, uploads, messages } = scripted()
+    await runWith(reqWith(image(BIG)), client)
+    // Core sends a resized copy: different bytes in the same place.
+    await runWith(reqWith(image(b64(500_000, 7))), client)
+    expect(uploads.length).toBe(2)
+    expect(sentContent(messages[0]!)[0].source).toEqual({ type: "file", file_id: "file_up1" })
+    expect(sentContent(messages[1]!)[0].source).toEqual({ type: "file", file_id: "file_up2" })
+  })
+
   it("dedupes concurrent uploads of the same bytes", async () => {
     const { client, uploads } = scripted()
     await Promise.all([runWith(reqWith(image(BIG)), client), runWith(reqWith(image(BIG)), client)])

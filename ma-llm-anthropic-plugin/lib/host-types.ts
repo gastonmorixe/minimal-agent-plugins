@@ -170,6 +170,7 @@ export interface MediaLimits {
   maxRequestBytes: number
   maxItemsPerRequest: number
   maxDimension: number | null
+  manyImages?: { threshold: number; maxDimension: number }
 }
 
 /**

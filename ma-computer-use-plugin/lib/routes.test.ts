@@ -255,6 +255,22 @@ describe("screenshot validation", () => {
     expect(validateToolInput({ action: "screenshot", maxSize: 64 }).ok).toBe(true)
     expect(validateToolInput({ action: "screenshot", maxSize: 800, cursor: false }).ok).toBe(true)
   })
+  test("with no maxSize, each mode sends 3000 to the helper", () => {
+    for (const target of [
+      {},
+      { mode: "screen", format: "base64" },
+      { mode: "area", x: 0, y: 0, w: 800, h: 600 },
+      { mode: "window", windowId: 4711 },
+      { mode: "app", pid: 812 },
+    ]) {
+      const r = validateToolInput({ action: "screenshot", ...target })
+      expect(r.ok && r.body).toEqual({ ...target, maxSize: 3000 })
+    }
+    const own = validateToolInput({ action: "screenshot", maxSize: 5000 })
+    expect(own.ok && own.body).toEqual({ maxSize: 5000 })
+    const other = validateToolInput({ action: "windows" })
+    expect(other.ok && other.body).toEqual({})
+  })
   test("display and displayId must be numbers", () => {
     expect(errorOf({ action: "screenshot", display: "0" })).toContain("display must be")
     expect(errorOf({ action: "screenshot", displayId: "1" })).toContain("displayId must be")

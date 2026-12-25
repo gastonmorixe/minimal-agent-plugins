@@ -260,6 +260,13 @@ function snapshotError(body: Record<string, unknown>): string | null {
 /** The minimum `maxSize` (long edge, in pixels) that the daemon accepts. */
 export const MIN_MAX_SIZE = 64
 
+/**
+ * The `maxSize` of a screenshot call that gives none. 3000 px is the smallest
+ * side limit of a provider for a request with many images. The host makes a
+ * larger image smaller, and then the `scale` of the result is wrong.
+ */
+export const DEFAULT_MAX_SIZE = 3000
+
 /** The hint that ends each screenshot target error. */
 const TARGETS_HINT = "Use `targets` to get the window ids and the display list."
 
@@ -531,6 +538,7 @@ export function validateToolInput(input: unknown, paths: PathContext = {}): Vali
     case "screenshot": {
       const error = screenshotError(body)
       if (error) return { ok: false, error }
+      body.maxSize ??= DEFAULT_MAX_SIZE
       if (typeof body.outputDir === "string") {
         const out = resolveOutputDir(body.outputDir, paths)
         if (!out.ok) return out

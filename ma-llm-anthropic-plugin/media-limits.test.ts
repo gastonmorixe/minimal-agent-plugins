@@ -89,6 +89,7 @@ describe("mediaLimits(model)", () => {
     expect(l.maxRequestBytes).toBe(32 * 1024 * 1024)
     expect(l.maxItemsPerRequest).toBe(100)
     expect(l.maxDimension).toBe(8000)
+    expect(l.manyImages).toEqual({ threshold: 20, maxDimension: 3000 })
     expect(anthropicMediaLimits({ contextWindow: 100_000 }).maxItemsPerRequest).toBe(600)
   })
 

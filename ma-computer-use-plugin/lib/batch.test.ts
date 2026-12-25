@@ -359,6 +359,7 @@ describe("executeBatch and runWithDeps integration", () => {
     expect(seen[1]?.body.el).toBe("e77")
     expect(seen[2]?.body.el).toBe("e77")
     expect(seen[4]?.body.windowId).toBe(900)
+    expect(seen[4]?.body.maxSize).toBe(3000)
 
     expect(res.kind).toBe("tool_result")
     if (res.kind !== "tool_result") return
