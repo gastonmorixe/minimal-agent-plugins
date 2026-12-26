@@ -69,6 +69,10 @@ export function noticeTitle(notice: TurnNotice): string {
       return "Stream interrupted, continuing"
     case "stream_interrupted_capped":
       return "Stream interrupted"
+    case "tool_calls_not_run_continuing":
+      return "Tool call refused, continuing"
+    case "tool_calls_not_run_stopped":
+      return "Tool call refused, agent stopped"
     case "ask_denied":
       return "Question skipped"
     case "model_adopted": {

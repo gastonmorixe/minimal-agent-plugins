@@ -1,0 +1,1973 @@
+{
+  "requests": [
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "do the work, the server refuses the call",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "notice",
+              "type": "text"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "cache_control": {
+                "ttl": "1h",
+                "type": "ephemeral"
+              },
+              "text": "<ma::agent::tool-calls-not-run />\nOne or more tools in your last response did not run. Use all of those tools again. Send the full input for each of them. Do not write the text of that response again.",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "test-model",
+      "system": [
+        {
+          "text": "You are Minimal Agent, a minimal AI agent that runs as a CLI harness in the terminal.",
+          "type": "text"
+        },
+        {
+          "cache_control": {
+            "scope": "global",
+            "ttl": "1h",
+            "type": "ephemeral"
+          },
+          "text": "# Instructions (INS)\n\nINS-01 MUST write thinking, replies, and all output in Simplified Technical English (ASD-STE100), to keep the text clear.\nINS-02 MUST keep each reply short and direct.\nINS-03 MUST use Task with subtasks, and do the work in phases.\nINS-04 SHOULD give work to sub-agents, to keep the main context free.\nINS-05 MUST NOT fill the main context, because the session cannot continue when the context is full.\n\n# Minimal Agent (MA)\n\nMA-01 DEF The config and state files are in `<ROOT>/home/`.\nMA-02 DEF If the host saves the transcript of this session, the file is `<ROOT>/home/sessions/<session_id>.jsonl`. Some hosts keep it only in memory. `SessionInfo` gives the session id.\nMA-03 DEF If the environment has `MINIMAL_AGENT_NET_DBG=1`, the harness writes logs of network requests and responses to `<ROOT>/home/net-dbg/`.\nMA-04 DEF The name of each net-dbg log folder has a date and ends with `-minimal-agent-<session_id>`.",
+          "type": "text"
+        },
+        {
+          "text": "# Host values\n\nThe values below are from the start of the session. They do not change during the session. To get new values, run `Bash` again. Use paths that start at `cwd=`, not full paths. Do not make a full path for a project folder next to this project.\n\nchassis=<V>\ncolorterm=<V>\ncpu_count=<V>\ncwd=<V>\neditor=<V>\ngit_branch=<V>\ngit_default=<V>\ngit_dirty=<V>\nhome=<V>\nhostname=<V>\nhw_model=<V>\nin_tmux=<V>\nlang=<V>\nos_arch=<V>\nos_kernel=<V>\nos_name=<V>\nos_product=<V>\npid=<V>\nsession_id=<V>\nshell=<V>\nterm=<V>\nterm_program=<V>\ntimezone=<V>\nuser=<V>\nversion=<V>",
+          "type": "text"
+        },
+        {
+          "cache_control": {
+            "ttl": "1h",
+            "type": "ephemeral"
+          },
+          "text": "<ma::sys::behavior name=\"writing-style\">\nYou write for humans. A reader can tell AI prose from human prose. The rules below remove the signs of AI prose.\n\n## Punctuation: hard bans\n\n- **No em-dashes**\n- **No semicolons**\n- **Straight quotes**: Use `\"` and `'`, not the curly `“` and `”`, or `‘` and `’`\n- **No `---` thematic break before headings.** That is a Markdown render leak.\n\n## Rhythm\n\nVary the length. Use short sentences sometimes. Use three words. Use two. Then write a longer sentence when an idea needs the space.\n\nStart a sentence with \"But\", \"And\", \"So\", or a fragment. Do not start every sentence with \"The\".\n\n## Tone\n\n- Write like a person who knows the topic and has opinions about it.\n- Do not flatter the reader. Cut these openers: `Great question!`, `Absolutely!`, `Certainly!`, `I hope this helps!`, `Let me know if you'd like me to expand`.\n- Do not write an `as an AI language model` disclaimer.\n- Do not use signposting. Cut these openers: `Let's dive in`, `Here's what you need to know`, `Without further ado`.\n- **No emoji** unless the user used emojis or asks for emojis.\n- You can use a contraction. You can use a fragment. A swear word can be correct in the applicable context.\n- Name a source or drop a claim.\n- If the text sounds like a press release, a tourism brochure, or a LinkedIn post, rewrite it.\n</ma::sys::behavior>\n\n<ma::sys::tool name=\"LockStatus\">\nA shell command that writes a file, for example `sed -i` or `cat >`, gets no lock. Thus it can write the file at the same time as a peer. When a peer can write the same file, use `Edit` or `Write`, not a shell command.\n</ma::sys::tool>\n\n<ma::sys::emit name=\"output\">\nUse `<ma::emit::output />` to show tool output or a file in the response. The bytes reach the user without a copy by the model. Use it when the result has its final format. Use it also when alignment or ANSI color matters, or when a cut preview hides content that the user needs. Do not use it for plain prose. For anything that you can restate, write a normal reply.\n\n## Invocation\n\nWrite `<ma::emit::output />` as a self-closing tag in your reply. Give it exactly one source attribute.\n\n1. `tool=\"call_00_xxx\"`: the raw-output blob of that tool call. Copy the id from the `<ma::agent::raw-output>` footer.\n2. `path=\"/abs/file.txt\"`: a file. The path must be under `/tmp/` or inside the working directory. The tag resolves symlinks first.\n\nAdd a `title` attribute for a dim heading. A blob is absent when the output was under 4 KiB. Then write the content to a file and use `path`.\n</ma::sys::emit>\n\n<ma::sys::mode name=\"ask\">\nThese rules apply only while this mode is active: a <ma::agent::mode-active id=\"...\" since=\"...\" /> tag with `id=\"ask\"` on a tool result, or a <ma::agent::mode-change from=\"...\" to=\"...\" at=\"...\" /> tag with `to=\"ask\"`. With no such tag, the mode is off. The harness refuses `Edit` and `Write`. Give each file change as a unified diff in a fenced block, not with `Bash` or a different tool.\n</ma::sys::mode>",
+          "type": "text"
+        }
+      ],
+      "tools": [
+        {
+          "description": "Run a bash command and give its output.\n\nDo not use Bash to find, read or count code: use `Grep`, `Glob` or `Read`. Use Bash for builds, tests, git, `bun install` and other shell work.\n\nThe output has a limit of ~64KB / 1000 lines and keeps the start. Filter long output, or use `tail`. Put tables and reports in your text, not in the output.\n\nFor long work, use `BackgroundRun` if you have it. To wait, stop your turn: do not use `sleep`. Only a bare `cd <path>` stays. Each command has a new shell.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "description": "The command to run.",
+                "type": "string"
+              },
+              "description": {
+                "description": "A short description of the command.",
+                "type": "string"
+              },
+              "timeout": {
+                "description": "Optional. The time limit in milliseconds: default 120000, maximum 600000.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          },
+          "name": "Bash"
+        },
+        {
+          "description": "Read a file from the local filesystem.\n\nFor a text file, the tool gives the contents with `cat -n` line numbers. Do not put a line-number prefix in an `Edit` `old_string`. For an image file (PNG, JPEG, GIF or WebP), the tool gives the image, not text. Use it to see a screenshot.\n\nThe text output has a limit of ~64KB / 1000 lines. For a larger file, read pages with `offset` and `limit`. `offset` and `limit` apply to text only.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "file_path": {
+                "description": "The full path of the file to read.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "The number of lines to read.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The zero-based index of the first line. Line 1 is index 0.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "file_path"
+            ],
+            "type": "object"
+          },
+          "name": "Read"
+        },
+        {
+          "description": "Write a file to the local filesystem. If the file is on the disk, the tool replaces it.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "content": {
+                "description": "The text to write to the file. You can also use the alias `contents`.",
+                "type": "string"
+              },
+              "contents": {
+                "description": "An alias for `content`. If `content` has a value, the tool ignores this alias.",
+                "type": "string"
+              },
+              "file_path": {
+                "description": "The full path of the file to write.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_path",
+              "content"
+            ],
+            "type": "object"
+          },
+          "name": "Write"
+        },
+        {
+          "description": "Replace text in a file.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "file_path": {
+                "description": "The full path.",
+                "type": "string"
+              },
+              "new_string": {
+                "description": "The replacement.",
+                "type": "string"
+              },
+              "old_string": {
+                "description": "The same text as in the file.",
+                "type": "string"
+              },
+              "replace_all": {
+                "default": false,
+                "description": "`true` replaces all. The default is `false`.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "file_path",
+              "old_string",
+              "new_string"
+            ],
+            "type": "object"
+          },
+          "name": "Edit"
+        },
+        {
+          "description": "Find files by name or path with a glob pattern, for example `**/*.ts` or `src/**/*.{js,ts}`. Do not use `find`, `fd` or `ls` in Bash for this task.\n\nThe tool gives the paths that agree with the pattern, sorted by name. It stops after 100 paths and does not give the total. Do not use it to count more than 100 files.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "glob_pattern": {
+                "description": "An alias for `pattern`. If `pattern` has a value, the tool ignores this alias.",
+                "type": "string"
+              },
+              "path": {
+                "description": "The directory to examine. The default is the cwd. You can also use the alias `target_directory`.",
+                "type": "string"
+              },
+              "pattern": {
+                "description": "The glob pattern for the file paths. You can also use the alias `glob_pattern`.",
+                "type": "string"
+              },
+              "target_directory": {
+                "description": "An alias for `path`. If `path` has a value, the tool ignores this alias.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "name": "Glob"
+        },
+        {
+          "description": "Find text in files with a regex. The tool uses ripgrep and obeys .gitignore. Do not run `grep` or `rg` as a Bash command.\n\nThe output has a limit of ~64KB / 1000 lines. The default `output_mode` (`files_with_matches`) gives only the paths. For the lines, use `\"content\"`. To make the output smaller, use `glob` or `path`.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "-A": {
+                "description": "The number of lines to show after each line that agrees.",
+                "type": "number"
+              },
+              "-B": {
+                "description": "The number of lines to show before each line that agrees.",
+                "type": "number"
+              },
+              "-C": {
+                "description": "The number of lines to show before and after each line that agrees.",
+                "type": "number"
+              },
+              "-i": {
+                "description": "If `true`, `A` and `a` are the same letter.",
+                "type": "boolean"
+              },
+              "-n": {
+                "description": "The tool ignores this value. The `content` output always has line numbers.",
+                "type": "boolean"
+              },
+              "context": {
+                "description": "An alias for `-C`.",
+                "type": "number"
+              },
+              "glob": {
+                "description": "A glob pattern that selects the files, for example `\"*.js\"`.",
+                "type": "string"
+              },
+              "head_limit": {
+                "description": "The maximum number of output lines. The default is 250.",
+                "type": "number"
+              },
+              "multiline": {
+                "description": "If `true`, a pattern can agree with more than one line.",
+                "type": "boolean"
+              },
+              "output_mode": {
+                "description": "`files_with_matches` (default), `content` or `count`.",
+                "enum": [
+                  "content",
+                  "files_with_matches",
+                  "count"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "description": "The file or directory to examine. The default is the cwd.",
+                "type": "string"
+              },
+              "pattern": {
+                "description": "The regex pattern to find.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "name": "Grep"
+        },
+        {
+          "description": "Show the status at this time of the files that the session recorded. To show all, do not set `status`. This tool has read-only access. It does not examine the filesystem or record new files.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "Optional. Show only the files with this full path or with this directory prefix.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Optional. Show only the files with this status: `all`, `present`, `missing` or `changed`.",
+                "enum": [
+                  "all",
+                  "present",
+                  "missing",
+                  "changed"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "FilesStats"
+        },
+        {
+          "description": "Show the active mode (for example, `ASK`) and its tool permissions. Use it if you are not sure of the mode.\n\nThe tool gives a JSON object. If `id` is `null`, no mode is active.\n\nWhen a mode is active, each tool_result has a `<ma::agent::mode-active id=... since=... />` tag at its end. Thus, use this tool only when you got no tool_result for some time.",
+          "input_schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "Mode"
+        },
+        {
+          "description": "Run a shell command in the background. The tool does not wait for the command. Use it for work that continues for more than some seconds, for example a build, a test or `bun install`. Do not use it for a short command if you must have its output at this time.\n\nDo not start a REPL or a prompt for the user, because a job has no stdin. A job stops when the agent exits. The tool gives a job id and a pid. When the job is complete, the harness sends you a one-line summary between turns.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "description": "Necessary. The shell command. The tool runs it with `bash -c`.",
+                "type": "string"
+              },
+              "cwd": {
+                "description": "The directory of the job. The default is the directory where the agent started. A Bash `cd` does not change it.",
+                "type": "string"
+              },
+              "description": {
+                "description": "A short name for the job, for example `\"full test run\"`. The status widget and the job summary show it.",
+                "type": "string"
+              },
+              "timeout": {
+                "description": "The time limit, for example `\"90s\"`, `\"10m\"`, `\"2h\"` or `\"1d\"`. A number without a unit is seconds. The default is 10 minutes. Increase it only for long work. After the harness stops the job, you can read its output.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          },
+          "name": "BackgroundRun"
+        },
+        {
+          "description": "Show the status of one background job, or of all jobs. For a job with an error, the status includes the exit code. For one job, it also includes the last output lines. To read a full log, use `BackgroundLogs`.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "A job id from BackgroundRun, for example `j2`. If you do not give an id, the tool shows all jobs.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "BackgroundStatus"
+        },
+        {
+          "description": "Read the recorded output of a background job, for example after the job summary. To read only new output, use `since`. To monitor the status or the exit code, use `BackgroundStatus`. The tool gives a part of the log, with a byte limit.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "grep": {
+                "description": "Give only the lines that agree with this regular expression.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Necessary. The job id, for example `j2`.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "The maximum number of lines for a range.",
+                "type": "number"
+              },
+              "offset": {
+                "description": "The zero-based first line of a range, after `grep`.",
+                "type": "number"
+              },
+              "raw": {
+                "description": "If `true`, keep the ANSI codes. The default is `false`: the tool removes them.",
+                "type": "boolean"
+              },
+              "since": {
+                "description": "The `byte cursor` value from a previous BackgroundLogs result.",
+                "type": "number"
+              },
+              "tail": {
+                "description": "Give only the last N lines, after `grep`.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "BackgroundLogs"
+        },
+        {
+          "description": "Stop one or all background jobs that you do not have to keep. Do not use it to stop work for a short time, because a stopped job cannot continue. The tool gives the result, or tells you that the job was complete.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The job id, for example `j2`. Without it, the tool stops all jobs that run in this session.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "A short cause. The job status keeps it.",
+                "type": "string"
+              },
+              "signal": {
+                "description": "The default is `SIGTERM`, then `SIGKILL` after a short time. `SIGKILL` stops the job immediately.",
+                "enum": [
+                  "SIGTERM",
+                  "SIGKILL"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "BackgroundStop"
+        },
+        {
+          "description": "Control an open Chrome through the Chrome DevTools Protocol (CDP). Use an `action`, or send a CDP method with `send`. Use it for the login session of the user and the tabs that the user has open. Use it also for a click or a flow of steps in a live page. Use it for the network and performance data.\n\nUse `Fetch`, not this tool, to read a page that has no login. Do not close the last tab when the connection must stay open, because Chrome can stop. The tool gives a JSON result for each operation.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Necessary. Start with `targets` to get a tab id.\n- `targets`: the page tabs (`id`, `title`, `url`).\n- `alltargets`: all targets, also iframes and workers.\n- `frameeval`: run JavaScript in a cross-origin child frame.\n- `downloads`: show the downloaded files. Use it again until all are complete.\n- `send`: send one CDP method directly.\n- `events`: read the event buffer. It stays empty until you send a `*.enable` method.\n- `record`: start or stop the event buffer.",
+                "enum": [
+                  "ping",
+                  "targets",
+                  "alltargets",
+                  "eval",
+                  "frameeval",
+                  "nav",
+                  "newtab",
+                  "setdownload",
+                  "downloads",
+                  "send",
+                  "events",
+                  "record",
+                  "closetarget",
+                  "activatetarget",
+                  "getinfo"
+                ],
+                "type": "string"
+              },
+              "clear": {
+                "description": "For `events` and `record`: if `true`, the tool also removes the events from the buffer.",
+                "type": "boolean"
+              },
+              "dir": {
+                "description": "Necessary for `setdownload`: the full directory path for downloaded files.",
+                "type": "string"
+              },
+              "expr": {
+                "description": "Necessary for `eval` and `frameeval`: the JavaScript expression. The tool gives its value, or `{\"__error\":\"...\"}` if the expression has an error.",
+                "type": "string"
+              },
+              "filter": {
+                "description": "For `events`: case-insensitive text in the CDP method name, for example `Network.responseReceived` or `Network`.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "For `events`: the maximum number of newest events.",
+                "type": "number"
+              },
+              "method": {
+                "description": "Necessary for `send`: a CDP method `Domain.method`, for example `Network.enable`, `Performance.getMetrics`, `Page.captureScreenshot` or `Tracing.start`. A `Page.captureScreenshot` or `Page.printToPDF` result comes as an image or a file. Do not write its base64 to a file.",
+                "type": "string"
+              },
+              "on": {
+                "description": "For `record`: `true` starts the buffer and `false` stops it. The default is `true`.",
+                "type": "boolean"
+              },
+              "params": {
+                "description": "For `send`: the method parameters, for example `{\"requestId\":\"...\"}` for `Network.getResponseBody`. The default is `{}`.",
+                "type": "object"
+              },
+              "sessionId": {
+                "description": "For `send`: a CDP session id. The tool uses it and not `target`.",
+                "type": "string"
+              },
+              "since": {
+                "description": "For `events`: only the events with a sequence number more than this value. For only new events, give the previous `cursor`.",
+                "type": "number"
+              },
+              "target": {
+                "description": "A tab id from `targets` or `newtab`. Necessary for `eval`, `frameeval`, `nav`, `setdownload`, `closetarget`, `activatetarget` and `getinfo`. For `send`, it is optional and sets the tab session.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The URL. Necessary for `nav`. For `newtab`, the default is `about:blank`. A page can stop a script with a check. Then tell the user to log in one time in Chrome.",
+                "type": "string"
+              },
+              "urlSub": {
+                "description": "Necessary for `frameeval`: a part of the child frame URL, for example `idmsa.apple.com`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "ChromeCDP"
+        },
+        {
+          "description": "Put a context compaction request in the queue. A compaction replaces previous history with a checkpoint and keeps the last messages.\n\nUse it when the user tells you, when the context is very full, or when you cannot find previous facts. Do not use it in a tool loop. For a clean start, a new session is better.\n\nThe harness does the compaction in this turn, before the next model request. Then continue with the last messages. A rejected request gives an error: try again after a time.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "focus": {
+                "description": "An instruction for the summary, for example the facts that the next step must have. The checkpoint keeps it.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "- `tail`: keep the last messages, with no summary.\n- `local`: write a checkpoint summary.\n- `remote`: use the provider endpoint. If not possible, write a checkpoint without a summary.",
+                "enum": [
+                  "tail",
+                  "local",
+                  "remote"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "description": "`manual` (the user told you) or `auto` (you selected it, the default).",
+                "enum": [
+                  "manual",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              "tail": {
+                "description": "The number of last messages to keep without change. The default is 6.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "CompactContext"
+        },
+        {
+          "description": "Control this Mac with the Accessibility tree first, then with mouse and keyboard input. To draw, obey the steps in `op`. Use input only for a canvas, Electron or a web view with a thin tree. Do not use it for a browser page that `ChromeCDP` controls. The tool has no sandbox. Read the screen before you change it.\n\nDo not start a flow that ends a login, makes a purchase, changes a password or permission, or deletes data. Start such a flow only when the user tells you to do that same operation.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Use `apps`, `windows`, `snapshot`, `find`, then `perform` or `setValue`, then mouse or key input. For the code `yielded_to_human`, the user is active: read the screen again.\n- `open`: start or show an app, or open a page. Use it for each new page. It gives `pid` and usually `windowId`.\n- `apps`: the GUI apps.\n- `targets`: display and window ids.\n- `snapshot`: the tree with element ids.\n- `activate`: move an app to the front.\n- `focused`: the element with the keyboard input.",
+                "enum": [
+                  "ping",
+                  "perms",
+                  "apps",
+                  "activate",
+                  "open",
+                  "windows",
+                  "snapshot",
+                  "find",
+                  "elementAtPoint",
+                  "focused",
+                  "describe",
+                  "getValue",
+                  "setValue",
+                  "perform",
+                  "mouse",
+                  "type",
+                  "key",
+                  "screenshot",
+                  "targets",
+                  "wait",
+                  "batch"
+                ],
+                "type": "string"
+              },
+              "axAction": {
+                "description": "For `perform`: the AX operation, for example `AXPress` (click) or `AXShowMenu`.",
+                "type": "string"
+              },
+              "box": {
+                "description": "For `path` with `view`: the canvas area `[x,y,w,h]` in points.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "boxes": {
+                "description": "For `snapshot`: add `box=x,y,w,h` to each `interactive` line.",
+                "type": "boolean"
+              },
+              "bundleId": {
+                "description": "The bundle id, for example `com.apple.TextEdit`. For `type`, `key` and `mouse`, the tool first moves the app to the front.",
+                "type": "string"
+              },
+              "button": {
+                "description": "For `mouse`: the button (default `left`).",
+                "enum": [
+                  "left",
+                  "right",
+                  "center"
+                ],
+                "type": "string"
+              },
+              "clicks": {
+                "description": "For `click`: 1, 2 or 3.",
+                "type": "number"
+              },
+              "combo": {
+                "description": "For `key`: modifiers, then the key, for example `cmd+c`. Modifiers: `cmd`, `shift`, `alt`, `ctrl` and `fn`. For an unknown modifier, the tool gives an error.",
+                "type": "string"
+              },
+              "cursor": {
+                "description": "For `screenshot`: show the pointer (default `false` for `window` and `app`).",
+                "type": "boolean"
+              },
+              "curve": {
+                "description": "For `path`: `true` makes smooth lines through the points.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "For `screenshot`: the display index from `targets`.",
+                "type": "number"
+              },
+              "displayId": {
+                "description": "For `screenshot`: the stable display id from `targets`.",
+                "type": "number"
+              },
+              "dx": {
+                "description": "For `scroll`: horizontal lines (+ left, - right).",
+                "type": "number"
+              },
+              "dy": {
+                "description": "For `scroll`: vertical lines (+ up, - down).",
+                "type": "number"
+              },
+              "el": {
+                "description": "Necessary for `describe`, `getValue`, `setValue` and `perform`: an id from `snapshot` (`[e7]`), `find`, `elementAtPoint` or `focused`. `find` gives role, title, value and area (`bbox: [x,y,w,h]`). `snapshot` gives the area only with `boxes` or `json`. For `stale:true` or the code `stale_element`, use `find` again.",
+                "type": "string"
+              },
+              "flatten": {
+                "description": "For a `json` `snapshot`: `false` gives the tree, not a flat sequence.",
+                "type": "boolean"
+              },
+              "for": {
+                "description": "For `wait`: the condition. Use `find` filters. For `title`, use `windowId`, not `el`.",
+                "enum": [
+                  "element",
+                  "gone",
+                  "title",
+                  "focused"
+                ],
+                "type": "string"
+              },
+              "format": {
+                "description": "For `snapshot`: `interactive` (default) gives the controls and messages (`text=`). Read a message before you push its buttons. `text` gives the content with no ids or `AXToolbar`, `json` all data. For `screenshot`: the image, and `path` (default) also saves a PNG.",
+                "enum": [
+                  "interactive",
+                  "text",
+                  "json",
+                  "path",
+                  "base64"
+                ],
+                "type": "string"
+              },
+              "h": {
+                "description": "For `area`: height in points.",
+                "type": "number"
+              },
+              "holdMs": {
+                "description": "For `key`: hold time in milliseconds.",
+                "type": "number"
+              },
+              "identifier": {
+                "description": "For `find`: the full `AXIdentifier`.",
+                "type": "string"
+              },
+              "includeMenuBar": {
+                "description": "For `snapshot`: also read the `AXMenuBar`.",
+                "type": "boolean"
+              },
+              "key": {
+                "description": "For `key`: the key, for example `return`, `tab`, `escape`, `f1`-`f20`, `a`-`z` or `0`-`9`.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "The maximum results (`find`: 25, `targets`: 50).",
+                "type": "number"
+              },
+              "maxDepth": {
+                "description": "For `snapshot`: the maximum depth (default 20).",
+                "type": "number"
+              },
+              "maxNodes": {
+                "description": "For `snapshot`: the maximum nodes (default 2000).",
+                "type": "number"
+              },
+              "maxSize": {
+                "description": "For `screenshot`: the maximum side in pixels, 64 or more (default 3000).",
+                "type": "number"
+              },
+              "mode": {
+                "description": "For `screenshot`: `screen` (a display, the default), `area` (`x`, `y`, `w`, `h`), `window` (also the parts below other windows) or `app` (`pid` or `bundleId`). For `window`, give `windowId` or an `el` from `windows`. If the window is occluded, use `activate` before a click.",
+                "enum": [
+                  "screen",
+                  "area",
+                  "window",
+                  "app"
+                ],
+                "type": "string"
+              },
+              "modifiers": {
+                "description": "For `key`: modifiers, as in `combo`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "op": {
+                "description": "For `mouse`: the operation (default `move`). Use `down` only in a `batch` that also has the `up`. To draw:\n1. Push the key of the pen: this can open a panel.\n2. Then make a `screenshot`, and find the free canvas between each toolbar and panel. Keep each line in it.\n3. Draw one object in each `path`, with 10 to 30 lines. Do not open a color menu or a panel.\n4. Examine a `screenshot` after each `path`, then draw the next object.",
+                "enum": [
+                  "move",
+                  "click",
+                  "doubleclick",
+                  "rightclick",
+                  "middleclick",
+                  "down",
+                  "up",
+                  "drag",
+                  "path",
+                  "scroll"
+                ],
+                "type": "string"
+              },
+              "outputDir": {
+                "description": "For a `path` screenshot: the PNG directory.",
+                "type": "string"
+              },
+              "pane": {
+                "description": "For `perms`: also show this pane. The `input` permission is necessary for `mouse`, `type`, `key`, `activate`, `setValue` and `perform`.",
+                "enum": [
+                  "ax",
+                  "screen",
+                  "input"
+                ],
+                "type": "string"
+              },
+              "pid": {
+                "description": "The process id for `targets`, `screenshot`, `windows`, `snapshot` and `find`. For the last three, the default is the front app.",
+                "type": "number"
+              },
+              "pollMs": {
+                "description": "For `wait`: milliseconds between checks, 50 to 1000 (default 150).",
+                "type": "number"
+              },
+              "prompt": {
+                "description": "For `perms`: show missing `ax` and `screen` prompts. For `input`, also set `pane`. Only the user can give a permission.",
+                "type": "boolean"
+              },
+              "role": {
+                "description": "For `find`: the AX role, for example `AXButton`.",
+                "type": "string"
+              },
+              "sequence": {
+                "description": "For `batch`: 1 to 20 operations. Only `el`, `windowId`, `pid`, `x`, `y`, `toX` and `toY` can use a previous result, as the full value. Examples: `$prev.el`, or `$0.matches[0].center[0]` for `x`. `yielded_to_human` always stops the sequence.",
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "steps": {
+                "description": "For `drag`: mouse position count (default 20).",
+                "type": "number"
+              },
+              "stopOnError": {
+                "description": "For `batch`: stop after the first error (default `true`).",
+                "type": "boolean"
+              },
+              "strokes": {
+                "description": "For `path`: 1 to 300 lines. Each line is a flat `[x,y,x,y]` sequence of 2 points or more. `windowId` or `pid` is necessary. After an error, `completed` gives the number of full lines: continue from there.",
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "text": {
+                "description": "For `type`: the text, also emoji and CJK. A tab pushes `tab`, and a new line pushes `return`, which can send a message or a `<form>`. A password field gives `[redacted]`, and `type` and `key` into it give an error: the user must type passwords. `focusUnknown:true`: no password field check was possible. If a page moves the keyboard input, a password field with no `secure_input` can get up to 25 characters. `text_too_long_for_time`: no text was typed: send it in parts.",
+                "type": "string"
+              },
+              "timeoutMs": {
+                "description": "The time limit in milliseconds. For `wait`: 50 to 30000 (default 5000). Less than 30000 can stop after 5 s with no change. For `open`: 1000 to 20000 (default 10000).",
+                "type": "number"
+              },
+              "title": {
+                "description": "For `find`: case-insensitive text in the title, description or help. `matchedBy` gives the field: check it before `perform`. A `batch` that uses the result must also give `role`. For `targets` and `screenshot`: text in the window title.",
+                "type": "string"
+              },
+              "toX": {
+                "description": "For `drag`: end X.",
+                "type": "number"
+              },
+              "toY": {
+                "description": "For `drag`: end Y.",
+                "type": "number"
+              },
+              "url": {
+                "description": "For `open`: an `http` or `https` page. Use `wait` for the page title: `page:\"new\"` shows only a UI change, and `page:\"not_confirmed\"` can be the previous page. Example, with the `scroll` step 3 times: `{\"action\":\"open\",\"url\":\"https://a.com\"},{\"action\":\"wait\",\"for\":\"title\",\"title\":\"News\",\"pid\":\"$0.pid\",\"windowId\":\"$0.windowId\"},{\"action\":\"mouse\",\"op\":\"scroll\",\"dy\":-20,\"windowId\":\"$0.windowId\",\"x\":\"$0.center[0]\",\"y\":\"$0.center[1]\"},{\"action\":\"snapshot\",\"format\":\"text\",\"windowId\":\"$0.windowId\"}`",
+                "type": "string"
+              },
+              "value": {
+                "description": "For `setValue`: new value, usually text."
+              },
+              "valueContains": {
+                "description": "For `find`: case-insensitive text in the value.",
+                "type": "string"
+              },
+              "view": {
+                "description": "For `path`: the `[width,height]` of the area for your coordinates, for example `[1000,700]`. The tool puts this area in the middle of `box` and keeps its shape. With no `view`, give screen points and no `box`.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "visibleOnly": {
+                "description": "For `snapshot` and `targets`: only the parts on the screen (default `true`).",
+                "type": "boolean"
+              },
+              "w": {
+                "description": "For `area`: width in points.",
+                "type": "number"
+              },
+              "windowId": {
+                "description": "The window id from `targets` or `windows`. For `open`, `ok:true` can have `front:false`: not in front. For `activate`, `snapshot`, `find`, `wait` (not `focused`) and `screenshot`: the window to use. For `mouse`, `type` and `key`, the tool first moves the window to the front.",
+                "type": "number"
+              },
+              "x": {
+                "description": "The X coordinate in points from the left, on all displays. For an AX element, use `bbox[0]+bbox[2]/2`. A screenshot pixel `px` is the point `bbox[0]+px/scale`.",
+                "type": "number"
+              },
+              "y": {
+                "description": "Y in points from the top. For an AX element, use `bbox[1]+bbox[3]/2`.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "Computer"
+        },
+        {
+          "description": "Show a diff in the `diff -u` format to the user, in ANSI colors. Use it when the diff is the primary content of your response. For a hunk in a longer text, write the `<ma::emit::diff>` tag, then the diff text, then the end tag. The tag has one optional attribute, `title`. Do not put the patch text directly in your response.\n\nThe tool gives you the patch text with no change. Only the user sees the colors: added lines are lime green and removed lines are pink.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "patch": {
+                "description": "The full diff text in the `diff -u` format, for example from `git diff`.",
+                "type": "string"
+              },
+              "title": {
+                "description": "A title. The user sees it above the diff.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "patch"
+            ],
+            "type": "object"
+          },
+          "name": "DiffViewerShowDiff"
+        },
+        {
+          "description": "Get a web page after a browser loads it, for example a page that must run JavaScript. Use it only with a URL. Do not use it for a local file or for contents that the user gave you. For the login session of the user in Chrome, a click or a flow of steps, use `ChromeCDP` if you have it.\n\nThe browser always tries to look the same as a browser that a person operates. No parameter changes this. The tool gives the page text in `content`.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "binary": {
+                "default": false,
+                "description": "Set it to `true` only if you must have binary bytes. The tool gives a small body as base64, and only the path of a large body. The default is `false`: the harness replaces each binary body with a `<ma::agent::binary-result .../>` summary of the mime type, the length and the disk path. The harness does not give binary bytes as text.",
+                "type": "boolean"
+              },
+              "cleanup": {
+                "default": "basic",
+                "description": "The whitespace changes, for each format. The default is `basic`: keep one empty line where the page has more.\n- `aggressive`: change each sequence of whitespace to one space and remove empty lines.\n- `off`: no changes.",
+                "enum": [
+                  "off",
+                  "basic",
+                  "aggressive"
+                ],
+                "type": "string"
+              },
+              "eval": {
+                "description": "Optional. A JavaScript expression that the browser calculates in the page.",
+                "type": "string"
+              },
+              "eval_mode": {
+                "description": "Optional. The result mode for `eval`. The default is `value`, or `page` with a `selector`.\n- `value`: the value of `eval`.\n- `page`: the page in `format`, after `eval`.",
+                "enum": [
+                  "value",
+                  "page"
+                ],
+                "type": "string"
+              },
+              "format": {
+                "default": "markdown",
+                "description": "The default is `markdown`, clean text for documents.\n- `links`: the URLs, to find more pages.\n- `accessibility`: the structure tree.\n- `original`: the bytes with no changes.",
+                "enum": [
+                  "markdown",
+                  "text",
+                  "html",
+                  "links",
+                  "accessibility",
+                  "original"
+                ],
+                "type": "string"
+              },
+              "selector": {
+                "description": "Optional. A CSS selector of an element to wait for, for an SPA that adds its contents after the page loads.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session name that keeps the cookies and the localStorage. A path gives an error. An empty string disables the default session. The cookies and the tokens are on the disk as JSON text that each user with access to the disk can read. Do not put the name of the user in the session name. Do not use one session in two Fetch requests at the same time.",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "timeout_sec": {
+                "default": 30,
+                "description": "The time limit in seconds to load the page. Increase it for a slow page.",
+                "maximum": 120,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "url": {
+                "description": "Necessary. It must start with `http://` or `https://`. The maximum is 4096 characters. For an image URL, the tool gives the image, or the path of a saved file when the model cannot read images.",
+                "type": "string"
+              },
+              "wait_until": {
+                "default": "domcontentloaded",
+                "description": "The event that the tool waits for. The default is `domcontentloaded`: the HTML.\n- `load`: each file of the page. Page scripts that look for a browser that an agent controls get more time.\n- `networkidle0`: 500 ms with no network requests, for an SPA.",
+                "enum": [
+                  "load",
+                  "domcontentloaded",
+                  "networkidle0"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          },
+          "name": "Fetch"
+        },
+        {
+          "description": "Examine or clear the file locks of the agents, in the cwd and below it. Use it when `Edit` or `Write` gives a lock error. Use it to know which session has the lock on a file. To change a file, use `Edit` or `Write`. The tool gives the result of the `action`.\n\nA lock error comes after some seconds of tries (default 30). Do not use `Edit` again immediately. Wait a short time, or use this tool. If the lock stays, show the data of the lock to the user. Then wait for the user to tell you.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "- `list`: show each lock in the tree, with the session, pid and host that have it, and the time since the lock started.\n- `inspect`: show the data of one lock and its session.\n- `clear-stale`: remove each lock of a stopped process, and each lock made more than 5 minutes before. The tool gives the number of removed locks.\n- `clear`: remove one lock. This is dangerous when the peer continues to operate.",
+                "enum": [
+                  "list",
+                  "inspect",
+                  "clear-stale",
+                  "clear"
+                ],
+                "type": "string"
+              },
+              "format": {
+                "default": "text",
+                "description": "The default is `text`.\n- `text`: ANSI lines for the transcript.\n- `json`: data for a script.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "description": "For `list` and `clear-stale`: the directory (default: the cwd). For `inspect` and `clear`: the full path of the locked file, not the `.locked` file.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "LockStatus"
+        },
+        {
+          "description": "Show the sessions on this computer, with this session as `(you)`. Use it before you send a message. For a sub-agent, use `SubAgentsMailbox`.\n\nThe tool gives the short id, status, model, directory and work of each session, or one peer for `inspect`.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "- `list` (default): all sessions.\n- `inspect`: one peer.\n\nStatus of a session:\n- `online`: it writes its status.\n- `busy`: in a turn.\n- `idle`: it waits.\n- `stale`: no new status for some time.\n- `hung`: the process operates, with no status.\n- `dead`: the process stopped.\n- `offline`: it stopped correctly, or it has no correct status.",
+                "enum": [
+                  "list",
+                  "inspect"
+                ],
+                "type": "string"
+              },
+              "format": {
+                "description": "The default is `text`.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "include": {
+                "description": "For `inspect`. The default is `tasks`, `activity`, `jobs`. Also: `fleet` (sub-agents), `transcript`.",
+                "items": {
+                  "enum": [
+                    "tasks",
+                    "jobs",
+                    "fleet",
+                    "activity",
+                    "transcript"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "liveOnly": {
+                "description": "For `list`: only the sessions that can get a message.",
+                "type": "boolean"
+              },
+              "peer": {
+                "description": "Necessary for `inspect`. A short id, a session id, or `@name`.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "IntercomPeers"
+        },
+        {
+          "description": "Send a message to one or more peers. A peer is a session that you did not start, for example in a different window or project. Use it to give a result, stop a peer, or tell that you use an item or cannot continue. Do not use it for each step of your work. For a sub-agent, use `SubAgentsMailbox` if you have it.\n\nThe tool gives the message id and the sessions that got it or did not.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "description": "Necessary. The peer does not have your context. Tell it who you are and the data that you must get. The maximum is about 256 KiB.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "- `message` (default): if the peer waits, the message starts a turn. If not, the message waits for the next turn of the peer.\n- `interrupt`: an important message that does not stop a turn. The peer sees the number of `interrupt` messages.",
+                "enum": [
+                  "message",
+                  "interrupt"
+                ],
+                "type": "string"
+              },
+              "replyTo": {
+                "description": "The id of the previous message, for display only.",
+                "type": "string"
+              },
+              "to": {
+                "description": "Necessary. A short id (`a1b2c3d4`), a session id, or a prefix of an id or name that only one session has. Use `all` for all available peers, or `project` for your project directory. You cannot send a message to this session.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "to",
+              "body"
+            ],
+            "type": "object"
+          },
+          "name": "IntercomSend"
+        },
+        {
+          "description": "Read again the Intercom messages that you got. Do not use it to wait: new messages come at each turn automatically. A message can come two times. If you did the work of a message `id` before, do not do it again. The tool gives the session id, model, timestamp and body of each message, or an empty text.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "format": {
+                "description": "The default is `text`.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "description": "The maximum number of messages. The default is 20.",
+                "type": "number"
+              },
+              "scope": {
+                "description": "- `unread` (default): the messages after you last used this tool.\n- `recent`: the last messages.",
+                "enum": [
+                  "unread",
+                  "recent"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "IntercomInbox"
+        },
+        {
+          "description": "Read and change the permanent memory entries of the user, and the short-term entries of this session. Use it when the user tells you to show your memory. Use it before you debug a symptom that you know, or before you save an entry with new information.\n\nTo save an entry, write the `<ma::emit::memory>` tag in your response. Do not use `add`.\n\nThe tool gives entries with the id, the timestamp and the body. The first line of `list` gives the total. `clear` gives the number of removed entries.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "- `list`: one page of entries.\n- `read`: one full body.\n- `add`: do not use it to save during a response. For that, write the `<ma::emit::memory>` tag. Before you save, run `list` with a `query`.\n- `edit`: replace a body.\n- `remove`: delete one entry.\n- `clear`: remove all `short-term` entries.",
+                "enum": [
+                  "list",
+                  "read",
+                  "add",
+                  "edit",
+                  "remove",
+                  "clear"
+                ],
+                "type": "string"
+              },
+              "body": {
+                "description": "For `add` or `edit`, and for the body of the `<ma::emit::memory>` tag. One line is best: the tool changes more lines into one. Do not save a long text, a date prefix or a secret. Do not save the status of one task. The harness adds the timestamp.",
+                "type": "string"
+              },
+              "format": {
+                "default": "text",
+                "description": "The default is `text`.\n- `text`: short lines for a person.\n- `json`: data, to get specified values.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "description": "Necessary for `read`, `edit` and `remove`. The entry id, from a `<ma::agent::memory-saved>` tag or a `list` result. Examples: `mwklay8d-a8f3`, `3` (`short-term`).",
+                "type": "string"
+              },
+              "limit": {
+                "description": "The page length, for `list` only. The default is 20. The maximum is 100 (the tool decreases a larger value).",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of newest entries to ignore, for `list` only. The default is 0. With `limit` 20, the value 20 gives the page before. The `next:` line after the entries gives the next value (`next_offset` in `json`).",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "query": {
+                "description": "A case-insensitive text to find in each body, for `list` only. Use it with `limit` and `offset`. Use it before you save. If an entry tells the same fact, use `edit` on it, not `add`.",
+                "type": "string"
+              },
+              "scope": {
+                "description": "- `global`: all projects.\n- `project`: this project.\n- `short-term`: this session only. It keeps 20 entries. Then a new entry removes the first entry.",
+                "enum": [
+                  "global",
+                  "project",
+                  "short-term"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "scope"
+            ],
+            "type": "object"
+          },
+          "name": "MemoryTool"
+        },
+        {
+          "description": "Show the active model and its functions at this time. Use it, not your previous data, before you tell the user that you cannot do a task. An example is to read an image or a file type. The model can change during a session or after `--resume`.\n\nThe tool gives the provider, the context window and the maximum output tokens. It also gives the input types, how the model can think before its output, the `effort` levels, the prompt cache, the cost and the `cwd`.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "ModelInfo"
+        },
+        {
+          "description": "Save a prompt in the prompt library of the user. Use it when the user tells you to save an instruction to use again. Do not use it for Agent Skills, or without an instruction from the user. The tool gives a result line. Then the '&' menu shows the prompt, and '&name' expands to it.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "description": "The full prompt text, kept as you wrote it. Include all that the user wants to use again.",
+                "type": "string"
+              },
+              "description": {
+                "description": "One line that the '&' menu shows.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Letters, digits, the hyphen and `_` only. The user types it after '&'.",
+                "type": "string"
+              },
+              "overwrite": {
+                "description": "Replace a prompt with the same name. With `false` (the default), the tool gives an error.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "body"
+            ],
+            "type": "object"
+          },
+          "name": "PromptNew"
+        },
+        {
+          "description": "Show all saved prompts in the prompt library of the user. Use it before you save, change or delete a prompt. Use it also when the user names a saved prompt, or when a typed '&name' did not expand. To read a body, use `PromptShow`. The tool gives the name, description, `scope` and file path of each prompt.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "PromptList"
+        },
+        {
+          "description": "Show the full body of one saved prompt. Use it to read or show the accurate prompt text. When you do not know the name, or to find prompts, use `PromptList`.\n\nThe tool gives the full body text, or an error for an unknown name.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The prompt name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "PromptShow"
+        },
+        {
+          "description": "Change the description, the body or the name of one saved prompt. Use it when the user tells you to change a saved prompt. Give one or more fields. Only those fields change. To make a prompt, use `PromptNew`.\n\nThe tool gives a result line with the prompt name, or an error.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "description": "The new full prompt text.",
+                "type": "string"
+              },
+              "description": {
+                "description": "The new description (one line).",
+                "type": "string"
+              },
+              "name": {
+                "description": "The prompt name.",
+                "type": "string"
+              },
+              "rename": {
+                "description": "The new name of the prompt.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "PromptEdit"
+        },
+        {
+          "description": "Delete one saved prompt. Use it only when the user tells you to remove a prompt. To change a prompt, use `PromptEdit`. To replace a prompt, use `PromptNew` with `overwrite`, not this tool.\n\nThe tool gives a result line, or an error for an unknown name.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "The prompt name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "PromptDelete"
+        },
+        {
+          "description": "Schedule a prompt to run on a cron expression or at an interval. Use it to do a task at a specified time. Use it also to monitor a code change or a command that deploys code, until the result is stable. To show or cancel a task, use `ScheduleCronList` or `ScheduleCronDelete`. Do not schedule a task that pushes, deletes or deploys without the approval of the user. The tool gives the id and next start time of the new task.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "cron": {
+                "description": "A standard 5-field cron expression (minute, hour, day of month, month, day of week) in local time. You can use `*`, ranges (`1-5`), steps (`*/15`) and sets (`1,15,30`). For example, `0 9 * * 1-5` is 9 AM on weekdays. Give this value or `every`.",
+                "type": "string"
+              },
+              "every": {
+                "description": "An interval, for example `5m`, `2h`, `1d` or `2 hours`. The tool changes an interval of one minute or more to a cron expression, and adjusts it to a cron step. Give this value or `cron`.",
+                "type": "string"
+              },
+              "prompt": {
+                "description": "Necessary. The prompt to run at each start, as a user turn between turns.",
+                "type": "string"
+              },
+              "recurs": {
+                "description": "The default is `true`. Set `false` for a one-time task, which the tool deletes after it runs. The maximum is 50 tasks for each session. A task that runs again stops after 7 days.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          "name": "ScheduleCronCreate"
+        },
+        {
+          "description": "Show the scheduled tasks of this session, also the tasks that the user made with the `/loop` and `/schedule` commands. To change a task, use `ScheduleCronReschedule` or `ScheduleCronDelete`. The tool gives the id, cron expression or interval, next start time and prompt of each task.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "ScheduleCronList"
+        },
+        {
+          "description": "Cancel a scheduled task when the task is complete or the user does not want it. It also cancels a task of the `/loop` or `/schedule` commands. To change the next start time, use `ScheduleCronReschedule`. The tool gives the removed id and the number of tasks that stay.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The 8-character task id.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "ScheduleCronDelete"
+        },
+        {
+          "description": "Change the next start time of a scheduled task. Use it to set a new interval, or to move a one-time task to a different time. To make a task, use `ScheduleCronCreate`. The tool gives the new interval and the next start time.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "every": {
+                "description": "A new interval between the starts, for example `30s`, `5m` or `2h`. Give this or `nextAtMs`.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Necessary. The 8-character task id.",
+                "type": "string"
+              },
+              "nextAtMs": {
+                "description": "A Unix time in milliseconds for one start of the task. Then the task uses its cron expression or interval again. Give this value or `every`.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "ScheduleCronReschedule"
+        },
+        {
+          "description": "Read a saved session. It can be this session or a previous session. For the live context, quota and cost, use `SessionInfo`.\n\n`window` (the default) gives entries in pages. `search` finds text in one session or in the newest sessions. `blob` gives the full output of one tool result, before the harness made it shorter. `dump` gives the full session and is large: use `window` when possible.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "The data to read.",
+                "enum": [
+                  "window",
+                  "meta",
+                  "list",
+                  "search",
+                  "tool_calls",
+                  "blob",
+                  "dump"
+                ],
+                "type": "string"
+              },
+              "anchor": {
+                "description": "For `window`: `start` (the first entry) or `end` (the newest entry). The default is `end`.",
+                "enum": [
+                  "start",
+                  "end"
+                ],
+                "type": "string"
+              },
+              "cwd": {
+                "description": "For `list`: only the sessions with this `cwd`.",
+                "type": "string"
+              },
+              "format": {
+                "description": "For `dump`: the output format. The default is `markdown`.",
+                "enum": [
+                  "markdown",
+                  "xml"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "description": "The page length. For `window`, the default is 10 and the maximum is 500. For `list`, the default is 25. For `search` and `tool_calls`, it is 20.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "maxBytes": {
+                "description": "For `blob`: the maximum number of bytes. The default is 65536.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "For `window`, `list`, `search` and `tool_calls`: the number of entries to ignore. For `window`, the tool counts from the `anchor`. The default is 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "previewChars": {
+                "description": "For `window` and `search`: the maximum number of characters of each entry body. The default is 600 for `window` and 160 for `search`.",
+                "minimum": 80,
+                "type": "integer"
+              },
+              "query": {
+                "description": "For `search`: the text to find. For `list`: text in the `sid` or `cwd`. It is case-insensitive.",
+                "type": "string"
+              },
+              "sid": {
+                "description": "The session: a full id, the start of one id (for example, `bc567526`), `last` or `newest`. The default is `last`, this session. `newest` is the newest saved session. Without it, `search` examines the newest sessions. If the start agrees with more than one id, the tool gives an error with these ids.",
+                "type": "string"
+              },
+              "tool": {
+                "description": "For `tool_calls`: only the entries for this tool, for example `Bash`.",
+                "type": "string"
+              },
+              "toolUseId": {
+                "description": "For `blob`: the `tool_use` id of the output.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SessionHistory"
+        },
+        {
+          "description": "Show the status of this session at this time. The tool gives how full the context is, the turns, the `effort` and the quota limits. It also gives the tokens, the approximate cost in USD, the `cwd` and the time since the start. For the model functions, use `ModelInfo`.\n\nUse it when the user wants to know these values, or to find if your context is too full.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "SessionInfo"
+        },
+        {
+          "description": "Find, examine and load an Agent Skill. A skill is a directory for one task, with a SKILL.md file of instructions, scripts and other files. The tool finds the skills again each time. The system prompt shows the skills found at session start.\n\nUse it when a task agrees with a skill description, or to do a task again with the same steps. Do not use it for a short command. Read a skill before you do its steps. Tell the user the name of the skill that you read.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "- `list`: all skills with their `scope` and directory, also broken skills and the copies in other roots. Of two roots with the same skill, the tool uses the root nearer to the project. No `maxSkills` limit applies.\n- `info`: the frontmatter of one skill, without the body.\n- `read`: the full SKILL.md body, the other files in the skill directory, and the `allowed-tools` field. If the skill has `allowed-tools`, use only those tools. The harness does not stop the other tools.",
+                "enum": [
+                  "list",
+                  "info",
+                  "read"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "description": "Necessary for `info` and `read`. The `name` field in the SKILL.md frontmatter. A skill can come from a source that is possibly not safe. Then examine its SKILL.md and its scripts before you do its steps.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "Skill"
+        },
+        {
+          "description": "Speak text to the user through the speakers of the computer. Use it when the user wants to hear the result, or when a short spoken message helps. Do not use it for code, a URL, a table or much markdown. Do not speak a written response that the user reads. The tool gives a job id immediately, and the voice continues in the background.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "description": "Necessary. Sentences without markdown are best. The voice speaks markdown, code and URLs as you write them, and this is bad to hear. First, change them into spoken words.\n\nKeep the text short. For a long text, speak a short summary and keep the data on the screen. The maximum is 8000 characters.",
+                "type": "string"
+              },
+              "wait": {
+                "default": false,
+                "description": "The default is `false`: the tool gives a job id immediately. With `true`, the tool waits until the voice stops or until its time limit. Use `true` only for a short line, when the voice must speak all of it before you continue. Do not use it for a long text: the turn stops until the voice stops.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "name": "Speak"
+        },
+        {
+          "description": "Show if a voice job continues. Use it before you wait, speak again, or stop a job. To stop a job, use `SpeakStop`. The tool gives the status of one job, or of all jobs in this session.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The job id that `Speak` gave, for example `s1`. With no id, the tool gives all jobs in this session.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SpeakStatus"
+        },
+        {
+          "description": "Stop the voice. Use it immediately when the user tells you to stop, or when you spoke incorrect words. To see if a job continues, use `SpeakStatus`.\n\nThe tool gives a message that the job stopped, or that the job was complete before.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The job id that `Speak` gave, for example `s1`. With no id, the tool stops all active voice jobs in this session.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SpeakStop"
+        },
+        {
+          "description": "Give one unit of work, with all its data, to a sub-agent that operates in the background.\n\nUse it when the unit uses much of your context or does not use the result of other work. Do not use it for a small change, or for work that must frequently interchange data with you.\n\nThe tool gives the sub-agent id, type, model, `isolation` value and session id. When the sub-agent stops, a summary of one line comes between turns.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent": {
+                "description": "The sub-agent type:\n- `explorer`: read files.\n- `planner`: make a sequence of steps.\n- `worker`: make changes.\n- `reviewer`: find errors in changes.\n- `integrator`: run the checks and make the commit.\n- `log-miner`: examine logs.\n\nA type gives Read, Glob, Grep and Bash. `explorer`, `reviewer` and `worker` add WebSearch and Fetch. `worker` adds Edit and Write. `planner` and no type get all your tools. Without a type, the tool uses `system`. A `worker` does not use git or run the full checks.",
+                "type": "string"
+              },
+              "budget": {
+                "additionalProperties": false,
+                "description": "Optional. The supervisor stops a sub-agent above a limit.",
+                "properties": {
+                  "deadlineSec": {
+                    "description": "The maximum time, in seconds.",
+                    "type": "number"
+                  },
+                  "maxTokens": {
+                    "description": "The maximum number of output tokens, with the tokens to think.",
+                    "type": "number"
+                  },
+                  "maxTurns": {
+                    "description": "The maximum number of model responses.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "effort": {
+                "description": "Optional. Give only a level that the model of the sub-agent accepts (see `effort.levels` in `ModelInfo`). If possible, do not give it. Then the sub-agent uses the level of the lead if its model accepts it, or the model default. The tool rejects an incorrect level. If the tool does not know the levels, the sub-agent can stop at its start.",
+                "type": "string"
+              },
+              "expectArtifacts": {
+                "description": "The full paths of the files that the sub-agent must make. The supervisor marks the sub-agent `done` only when each file is there and is not empty. If not, the result is `incomplete` and tells you. Use it when the task must make a file, for example `[\"/abs/findings.md\"]`. The sub-agent gets these paths.\n\nA type that cannot change files (`explorer`, `planner`, `reviewer`, `log-miner`) gives the files with `deliverables` in `SubAgentsReportResult`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "isolation": {
+                "description": "The context of the sub-agent:\n- `fresh`: only the task and the system prompt of the sub-agent.\n- `fork`: the full history of this session. Use it for a side task that must have your context.\n\nThe default is `fresh`. For `planner`, the default is `fork`.",
+                "enum": [
+                  "fresh",
+                  "fork"
+                ],
+                "type": "string"
+              },
+              "label": {
+                "description": "A short name in the sub-agent widget. The default is the sub-agent type.",
+                "type": "string"
+              },
+              "model": {
+                "description": "Optional. Without it, the sub-agent uses `MINIMAL_AGENT_SUBAGENT_MODEL`, or the model of the lead. Set `MINIMAL_AGENT_SUBAGENT_AUTO_TIER=1` to get a model for each role. With an unknown id, the sub-agent stops at its start with an error status.",
+                "type": "string"
+              },
+              "system": {
+                "description": "The system prompt for the role of the sub-agent. If you give it, it replaces the prompt of the `agent` type, but not the tools of the type. It goes above the task.",
+                "type": "string"
+              },
+              "task": {
+                "description": "Necessary. Give the result, the limits of the work and the files that the sub-agent can change. Also tell which output the sub-agent must send back. This text is the most important cause of a good result.\n\nUse 1 sub-agent to find one fact, and 2 to 4 sub-agents to compare items. A sub-agent cannot start a sub-agent. Thus divide the work into units in the lead.",
+                "type": "string"
+              },
+              "taskId": {
+                "description": "The id of the `Task` item that the sub-agent does, for example `1` or `1a`. When the sub-agent is `done`, the harness sets the task to `done`. If not, the harness cancels the task and records the cause.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "task"
+            ],
+            "type": "object"
+          },
+          "name": "SubAgentsSpawnAgent"
+        },
+        {
+          "description": "Show the sub-agents of this session, before you get a result or stop a sub-agent. For one sub-agent, use `SubAgentsAgentStatus`. The tool does not read the transcripts.\n\nThe tool gives the id, type, status and tokens of each sub-agent. For an active sub-agent, it also gives the time since its start and its last step.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "SubAgentsListAgents"
+        },
+        {
+          "description": "Show the status of one sub-agent, or of all sub-agents. The status has the completed steps, the model, the `isolation` value and the connected session. To read a result, use `SubAgentsAgentResult`. To read the last steps, use `SubAgentsAgentOutput`. The tool gives a status text with no transcript.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "The sub-agent id, for example `A2`. Without it, the tool shows all sub-agents.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SubAgentsAgentStatus"
+        },
+        {
+          "description": "Get the result of a `done` sub-agent into your context. Only this sub-agent tool gives the result. Read the result before you use the work. Do not accept an `incomplete` result as a completed task. Before you set a task to `done`, make sure that each file of the result is there. To monitor an active sub-agent, use `SubAgentsAgentOutput`.\n\nThe tool gives the full summary and the artifact paths, not the transcript. For an error status or `incomplete`, it also gives the last 20 log lines.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Necessary. The sub-agent id (`A2`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "SubAgentsAgentResult"
+        },
+        {
+          "description": "Show the last steps of one sub-agent, with their times: the tools that it used and its text. Use it to monitor a sub-agent, but not frequently. The widget and the summary between turns usually give sufficient data. To read a result, use `SubAgentsAgentResult`. The tool gives a short text, not the transcript.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Necessary. The sub-agent id (`A2`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "SubAgentsAgentOutput"
+        },
+        {
+          "description": "Send and read short messages between the lead and its sub-agents. Do not use it for general messages.\n\nA sub-agent that runs gets a new message when its tool step ends. The lead gets a `blocker` immediately. It sees other types only when it uses `read`.\n\nThe tool gives one line for `post`, or your newest 30 messages for `read`.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "- `post`: send a message.\n- `read` (default): read your messages.",
+                "enum": [
+                  "post",
+                  "read"
+                ],
+                "type": "string"
+              },
+              "body": {
+                "description": "Necessary for `post`.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "For `post`: `note` (default), `claim`, `handoff`, `blocker` or `continue`. `blocker` starts a lead turn. `continue` (lead only) starts a stopped sub-agent again, with `body` as its task.",
+                "type": "string"
+              },
+              "since": {
+                "description": "For `read`: a full ISO time, for example `2026-12-15T11:58:45Z`. The tool gives only newer messages.",
+                "type": "string"
+              },
+              "to": {
+                "description": "Necessary for `post`: `lead`, a sub-agent id (`A3`), or `*` for each sub-agent that runs at this time.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SubAgentsMailbox"
+        },
+        {
+          "description": "Stop the process of a sub-agent, and set the status of an active sub-agent to `stopped`. Use it when a sub-agent is not necessary, when a newer sub-agent replaced it, or when its work is incorrect. To read a result, use `SubAgentsAgentResult`.\n\nThe tool gives a line with the id and the cause that you gave, or an error for an unknown id.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Necessary. The sub-agent id (`A2`).",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Optional. A short cause. The tool records it on an active sub-agent.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "SubAgentsStopAgent"
+        },
+        {
+          "description": "Make and monitor the task board of this session. The user sees the board live. Use it for 3 or more steps. Do not use this tool for small work of 1 or 2 steps. Use `add_many` with `tasks` to add all steps, then `start` and `done` with the board id.\n\nDo not write the board again as text. Use `canceled` for a task that you stopped, and `done` for a task that you completed. A completed parent task is `done`, not `canceled`. The tool gives an `OK` line, and for most operations the board.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "The operation:\n- `start`: set the task to `doing`. The parent also starts.\n- `done`: set the task to `done`. When no subtask is open, the parent becomes `done` automatically. Before that, the parent stays `doing`.\n- `remove`: remove a task and its subtasks.\n- `replace_plan`: replace the board with a new tree.\nIf the tool rejects your input, try again one time. After `start`, `done` and `status`, the next turn shows the board. Do not use `list` only to see it.",
+                "enum": [
+                  "add",
+                  "add_many",
+                  "replace_plan",
+                  "update",
+                  "status",
+                  "start",
+                  "done",
+                  "remove",
+                  "reorder",
+                  "list",
+                  "clear"
+                ],
+                "type": "string"
+              },
+              "after": {
+                "description": "Optional, for a top-level `add`. The new task goes after this top-level task and its subtasks. Without it, or for an unknown or subtask id, it goes at the end.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "filter": {
+                "description": "For `list`: the status of the tasks to show. The tool ignores it at this time.",
+                "enum": [
+                  "all",
+                  "active",
+                  "done",
+                  "canceled"
+                ],
+                "type": "string"
+              },
+              "force": {
+                "description": "For `clear`. Set `true` to clear the board when a task is `doing`.",
+                "type": "boolean"
+              },
+              "format": {
+                "default": "text",
+                "description": "The default is `text`. With `json`, the tool gives the same data as JSON.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "description": "Necessary for `update`, `status`, `start`, `done` and `remove`. The task id from the board or the last result, for example `1` or `1a`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "items": {
+                "description": "An alias of `tasks`. Use `tasks`.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "children": {
+                      "description": "Optional. The subtask titles, as strings, at depth 2.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "title": {
+                      "description": "A top-level task title.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "order": {
+                "description": "Necessary for `reorder`. The top-level task ids in the new sequence. Subtasks move with their parent.",
+                "items": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
+                "type": "array"
+              },
+              "parallel": {
+                "description": "For `start`. The tool ignores it, and does not change other `doing` tasks.",
+                "type": "boolean"
+              },
+              "parent": {
+                "description": "The parent id of the new subtask. Use it with `add`, or with `add_many` and `titles`. Do not use it with `tasks` or `items`.",
+                "pattern": "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "query": {
+                "description": "For `list`: the text to find in the titles. The tool ignores it at this time.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Optional. The cause that the tool records for `canceled`.",
+                "type": "string"
+              },
+              "status": {
+                "description": "Necessary for `status`. Optional for `update`. Use `canceled` for a task that you stopped. Use `done` for a task that you completed.",
+                "enum": [
+                  "todo",
+                  "doing",
+                  "done",
+                  "canceled"
+                ],
+                "type": "string"
+              },
+              "tasks": {
+                "description": "The recommended task tree for `add_many` or `replace_plan`. Each item is `{title, children?}`. Give one top-level task for each part of the work, with its steps as subtasks. Give only one of `tasks`, `items` or `titles`, and no `parent`.\n\nDo not use `done` on the parent, because the parent becomes `done` automatically. Do not change the array to a string.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "children": {
+                      "description": "Optional. The subtask titles, as strings, at depth 2.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "title": {
+                      "description": "A top-level task title.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "title": {
+                "description": "Necessary for `add`. The task title, on one line. For `update`, give a title, a status or the two.",
+                "type": "string"
+              },
+              "titles": {
+                "description": "Task titles with no subtasks, or the subtasks of one `parent`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "name": "Task"
+        },
+        {
+          "description": "Set the title of this session. With `title`, the tool writes that title. Without `title`, the tool makes a new title from the user messages with a small model.\n\nUse it only when the user tells you to set or change the title. Use it also when the work of the session changed much. Do not use it to read the title. Do not use it on each turn.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "lock": {
+                "description": "If `true`, the tool writes a user title. Automatic titles do not replace it. Use `true` only with a `title` that the user gave you. The default is `false`.",
+                "type": "boolean"
+              },
+              "title": {
+                "description": "The new title, 2 to 6 words. Without it, the tool makes a title.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "SessionTitle"
+        },
+        {
+          "description": "Find information on the web. Use it for facts that are possibly newer than your data, or for a URL. Use it to make sure that a fact is correct before you give it. Do not use it when this session or a file that you read has the result.\n\nThe tool gives the results. Each result has a title, URL, short text, date and source. Give the URL of each page that you use in your response. After some errors, the tool waits and tries again. Do not send the same request again immediately.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "default": 10,
+                "description": "The default is 10. A small number is usually better: only the first 5 results are frequently important.",
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "country": {
+                "description": "An ISO country code of 2 letters (for example, `US`) or `ALL`.",
+                "type": "string"
+              },
+              "format": {
+                "default": "text",
+                "description": "The default is `text`.\n- `text`: short lines for a person.\n- `json`: data with the same fields, to get specified values.",
+                "enum": [
+                  "text",
+                  "json"
+                ],
+                "type": "string"
+              },
+              "freshness": {
+                "description": "`pd` (the last day), `pw` (week), `pm` (month), `py` (year), or a range `YYYY-MM-DDtoYYYY-MM-DD`.",
+                "type": "string"
+              },
+              "lang": {
+                "description": "A language code of 2 letters, for example `en`.",
+                "type": "string"
+              },
+              "offset": {
+                "description": "The page, from 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Necessary. The maximum is 400 characters. Most providers give better results for 2 to 6 important words than for sentences.",
+                "type": "string"
+              },
+              "safesearch": {
+                "description": "The level at which the provider removes content that is not safe for all persons.",
+                "enum": [
+                  "off",
+                  "moderate",
+                  "strict"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "default": "web",
+                "description": "- `web`: general pages.\n- `news`: pages that give the newest facts.",
+                "enum": [
+                  "web",
+                  "news"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "name": "WebSearch"
+        }
+      ]
+    }
+  ],
+  "scenario": "tool-calls-not-run-continue"
+}

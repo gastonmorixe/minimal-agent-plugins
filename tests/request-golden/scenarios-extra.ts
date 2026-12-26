@@ -567,6 +567,17 @@ export const EXTRA_SCENARIOS: Scenario[] = [
     keep: [-1],
   },
   {
+    // Pins the note after the server refused each tool call of a reply. The
+    // server refuses each time, so the last request is the one with the note.
+    name: "tool-calls-not-run-continue",
+    script: Array.from({ length: 3 }, () => ({
+      text: "notice",
+      stopDetails: { type: "tool_calls_not_run", message: "undeclared_parameter" },
+    })),
+    run: async ({ turn }) => turn("do the work, the server refuses the call"),
+    keep: [-1],
+  },
+  {
     // Pins the placeholder core inserts for an empty assistant reply that
     // hit the output-token limit, plus the output-truncated continue text.
     name: "empty-response-placeholder",

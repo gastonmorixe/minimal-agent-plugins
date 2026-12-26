@@ -546,3 +546,46 @@ describe("P4: a complete reply that the proxy did not store", () => {
     expect(mediaHashes(next.first)).toEqual([IMAGE_SHA])
   })
 })
+
+describe("a tool call that the server refused (todo 035)", () => {
+  /** The last chunk of an MTPLX server: the facts are next to `finish_reason`. */
+  const refusedEnd = JSON.stringify({
+    ...(JSON.parse(chunk({}, "stop")) as Record<string, unknown>),
+    mtplx_stats: { tool_calls_dropped: 1, tool_calls_dropped_reason: "undeclared_parameter" },
+  })
+  const refused = (...end: string[]) =>
+    sse(chunk({ role: "assistant", content: "notice" }), refusedEnd, "[DONE]", ...end)
+  const NOT_RUN = { type: "tool_calls_not_run", message: "undeclared_parameter" }
+
+  it("reaches the response as stopDetails, and the turn is stored", async () => {
+    const one = await turn([user("a")], refused(done(2, "h1")))
+    expect(one.response).toMatchObject({
+      text: "notice",
+      stopReason: "end_turn",
+      stopDetails: NOT_RUN,
+    })
+    const two = await turn(
+      [user("a"), assistant("notice"), user("again")],
+      textReply("ok", done(4, "h2")),
+    )
+    expect(two.first.prefix_len).toBe(2)
+    expect(two.response.stopDetails).toBeNull()
+  })
+
+  it("also when the end of the reply comes before delta.done", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      async start(c) {
+        const enc = new TextEncoder()
+        c.enqueue(enc.encode(refused()))
+        await Bun.sleep(80)
+        c.enqueue(enc.encode(sse(done(2, "h1"))))
+        c.close()
+      },
+    })
+    const { events } = startTurn([user("a")], { ...reply(""), body })
+    const stream = assembleStreamedResponse(events)
+    let step = await stream.next()
+    while (!step.done) step = await stream.next()
+    expect(step.value.stopDetails).toEqual(NOT_RUN)
+  })
+})

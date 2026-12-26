@@ -79,6 +79,12 @@ export function noticeDescription(notice: TurnNotice): string {
       return `[stream] Provider closed the response without a terminal event mid-output; auto-continuing from local state (${notice.attempt}/${notice.cap}).`
     case "stream_interrupted_capped":
       return `[stream] Provider closed the response without a terminal event ${notice.cap} times in a row mid-output; stopping. Partial output above is preserved.`
+    case "tool_calls_not_run_continuing":
+      return `[tool call] The server refused the tool calls of this reply (${notice.reason}). No tool ran. Continuing automatically (${notice.attempt}/${notice.cap}).`
+    case "tool_calls_not_run_stopped": {
+      const again = notice.attempts > 0 ? " again" : ""
+      return `[tool call] The server refused the tool calls of this reply${again} (${notice.reason}). No tool ran, and the agent stopped. The work is possibly not complete. Send a message to continue.`
+    }
     case "ask_denied":
       return `[ask] No host can answer "${notice.title}" (${notice.code}) in this run; denied the ask and sent the request unchanged.`
     case "model_adopted": {

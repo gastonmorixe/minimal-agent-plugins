@@ -57,6 +57,13 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Added
 
+- `20:05:00 -0500` **The turn continues one time when an MTPLX server refused all tool
+  calls of a reply** (`ma-turn-recovery-plugin`, `ma-acp-plugin`, todo 035). The plugin
+  owns the note to the model: the new kind `continue.tool_calls_not_run` and the sideband
+  tag `tool-calls-not-run`. The note tells the model to use all the tools again that did
+  not run, and it names no parameter. ACP clients get a warning when the turn continues,
+  and a second one when the agent stops because the server refused again. This needs the
+  core with the same change. Requests to other servers do not change.
 - `15:10:59 -0500` **The cache summary tells when `keep` can stop repeated misses**
   (`ma-cache-plugin`). `cache.didSummary` has two new optional fields: `strategy` and
   `modelSupportsKeepThinking`. For `strategy`, the two thinking causes count together to the

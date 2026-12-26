@@ -43,6 +43,7 @@ import streamInterruptedContinueMd from "./prompts/stream-interrupted-continue.m
   type: "text",
 }
 import toolArgsRunawayMd from "./prompts/tool-args-runaway.tmpl.md" with { type: "text" }
+import toolCallsNotRunMd from "./prompts/tool-calls-not-run.md" with { type: "text" }
 import toolCutMd from "./prompts/tool-cut.md" with { type: "text" }
 import turnAbortedMd from "./prompts/turn-aborted.md" with { type: "text" }
 
@@ -50,6 +51,7 @@ import turnAbortedMd from "./prompts/turn-aborted.md" with { type: "text" }
 export const KINDS: readonly SyntheticKind[] = [
   "continue.max_tokens",
   "continue.stream_interrupted",
+  "continue.tool_calls_not_run",
   "assistant.placeholder",
   "runtime.turn_aborted",
   "runtime.session_resumed",
@@ -297,6 +299,8 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
       )
     case "continue.stream_interrupted":
       return tagged(sb, "stream-interrupted", streamInterruptedContinueMd)
+    case "continue.tool_calls_not_run":
+      return tagged(sb, "tool-calls-not-run", toolCallsNotRunMd)
     case "assistant.placeholder":
       return fill(placeholderMd)
     case "runtime.turn_aborted":

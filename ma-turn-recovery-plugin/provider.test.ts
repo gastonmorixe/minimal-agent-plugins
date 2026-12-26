@@ -20,6 +20,11 @@ describe("turn recovery texts (bytes pinned)", () => {
       "The process stopped while this tool call ran. The tool call possibly ran to the end, stopped before the end, or did not start. Examine its effects before you run it again.",
     )
   })
+  test("tool_calls_not_run asks for all the tools again and names no parameter", () => {
+    expect(p.text("continue.tool_calls_not_run", {})).toBe(
+      "One or more tools in your last response did not run. Use all of those tools again. Send the full input for each of them. Do not write the text of that response again.",
+    )
+  })
   test("aborted orphan", () => {
     expect(p.text("tool_result.aborted", { site: "orphan" })).toBe(
       "The user stopped this tool call before it finished.",
@@ -90,9 +95,9 @@ describe("turn recovery texts (bytes pinned)", () => {
 })
 
 describe("turn recovery contract", () => {
-  test("lists the 27 kinds", () => {
-    expect(p.kinds).toHaveLength(27)
-    expect(new Set(p.kinds).size).toBe(27)
+  test("lists the 28 kinds", () => {
+    expect(p.kinds).toHaveLength(28)
+    expect(new Set(p.kinds).size).toBe(28)
   })
   test("never returns empty", () => {
     const cases: Array<[SyntheticKind, Record<string, string>]> = [
@@ -168,6 +173,7 @@ describe("turn-recovery tag lines come from the sideband API (design 40 step 10)
     ["runtime.stream_interrupted", {}, "stream-interrupted"],
     ["continue.stream_interrupted", {}, "stream-interrupted"],
     ["continue.max_tokens", {}, "max-tokens-continue"],
+    ["continue.tool_calls_not_run", {}, "tool-calls-not-run"],
   ]
   test("real codec: the tag line, one line feed, then the prose", async () => {
     const sb = await pluginSideband()

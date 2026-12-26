@@ -13,6 +13,7 @@
       "kinds": [
         "continue.max_tokens",
         "continue.stream_interrupted",
+        "continue.tool_calls_not_run",
         "assistant.placeholder",
         "runtime.turn_aborted",
         "runtime.session_resumed",
@@ -78,6 +79,15 @@
       "trust": "harness",
       "summary": "The previous response stopped at the output token limit. Continue.",
       "legacy": ["ma::agent::output-truncated"]
+    },
+    {
+      "kind": "tool-calls-not-run",
+      "direction": "to-model",
+      "placement": "turn",
+      "attrs": {},
+      "body": "none",
+      "trust": "harness",
+      "summary": "The server did not run the tool calls of the previous response. Send them again."
     },
     {
       "kind": "wrap-up",

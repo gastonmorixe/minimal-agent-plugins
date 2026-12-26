@@ -66,6 +66,7 @@ const TABLE_3_1: readonly (readonly [string, string, string])[] = [
   ["reflection-checkpoint", "reflection-checkpoint", "ma::agent::reflection-checkpoint"],
   ["reflection-ack", "reflection-checkpoint", "ma::emit::reflection-ack"],
   ["max-tokens-continue", "turn-recovery", "ma::agent::output-truncated"],
+  ["tool-calls-not-run", "turn-recovery", "ma::agent::tool-calls-not-run"],
   ["wrap-up", "turn-recovery", "ma::agent::wrap-up"],
   ["compaction", "turn-recovery", "ma::context::compaction"],
   ["behavior", "ma-base-prompt-plugin", "ma::sys::behavior"],

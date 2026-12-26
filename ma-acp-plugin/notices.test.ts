@@ -20,6 +20,19 @@ const SAMPLES: readonly TurnNotice[] = [
   { kind: "stream_interrupted_salvaged", severity: "warn", completedToolCalls: 1 },
   { kind: "stream_interrupted_continuing", severity: "warn", attempt: 1, cap: 1 },
   { kind: "stream_interrupted_capped", severity: "warn", cap: 1 },
+  {
+    kind: "tool_calls_not_run_continuing",
+    severity: "warn",
+    reason: "undeclared_parameter",
+    attempt: 1,
+    cap: 1,
+  },
+  {
+    kind: "tool_calls_not_run_stopped",
+    severity: "warn",
+    reason: "undeclared_parameter",
+    attempts: 1,
+  },
   { kind: "ask_denied", severity: "warn", code: "c", title: "t" },
   {
     kind: "model_adopted",
@@ -126,6 +139,27 @@ const PINNED_TEXT: readonly { name: string; notice: TurnNotice; text: string }[]
     name: "stream capped",
     notice: { kind: "stream_interrupted_capped", severity: "warn", cap: 4 } as TurnNotice,
     text: "[stream] Provider closed the response without a terminal event 4 times in a row mid-output; stopping. Partial output above is preserved.",
+  },
+  {
+    name: "tool calls not run, continuing",
+    notice: {
+      kind: "tool_calls_not_run_continuing",
+      severity: "warn",
+      reason: "undeclared_parameter",
+      attempt: 1,
+      cap: 1,
+    } as TurnNotice,
+    text: "[tool call] The server refused the tool calls of this reply (undeclared_parameter). No tool ran. Continuing automatically (1/1).",
+  },
+  {
+    name: "tool calls not run, stopped",
+    notice: {
+      kind: "tool_calls_not_run_stopped",
+      severity: "warn",
+      reason: "undeclared_parameter",
+      attempts: 1,
+    } as TurnNotice,
+    text: "[tool call] The server refused the tool calls of this reply again (undeclared_parameter). No tool ran, and the agent stopped. The work is possibly not complete. Send a message to continue.",
   },
   {
     name: "ask_denied",
