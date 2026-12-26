@@ -7,6 +7,8 @@ Full control of the Mac for [minimal-agent][ma], in two layers:
 
 Exposes one tool: **`Computer`** (an `action` enum, like `ChromeCDP`).
 
+See [`docs/lifecycle-and-paths.md`](docs/lifecycle-and-paths.md) for a concise reference on build triggers, daemon lifecycle, and filesystem paths under `~/Library/`.
+
 [ma]: https://github.com/gastonmorixe/minimal-agent-core
 
 ## Architecture
