@@ -4,13 +4,22 @@
  * that `fetchSessionInfo` starts when the cached quota is stale.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 
+import { AuthStore, resetDefaultAuthStoreForTests } from "@minimal-agent/core/host/auth-store"
+import { clearModelRegistry, clearProviderRegistry } from "@minimal-agent/core/host/model-registry"
+import { defaultNetworkClient } from "@minimal-agent/core/host/network"
+import {
+  clearProviderPlugins,
+  registerProviderPlugin,
+} from "@minimal-agent/core/host/provider-plugin"
+import { primeProviderSessionInfo } from "@minimal-agent/core/host/provider-session"
 import type { NetworkClient, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
+import { registerTestProvider } from "@minimal-agent/core/testing/provider-fixture"
 
 import { antigravityProviderPlugin } from "./adapter.ts"
 import { antigravitySecretsToBag } from "./auth.ts"
@@ -219,7 +228,7 @@ describe("primeAntigravitySessionInfo", () => {
     expect(fetchAntigravitySessionInfo()).toBeUndefined()
   })
 
-  test("refreshes an expired stored OAuth access token in memory before fetching quota", async () => {
+  test("uses the refresh of the host for an expired stored OAuth access token", async () => {
     process.env.MINIMAL_AGENT_HOME = makeAuthHome([
       oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, {
         accessToken: "expired-tok",
@@ -229,16 +238,61 @@ describe("primeAntigravitySessionInfo", () => {
       }),
     ])
     const seen: SeenRequest[] = []
+    const names: string[] = []
 
     await primeAntigravitySessionInfo({
       modelId: "gemini-4-neon",
-      networkClient: fakeNetwork(seen, { refreshAccessToken: "refreshed-tok" }),
+      networkClient: fakeNetwork(seen),
+      refreshStoredOAuth: async (name) => {
+        names.push(name)
+        return { token: "refreshed-tok" }
+      },
     })
 
-    expect(seen.some((r) => r.url.includes("oauth2.googleapis.com/token"))).toBe(true)
+    expect(names).toEqual([ANTIGRAVITY_CREDENTIAL_NAME])
+    // The probe sends no refresh request of its own.
+    expect(seen.some((r) => r.url.includes("oauth2.googleapis.com/token"))).toBe(false)
     const quotaCall = seen.find((r) => r.url.includes(":retrieveUserQuotaSummary"))
     expect(quotaCall?.headers?.authorization).toBe("Bearer refreshed-tok")
     expect(fetchAntigravitySessionInfo()?.quota?.windows).toHaveLength(1)
+  })
+
+  test("sends nothing and never throws when an expired token cannot be refreshed", async () => {
+    process.env.MINIMAL_AGENT_HOME = makeAuthHome([
+      oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, { accessToken: "old", expiresAt: 1 }),
+    ])
+    const seen: SeenRequest[] = []
+    const ctx = { modelId: "gemini-4-neon", networkClient: fakeNetwork(seen) }
+
+    // An older host with no refresh function.
+    await primeAntigravitySessionInfo(ctx)
+    await primeAntigravitySessionInfo({ ...ctx, refreshStoredOAuth: async () => null })
+    await primeAntigravitySessionInfo({
+      ...ctx,
+      refreshStoredOAuth: async () => {
+        throw new Error("refresh failed")
+      },
+    })
+
+    expect(seen).toEqual([])
+    expect(fetchAntigravitySessionInfo()).toBeUndefined()
+  })
+
+  test("an abort ends the wait for a refresh that hangs", async () => {
+    process.env.MINIMAL_AGENT_HOME = makeAuthHome([
+      oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, { accessToken: "old", expiresAt: 1 }),
+    ])
+    const seen: SeenRequest[] = []
+    const ac = new AbortController()
+    const probe = primeAntigravitySessionInfo({
+      modelId: "gemini-4-neon",
+      signal: ac.signal,
+      networkClient: fakeNetwork(seen),
+      refreshStoredOAuth: () => new Promise(() => {}),
+    })
+    ac.abort()
+    await probe
+    expect(seen).toEqual([])
   })
 
   test("deduplicates concurrent calls and serves cached quota within TTL", async () => {
@@ -731,5 +785,76 @@ describe("accumulateAntigravityUsage", () => {
 
     clearAntigravitySessionUsage()
     expect(getAntigravitySessionUsage()).toBeNull()
+  })
+})
+
+/**
+ * The full path with the real refresh of core: its lock and its store
+ * (todo 030). The store is a temporary file with made accounts, and the
+ * default network client is replaced, so no request leaves this process.
+ */
+describe("quota probe with an expired token and the refresh of core", () => {
+  const MODEL = "agy-probe-model"
+
+  function resetRegistries(): void {
+    resetDefaultAuthStoreForTests()
+    clearProviderPlugins()
+    clearProviderRegistry()
+    clearModelRegistry()
+  }
+
+  test("two probes at the same time send one refresh, and the new token is stored", async () => {
+    const dir = makeAuthHome([
+      oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, {
+        accessToken: "expired-tok",
+        refreshToken: "refresh-made-up",
+        expiresAt: Date.now() - 10_000,
+        project: "proj-1",
+      }),
+    ])
+    process.env.MINIMAL_AGENT_HOME = dir
+    process.env.MINIMAL_AGENT_AUTH_FILE = join(dir, "auth.jsonc")
+    resetRegistries()
+    registerTestProvider({ id: "antigravity", models: [{ id: MODEL }] })
+    registerProviderPlugin(antigravityProviderPlugin)
+
+    const refreshes: SeenRequest[] = []
+    const tokenServer = fakeNetwork(refreshes, { refreshAccessToken: "new-tok", delayMs: 50 })
+    const spy = spyOn(defaultNetworkClient, "request").mockImplementation(
+      tokenServer.request as unknown as typeof defaultNetworkClient.request,
+    )
+    try {
+      const seen: SeenRequest[] = []
+      const networkClient = fakeNetwork(seen)
+      // Two names of one credential: each probe has its own state, so only the
+      // lock of core can stop the second refresh.
+      const opts = { providerId: "antigravity", networkClient }
+      await Promise.all([
+        primeProviderSessionInfo(MODEL, opts),
+        primeProviderSessionInfo(MODEL, { ...opts, credentialName: ANTIGRAVITY_CREDENTIAL_NAME }),
+      ])
+
+      expect(refreshes.map((r) => new URL(r.url).host)).toEqual(["oauth2.googleapis.com"])
+      const quota = seen.filter((r) => r.url.includes(":retrieveUserQuotaSummary"))
+      expect(quota.map((r) => r.headers?.authorization)).toEqual([
+        "Bearer new-tok",
+        "Bearer new-tok",
+      ])
+
+      const saved = new AuthStore({ path: join(dir, "auth.jsonc") }).getSecrets(
+        ANTIGRAVITY_SERVICE_ID,
+        ANTIGRAVITY_CREDENTIAL_NAME,
+      )
+      expect(saved).toMatchObject({
+        accessToken: "new-tok",
+        refreshToken: "refresh-made-up",
+        project: "proj-1",
+      })
+      expect(saved?.expiresAt as number).toBeGreaterThan(Date.now())
+      expect(readdirSync(dir).filter((f) => f.includes(".lock"))).toEqual([])
+    } finally {
+      spy.mockRestore()
+      resetRegistries()
+    }
   })
 })

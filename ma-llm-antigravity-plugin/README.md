@@ -25,13 +25,19 @@ The plugin uses the same OAuth client, the same 7 scopes, the same PKCE
 loopback flow and the same refresh grant as `agy`. An abandoned login closes
 its local callback server after 5 minutes.
 
-Refresh, in two places:
+Refresh of a model request, in two places:
 
 1. Before each turn, the adapter refreshes an access token that is 60 s or
    less from expiry (`refreshIfExpiring` in `adapter.ts`). It calls the
    refresh callback that the host builds from `refreshCredential`, so the new
    token is written to `auth.jsonc`.
 2. After a 401, the host refreshes and retries the request one time.
+
+The quota probe of the status bar never sends its own refresh. When the
+stored token is expired, it asks the host for the refresh
+(`refreshStoredOAuth`), which holds the lock of the credential and writes the
+new token to `auth.jsonc`. With a host that does not have it, the status bar
+shows no quota until the next model request refreshes the token.
 
 Google sends no new refresh token on a refresh, so the plugin keeps the old
 one. An expired access token does not make the credential unusable: the

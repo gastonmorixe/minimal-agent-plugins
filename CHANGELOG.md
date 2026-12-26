@@ -201,6 +201,12 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `19:55:53 -0500` **The Antigravity quota probe no longer refreshes a token by itself**
+  (`ma-llm-antigravity-plugin`, todo 030). Before, a probe with an expired token sent its own
+  refresh with no lock and then dropped the new token. Now it uses the refresh of the host
+  (`refreshStoredOAuth`), which holds the lock of the credential and stores the token. Two
+  sessions that start at the same time send one refresh. With an older core, the status bar
+  shows no quota until the next model request refreshes the token.
 - **The `Computer` helper no longer hangs on a Mac with no WindowServer**
   (`ma-computer-use-plugin`). On such a Mac, for example a headless Mac with the service
   disabled, macOS never returns from a call that makes an input event. Now each input and

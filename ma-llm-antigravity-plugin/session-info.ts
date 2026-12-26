@@ -37,7 +37,6 @@ import type {
   QuotaWindow,
 } from "./lib/provider-plugin.ts"
 import { fetchQuotaSummary, type QuotaSummaryResponse } from "./live-models.ts"
-import { refreshTokens } from "./oauth-login.ts"
 import { ANTIGRAVITY_CREDENTIAL_NAME, ANTIGRAVITY_SERVICE_ID } from "./wire-constants.ts"
 
 /** Accumulated usage of this process. */
@@ -108,8 +107,10 @@ function authStorePath(): string {
   return join(home, "auth.jsonc")
 }
 
-/** Read one stored Antigravity OAuth credential from `auth.jsonc`. */
-function readStoredSecrets(credentialName?: string): AntigravitySecrets | null {
+/** Read one stored Antigravity OAuth credential, and its name, from `auth.jsonc`. */
+function readStoredSecrets(
+  credentialName?: string,
+): { name?: string; secrets: AntigravitySecrets } | null {
   try {
     const raw = readFileSync(authStorePath(), "utf8")
     const parsed = parseJsonc(raw) as StoredAuthFile | null
@@ -119,7 +120,8 @@ function readStoredSecrets(credentialName?: string): AntigravitySecrets | null {
       ? entries.find((e) => e.name === credentialName)
       : (entries.find((e) => e.name === ANTIGRAVITY_CREDENTIAL_NAME) ?? entries[0])
     if (!selected?.secrets) return null
-    return readAntigravitySecrets(selected.secrets)
+    const secrets = readAntigravitySecrets(selected.secrets)
+    return secrets ? { name: selected.name, secrets } : null
   } catch {
     return null
   }
@@ -131,11 +133,30 @@ function primeSignal(caller?: AbortSignal): AbortSignal {
   return caller ? AbortSignal.any([caller, timeout]) : timeout
 }
 
-/** Resolve token and optional project for the cold-start quota probe. */
+/** Start `work` and wait for it until `signal` aborts. `work` itself continues. */
+async function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  const { promise: aborted, reject } = Promise.withResolvers<never>()
+  const onAbort = (): void => reject(signal.reason)
+  signal.addEventListener("abort", onAbort, { once: true })
+  try {
+    return await Promise.race([work(), aborted])
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+  }
+}
+
+/**
+ * Resolve token and optional project for the cold-start quota probe.
+ *
+ * An expired token goes through the refresh of the host, which holds the lock
+ * of the credential and stores the new token (todo 030). The probe never
+ * sends its own refresh request. With a host that has no such refresh, there
+ * is no quota data until the next model request refreshes the token.
+ */
 async function resolvePrimeTarget(
   ctx: ProviderSessionContext,
   auth: ProviderAuth | undefined,
-  networkClient: NetworkClient,
   signal: AbortSignal,
   now: number,
 ): Promise<{ token: string; project?: string } | null> {
@@ -144,20 +165,15 @@ async function resolvePrimeTarget(
     return token ? { token } : null
   }
   if (ctx.authKind === "api-key") return null
-  const secrets = readStoredSecrets(ctx.credentialName)
-  if (!secrets) return null
-  if (!isExpired(secrets, now)) {
-    return { token: secrets.accessToken, ...(secrets.project ? { project: secrets.project } : {}) }
-  }
-  const refreshed = await refreshTokens({
-    refreshToken: secrets.refreshToken,
-    networkClient,
-    signal,
-  })
-  return {
-    token: refreshed.accessToken,
-    ...(secrets.project ? { project: secrets.project } : {}),
-  }
+  const stored = readStoredSecrets(ctx.credentialName)
+  if (!stored) return null
+  const { name, secrets } = stored
+  const project = secrets.project ? { project: secrets.project } : {}
+  if (!isExpired(secrets, now)) return { token: secrets.accessToken, ...project }
+  const refresh = ctx.refreshStoredOAuth
+  if (!refresh || !name) return null
+  const refreshed = await untilAborted(() => refresh(name), signal)
+  return refreshed ? { token: refreshed.token, ...project } : null
 }
 
 /** Convert a quota bucket to a canonical window. The label is the bucket id. */
@@ -268,7 +284,7 @@ async function probe(
     const networkClient = (ctx.networkClient as NetworkClient | undefined) ?? fetchNetworkClient
     const signal = primeSignal(ctx.signal)
     try {
-      const target = await resolvePrimeTarget(ctx, auth, networkClient, signal, now)
+      const target = await resolvePrimeTarget(ctx, auth, signal, now)
       if (!target) return
       const response = await fetchQuotaSummary({
         token: target.token,
