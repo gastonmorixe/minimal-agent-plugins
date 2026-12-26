@@ -5,7 +5,7 @@
  * The network is always a fake, so no test contacts Google. The one live path
  * is `antigravity.e2e.test.ts`, behind `E2E=1`.
  */
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 
 import type {
   NetworkClient,
@@ -281,6 +281,47 @@ describe("antigravityOAuthLogin", () => {
     expect(tokenNeedsRefresh("near")).toBe(true)
     expect(tokenNeedsRefresh("far")).toBe(false)
     expect(tokenNeedsRefresh("unknown")).toBe(false)
+  })
+
+  test("refreshCredential ends a request that hangs when the host gives no signal", async () => {
+    const secrets = antigravitySecretsToBag({
+      tokenType: "oauth",
+      accessToken: "token",
+      refreshToken: "refresh",
+      expiresAt: 1,
+    })
+    const signals: (AbortSignal | undefined)[] = []
+    const networkClient = {
+      request: (input: NetworkRequestInput) =>
+        new Promise<never>((_, reject) => {
+          const { signal } = input
+          signals.push(signal)
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+        }),
+    } as NetworkClient
+    const realTimeout = AbortSignal.timeout
+    const limits: number[] = []
+    const spy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      limits.push(ms)
+      return realTimeout.call(AbortSignal, 5)
+    })
+    try {
+      const refresh = antigravityOAuthLogin.refreshCredential
+      await expect(refresh?.(secrets, { networkClient })).rejects.toMatchObject({
+        name: "TimeoutError",
+      })
+      expect(limits).toEqual([10_000])
+
+      // A signal of the host replaces the limit.
+      const host = new AbortController()
+      const pending = refresh?.(secrets, { networkClient, signal: host.signal } as never)
+      host.abort(new Error("host stop"))
+      await expect(pending).rejects.toThrow("host stop")
+      expect(signals[1]).toBe(host.signal)
+      expect(limits).toHaveLength(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   test("readAuth returns null for a bag with no tokens", () => {

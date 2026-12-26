@@ -61,6 +61,12 @@ export const ANTIGRAVITY_OAUTH = {
   displayName: ANTIGRAVITY_CREDENTIAL_NAME,
 } as const
 
+/**
+ * The longest refresh request. The host holds the refresh lock of the
+ * credential during the request, and other sessions wait 30 s for it.
+ */
+const REFRESH_TIMEOUT_MS = 10_000
+
 /** The provider reads the client id and secret from the environment when set. */
 function clientId(): string {
   return process.env.ANTIGRAVITY_CLIENT_ID?.trim() || ANTIGRAVITY_CLIENT_ID
@@ -432,7 +438,7 @@ export const antigravityOAuthLogin: OAuthLoginProvider = {
     const next = await refreshTokens({
       refreshToken: parsed.refreshToken,
       networkClient: ctx.networkClient as NetworkClient | undefined,
-      signal: ctx.signal,
+      signal: ctx.signal ?? AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     })
     // A refresh response normally omits the refresh token, so keep the old one.
     const merged: AntigravitySecrets = {

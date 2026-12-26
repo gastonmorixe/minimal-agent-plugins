@@ -257,6 +257,44 @@ describe("primeAntigravitySessionInfo", () => {
     expect(fetchAntigravitySessionInfo()?.quota?.windows).toHaveLength(1)
   })
 
+  test("never sends the project of the old account with the token of a new login", async () => {
+    const entry = (accessToken: string, project: string, expiresAt?: number) =>
+      oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, { accessToken, project, expiresAt })
+    const probe = async (stored: unknown, token: string): Promise<SeenRequest[]> => {
+      clearAntigravitySessionUsage()
+      clearAntigravityLiveModelsCache()
+      const dir = makeAuthHome([entry("a-old", "proj-a", 1)])
+      process.env.MINIMAL_AGENT_HOME = dir
+      const seen: SeenRequest[] = []
+      await primeAntigravitySessionInfo({
+        modelId: "gemini-4-neon",
+        networkClient: fakeNetwork(seen),
+        refreshStoredOAuth: async () => {
+          // A login writes the entry while the refresh runs.
+          writeFileSync(join(dir, "auth.jsonc"), JSON.stringify({ entries: [stored] }))
+          return { token }
+        },
+      })
+      return seen
+    }
+
+    // The host gives the token of the new login B.
+    const b = await probe(entry("b-tok", "proj-b"), "b-tok")
+    expect(b).toHaveLength(1)
+    expect(b[0]?.headers?.authorization).toBe("Bearer b-tok")
+    expect(b[0]?.body).toContain("proj-b")
+
+    // The login came after the refresh: the token and the entry do not agree,
+    // so the backend gives the project of the token.
+    const late = await probe(entry("b-tok", "proj-b"), "a-new")
+    expect(late.map((r) => new URL(r.url).pathname.split(":")[1])).toEqual([
+      "loadCodeAssist",
+      "retrieveUserQuotaSummary",
+    ])
+    expect(late.every((r) => r.headers?.authorization === "Bearer a-new")).toBe(true)
+    expect(JSON.stringify(late)).not.toContain("proj-")
+  })
+
   test("sends nothing and never throws when an expired token cannot be refreshed", async () => {
     process.env.MINIMAL_AGENT_HOME = makeAuthHome([
       oauthEntry(ANTIGRAVITY_CREDENTIAL_NAME, { accessToken: "old", expiresAt: 1 }),

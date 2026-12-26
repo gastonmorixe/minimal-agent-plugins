@@ -201,6 +201,11 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `20:09:18 -0500` **An Antigravity token refresh that hangs now ends after 10 s**
+  (`ma-llm-antigravity-plugin`). The host holds the refresh lock of the credential during the
+  request, so a request with no limit made the other sessions wait up to 30 s. The quota probe
+  also reads the store again after a refresh. Before, a login at that moment could send the new
+  token with the project of the old account.
 - `19:55:53 -0500` **The Antigravity quota probe no longer refreshes a token by itself**
   (`ma-llm-antigravity-plugin`, todo 030). Before, a probe with an expired token sent its own
   refresh with no lock and then dropped the new token. Now it uses the refresh of the host

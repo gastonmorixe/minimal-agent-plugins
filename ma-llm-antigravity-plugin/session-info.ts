@@ -158,7 +158,7 @@ async function resolvePrimeTarget(
   ctx: ProviderSessionContext,
   auth: ProviderAuth | undefined,
   signal: AbortSignal,
-  now: number,
+  nowMs: number,
 ): Promise<{ token: string; project?: string } | null> {
   if (auth) {
     const token = auth.kind === "oauth" ? auth.token : auth.kind === "api-key" ? auth.key : ""
@@ -168,12 +168,19 @@ async function resolvePrimeTarget(
   const stored = readStoredSecrets(ctx.credentialName)
   if (!stored) return null
   const { name, secrets } = stored
-  const project = secrets.project ? { project: secrets.project } : {}
-  if (!isExpired(secrets, now)) return { token: secrets.accessToken, ...project }
+  if (!isExpired(secrets, nowMs)) {
+    return { token: secrets.accessToken, ...(secrets.project ? { project: secrets.project } : {}) }
+  }
   const refresh = ctx.refreshStoredOAuth
   if (!refresh || !name) return null
   const refreshed = await untilAborted(() => refresh(name), signal)
-  return refreshed ? { token: refreshed.token, ...project } : null
+  if (!refreshed) return null
+  // A login during the refresh can put a different account in this entry. Use
+  // only the project that is stored with this token. With no project, the
+  // quota request finds the project of the token itself.
+  const now = readStoredSecrets(name)?.secrets
+  const same = now?.accessToken === refreshed.token
+  return { token: refreshed.token, ...(same && now.project ? { project: now.project } : {}) }
 }
 
 /** Convert a quota bucket to a canonical window. The label is the bucket id. */
