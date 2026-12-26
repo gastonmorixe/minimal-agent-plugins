@@ -37,3 +37,12 @@ tests/ste/ste-report.md
 
 # Agent research: evidence logs, reports, scratch (local only)
 research/
+
+# secrets and request logs (never commit)
+.env
+.env.*
+!.env.example
+auth.json*
+*.pem
+*.key
+request-log-*.jsonl*
