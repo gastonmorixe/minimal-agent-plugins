@@ -87,8 +87,11 @@ export const GOLDEN = join(PLUGINS_ROOT, "tests/request-golden/goldens/plugin-ha
  *
  * 2026-12-23 Computer P0-3 (`wait`, `batch`, `sequence`, `stopOnError`, `for`,
  * `timeoutMs`, `pollMs`, `windowId` targeting): Computer 819 to 911 (+92 words), 7617 to 7709 words.
+ *
+ * 2026-12-27 Task: `items`, `filter`, `query` and `parallel` left the model
+ * schema. Task 495 to 428 words. The block is set to its measured 7849 words.
  */
-export const TOOL_BLOCK_WORDS = 7928
+export const TOOL_BLOCK_WORDS = 7849
 
 /** How far below {@link TOOL_BLOCK_WORDS} the tree may drift before it must be lowered. */
 export const LOOSE_WORDS = 50
@@ -160,7 +163,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   SubAgentsReportResult: 174,
   SubAgentsSpawnAgent: 563,
   SubAgentsStopAgent: 80,
-  Task: 495,
+  Task: 428,
   WebSearch: 221,
   Write: 54,
 }

@@ -119,6 +119,31 @@ describe("strict Task tool (astra)", () => {
     expect(tool.strict).toBe(true)
     expect(JSON.stringify(tool)).not.toContain("x-ma-")
   })
+
+  it("the strict Task schema has the 12 keys in order, with id last", () => {
+    const keys = [
+      "action",
+      "title",
+      "tasks",
+      "titles",
+      "parent",
+      "after",
+      "status",
+      "reason",
+      "order",
+      "format",
+      "force",
+      "id",
+    ]
+    const strict = toStrictParameters(realTaskSchema()) as {
+      properties: Record<string, { type: unknown }>
+      required: string[]
+    }
+    expect(Object.keys(strict.properties)).toEqual(keys)
+    expect(strict.required).toEqual(keys)
+    expect(strict.properties.action?.type).toBe("string")
+    expect(strict.properties.id?.type).toEqual(["string", "integer", "null"])
+  })
 })
 
 /** The `input_schema` of the Task tool in the real manifest, unchanged. */

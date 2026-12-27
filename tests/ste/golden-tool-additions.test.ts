@@ -109,6 +109,33 @@ describe("withoutSchemaChanges: TOOL_SCHEMA_CHANGES (intended schema change)", (
     )
   })
 
+  test("only the exact listed removed property comes back", () => {
+    const size = { type: "number" }
+    const changes: readonly ToolSchemaChange[] = [
+      {
+        tool: "Alpha",
+        addedProperties: [],
+        removedProperties: [{ name: "size", schema: size }],
+        enums: [],
+        reason: "test",
+        date: "2026-12-27",
+      },
+    ]
+    const old = golden([withProp("Alpha", ["a", "b"], { size }), tool("Omega")])
+    expect(withoutSchemaChanges(old, before, changes)).toEqual(old)
+    // The merge base has a different schema, or a property that is not listed.
+    for (const extra of [{ size: { type: "string" } }, { other: size }]) {
+      const base = golden([withProp("Alpha", ["a", "b"], extra), tool("Omega")])
+      expect(withoutSchemaChanges(base, before, changes)).toEqual(before)
+    }
+    // A changed property is not a removed property.
+    const changed = golden([withProp("Alpha", ["a", "b"], { size: { type: "string" } })])
+    expect(withoutSchemaChanges(old, changed, changes)).toEqual(changed)
+    // The same removal in another tool stays.
+    const omega = golden([tool("Alpha"), withProp("Omega", ["a", "b"], { size })])
+    expect(withoutSchemaChanges(omega, before, changes)).toEqual(before)
+  })
+
   test("a listed new property and enum change are undone", () => {
     const after = golden([
       withProp("Alpha", ["a", "b", "c"], { size: { type: "number" } }),

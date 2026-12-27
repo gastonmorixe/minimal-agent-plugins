@@ -324,8 +324,10 @@ function validateInput(raw: Record<string, unknown>): Validation {
     out.order = c.value as (string | number)[]
   }
 
+  // `filter`, `query` and `parallel` are not in the model schema. Old sessions
+  // can still send them, also as null: only the schema knows an unused null.
   // filter
-  if (raw.filter !== undefined) {
+  if (raw.filter !== undefined && raw.filter !== null) {
     if (typeof raw.filter !== "string" || !VALID_FILTERS.has(raw.filter)) {
       return {
         ok: false,
@@ -336,7 +338,7 @@ function validateInput(raw: Record<string, unknown>): Validation {
   }
 
   // query
-  if (raw.query !== undefined) {
+  if (raw.query !== undefined && raw.query !== null) {
     if (typeof raw.query !== "string") {
       return { ok: false, error: "`query` must be a string" }
     }
@@ -352,7 +354,7 @@ function validateInput(raw: Record<string, unknown>): Validation {
   }
 
   // parallel
-  if (raw.parallel !== undefined) {
+  if (raw.parallel !== undefined && raw.parallel !== null) {
     if (typeof raw.parallel !== "boolean") {
       return { ok: false, error: "`parallel` must be a boolean" }
     }

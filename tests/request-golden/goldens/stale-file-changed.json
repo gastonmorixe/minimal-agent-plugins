@@ -1803,16 +1803,6 @@
                   "integer"
                 ]
               },
-              "filter": {
-                "description": "For `list`: the status of the tasks to show. The tool ignores it at this time.",
-                "enum": [
-                  "all",
-                  "active",
-                  "done",
-                  "canceled"
-                ],
-                "type": "string"
-              },
               "force": {
                 "description": "For `clear`. Set `true` to clear the board when a task is `doing`.",
                 "type": "boolean"
@@ -1834,30 +1824,6 @@
                   "integer"
                 ]
               },
-              "items": {
-                "description": "An alias of `tasks`. Use `tasks`.",
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "children": {
-                      "description": "Optional. The subtask titles, as strings, at depth 2.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "title": {
-                      "description": "A top-level task title.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "title"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
               "order": {
                 "description": "Necessary for `reorder`. The top-level task ids in the new sequence. Subtasks move with their parent.",
                 "items": {
@@ -1868,21 +1834,13 @@
                 },
                 "type": "array"
               },
-              "parallel": {
-                "description": "For `start`. The tool ignores it, and does not change other `doing` tasks.",
-                "type": "boolean"
-              },
               "parent": {
-                "description": "The parent id of the new subtask. Use it with `add`, or with `add_many` and `titles`. Do not use it with `tasks` or `items`.",
+                "description": "The parent id of the new subtask. Use it with `add`, or with `add_many` and `titles`. Do not use it with `tasks`.",
                 "pattern": "^#?[1-9][0-9]*[a-z]?$",
                 "type": [
                   "string",
                   "integer"
                 ]
-              },
-              "query": {
-                "description": "For `list`: the text to find in the titles. The tool ignores it at this time.",
-                "type": "string"
               },
               "reason": {
                 "description": "Optional. The cause that the tool records for `canceled`.",
@@ -1899,7 +1857,7 @@
                 "type": "string"
               },
               "tasks": {
-                "description": "The recommended task tree for `add_many` or `replace_plan`. Each item is `{title, children?}`. Give one top-level task for each part of the work, with its steps as subtasks. Give only one of `tasks`, `items` or `titles`, and no `parent`.\n\nDo not use `done` on the parent, because the parent becomes `done` automatically. Do not change the array to a string.",
+                "description": "The recommended task tree for `add_many` or `replace_plan`. Each item is `{title, children?}`. Give one top-level task for each part of the work, with its steps as subtasks. Give only one of `tasks` or `titles`, and no `parent`.\n\nDo not use `done` on the parent, because the parent becomes `done` automatically. Do not change the array to a string.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {

@@ -75,6 +75,8 @@ per line, order = display order.
 | `list`         |                                                           | `filter`, `query`, `format`                         |
 | `clear`        |                                                           | `force` (if any task `doing`)                       |
 
+The model schema does not show `items`, `filter`, `query` and `parallel`. The handler still accepts them, for old sessions and other models. `id` is the last property of the schema.
+
 Create/list return model-facing plain text using the same canonical ids as the human display. By default, status mutations (`start`/`done`/...) return a short plain-text ack. Set `MINIMAL_AGENT_TASKS_FULL_RESULTS=1` before starting the agent to include the complete updated board in every successful status-mutation result. The session-start Task prompt follows the same setting. Re-`done` of an already-done id is a hard error because parent auto-promotion stays.
 
 `add_many` is always additive. `replace_plan` is the explicit, atomic operation for abandoning the current board and starting a new plan. Canonical ids are session-monotonic, so replacement never reuses an id that a delayed sub-agent might still reference.

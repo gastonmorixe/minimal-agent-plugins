@@ -201,6 +201,12 @@ export interface ToolSchemaChange {
    * `enum` or a changed description stays as a difference (review R2).
    */
   addedProperties: ReadonlyArray<{ name: string; schema: unknown }>
+  /**
+   * Properties that the tool loses, each with its exact merge-base schema. A
+   * property comes back only when the merge base has it with this schema and
+   * the new tool does not have it. A different change stays as a difference.
+   */
+  removedProperties?: ReadonlyArray<{ name: string; schema: unknown }>
   /** Pattern changes must match both the merge base and the new schema exactly. */
   patterns?: ReadonlyArray<{ property: string; from: string; to: string }>
   /** Enum changes: the property, its merge-base enum and its new enum. */
@@ -219,13 +225,60 @@ export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
   {
     tool: "Task",
     addedProperties: [],
+    removedProperties: [
+      {
+        name: "items",
+        schema: {
+          type: "array",
+          description: "An alias of `tasks`. Use `tasks`.",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "A top-level task title." },
+              children: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional. The subtask titles, as strings, at depth 2.",
+              },
+            },
+            required: ["title"],
+            additionalProperties: false,
+          },
+        },
+      },
+      {
+        name: "filter",
+        schema: {
+          type: "string",
+          enum: ["all", "active", "done", "canceled"],
+          description:
+            "For `list`: the status of the tasks to show. The tool ignores it at this time.",
+        },
+      },
+      {
+        name: "query",
+        schema: {
+          type: "string",
+          description:
+            "For `list`: the text to find in the titles. The tool ignores it at this time.",
+        },
+      },
+      {
+        name: "parallel",
+        schema: {
+          type: "boolean",
+          description: "For `start`. The tool ignores it, and does not change other `doing` tasks.",
+        },
+      },
+    ],
     enums: [],
     patterns: ["id", "parent", "after"].map((property) => ({
       property,
       from: "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
       to: "^#?[1-9][0-9]*[a-z]?$",
     })),
-    reason: "Show only ordinal board IDs. Keep legacy hash aliases in the task store.",
+    reason:
+      "Show only ordinal board IDs. Keep legacy hash aliases in the task store. Remove the alias `items` and the ignored `filter`, `query` and `parallel` from the model schema: the handler still accepts them.",
     date: "2026-12-27",
   },
   {
@@ -493,7 +546,8 @@ const sameSchema = (a: unknown, b: unknown): boolean =>
  * Undo one listed schema change on a copy of one tool. A new property goes
  * only when the merge-base tool does not have it and its schema is the listed
  * schema (JSON equal). An enum goes back only when the merge-base enum is
- * `from` and the new enum is `to`.
+ * `from` and the new enum is `to`. A removed property comes back only when the
+ * merge-base tool has it with the listed schema and the new tool does not.
  */
 function undoSchemaChange(before: unknown, after: unknown, change: ToolSchemaChange): unknown {
   const propsOf = (t: unknown): Record<string, unknown> | undefined =>
@@ -516,8 +570,20 @@ function undoSchemaChange(before: unknown, after: unknown, change: ToolSchemaCha
     const a = props[property] as { enum?: unknown } | undefined
     if (b && a && same(b.enum, from) && same(a.enum, to)) props[property] = { ...a, enum: b.enum }
   }
+  for (const { name, schema } of change.removedProperties ?? []) {
+    if (!Object.hasOwn(props, name) && sameSchema(propsBefore[name], schema))
+      props[name] = propsBefore[name]
+  }
+  // The goldens sort their keys, and the contract check reads them in order.
+  const ordered = change.removedProperties
+    ? Object.fromEntries(
+        Object.keys(props)
+          .sort()
+          .map((k) => [k, props[k]]),
+      )
+    : props
   const tool = after as { input_schema: Record<string, unknown> }
-  return { ...tool, input_schema: { ...tool.input_schema, properties: props } }
+  return { ...tool, input_schema: { ...tool.input_schema, properties: ordered } }
 }
 
 /**
