@@ -208,6 +208,12 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `16:10:35 -0500` **Tool calls of GPT models on OpenCode are no longer refused**
+  (`ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`). A tool with no `strict` value
+  now goes out with `strict: false` for the `gpt-*` models on the Responses format. Before, the
+  key was absent, and the server made the tool strict with each optional parameter required. The
+  model then had to send fillers, and `Task` refused the calls. An explicit `strict` value stays.
+  Requests for the other models do not change.
 - `20:09:18 -0500` **An Antigravity token refresh that hangs now ends after 10 s**
   (`ma-llm-antigravity-plugin`). The host holds the refresh lock of the credential during the
   request, so a request with no limit made the other sessions wait up to 30 s. The quota probe

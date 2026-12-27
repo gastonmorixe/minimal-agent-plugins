@@ -1,6 +1,7 @@
 /**
  * One matrix for the four Responses request builders: assistant text stays on
- * its side of each function call.
+ * its side of each function call, and only the GPT models of the OpenCode
+ * providers get an explicit `strict: false`.
  *
  * @module tests/responses-copies/request-body.test
  */
@@ -113,3 +114,49 @@ for (const [provider, build] of BUILDERS) {
     })
   })
 }
+
+/** The function tools of a request as the server gets them (after JSON). */
+function wireTools(build: (typeof BUILDERS)[number][1], id: string) {
+  const inputSchema = {
+    type: "object",
+    properties: { action: { type: "string" }, note: { type: "string" } },
+    required: ["action"],
+  }
+  const tools = [
+    { name: "Unset", description: "d", inputSchema },
+    { name: "On", description: "d", inputSchema, strict: true },
+    { name: "Off", description: "d", inputSchema, strict: false },
+  ]
+  const entry = { ...model, id, vendorIds: { firstParty: id } }
+  const body = build(
+    { modelId: id, messages: [userText("Q")], tools } as Parameters<typeof build>[0],
+    entry as unknown as Parameters<typeof build>[1],
+  )
+  const wire = JSON.parse(JSON.stringify(body.tools)) as Array<Record<string, unknown>>
+  // The schema always goes out with no change.
+  for (const tool of wire) expect(tool.parameters).toEqual(inputSchema)
+  return wire.map((tool) => ("strict" in tool ? tool.strict : "no key"))
+}
+
+describe("strict of the function tools", () => {
+  const others = [
+    "grok-4.7",
+    "muse-spark-1.3",
+    "muse-spark-1.3-contributor",
+    "subq-savant-1.4-free",
+    "m",
+  ]
+  for (const [provider, build] of BUILDERS) {
+    const isOpencode = provider.startsWith("opencode-")
+
+    for (const id of ["gpt-5.6-luna", "gpt-6-luna", "gpt-5.3-codex"]) {
+      it(`${provider}: ${id} ${isOpencode ? "gets strict: false" : "gets no key"}`, () => {
+        expect(wireTools(build, id)).toEqual([isOpencode ? false : "no key", true, false])
+      })
+    }
+
+    it(`${provider}: other models get no key, and an explicit value stays`, () => {
+      for (const id of others) expect(wireTools(build, id)).toEqual(["no key", true, false])
+    })
+  }
+})

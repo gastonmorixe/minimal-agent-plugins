@@ -192,7 +192,13 @@ export function buildOpenAIResponsesBody(
   // Stateful mode: client sends only the new turn(s); server replays the chain.
   if (req.previousResponseId) body.previous_response_id = req.previousResponseId
 
-  if (req.tools && req.tools.length > 0) body.tools = req.tools.map(toResponsesTool)
+  if (req.tools && req.tools.length > 0) {
+    // With no `strict` key, the server makes the tools of a GPT model strict:
+    // each optional parameter becomes required, and the model sends fillers.
+    // The catalog ids have no vendor prefix. Other models get no key.
+    const defaultStrict = model.id.startsWith("gpt-") ? false : undefined
+    body.tools = req.tools.map((tool) => toResponsesTool(tool, defaultStrict))
+  }
   if (req.toolChoice) body.tool_choice = toResponsesToolChoice(req.toolChoice)
 
   // Reasoning
@@ -458,7 +464,10 @@ function appendCanonicalMessage(
   }
 }
 
-function toResponsesTool(tool: CanonicalToolDefinition): OpenAIResponsesTool {
+function toResponsesTool(
+  tool: CanonicalToolDefinition,
+  defaultStrict: false | undefined,
+): OpenAIResponsesTool {
   if (tool.server) {
     return mapServerTool(tool.server)
   }
@@ -467,7 +476,7 @@ function toResponsesTool(tool: CanonicalToolDefinition): OpenAIResponsesTool {
     name: tool.name,
     description: tool.description,
     parameters: tool.inputSchema as object,
-    strict: tool.strict,
+    strict: tool.strict ?? defaultStrict,
   }
 }
 
