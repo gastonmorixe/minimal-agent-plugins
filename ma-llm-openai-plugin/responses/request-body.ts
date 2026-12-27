@@ -41,6 +41,7 @@ import { sanitizeSchemaName, wantsStrictSchema } from "../chat/request-body.ts"
 import type { CanonicalRequest } from "../lib/canonical-request.ts"
 import type { ModelEntry } from "../lib/host-types.ts"
 
+import { historyArguments } from "./history-arguments.ts"
 import { toStrictParameters } from "./strict-tools.ts"
 
 // ---------------------------------------------------------------------------
@@ -228,7 +229,9 @@ export function buildOpenAIResponsesBody(
   opts: OpenAIResponsesBodyOpts = {},
 ): OpenAIResponsesRequestBody {
   const instructions = buildInstructions(req)
-  const input = buildInputItems(req, model.id)
+  const strictSchemas = new Map<string, object>()
+  const tools = req.tools?.map((tool) => toResponsesTool(tool, strictSchemas))
+  const input = buildInputItems(req, model.id, strictSchemas)
   const asItem = opts.instructionsAsDeveloperItem === true
   if (asItem && instructions) input.unshift(instructionsItem(instructions))
   const body: OpenAIResponsesRequestBody = {
@@ -241,7 +244,7 @@ export function buildOpenAIResponsesBody(
   // Stateful mode: client sends only the new turn(s); server replays the chain.
   if (req.previousResponseId) body.previous_response_id = req.previousResponseId
 
-  if (req.tools && req.tools.length > 0) body.tools = req.tools.map(toResponsesTool)
+  if (tools?.length) body.tools = tools
   if (req.toolChoice) body.tool_choice = toResponsesToolChoice(req.toolChoice)
 
   // Reasoning
@@ -362,12 +365,18 @@ function buildInstructions(req: CanonicalRequest): string {
     .join("\n\n")
 }
 
-function buildInputItems(req: CanonicalRequest, modelId: string): OpenAIResponsesInputItem[] {
+function buildInputItems(
+  req: CanonicalRequest,
+  modelId: string,
+  strictSchemas: ReadonlyMap<string, object>,
+): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = []
   // A function_call_output takes only text here. Move tool result media to
   // the message item that follows the tool outputs.
   for (const msg of hoistToolResultMedia(req.messages)) {
-    appendCanonicalMessage(items, msg, modelId)
+    // A legacy or foreign message has no evidence of a Responses strict call.
+    const replay = msg.role === "assistant" && msg.providerMessageId?.startsWith("resp_")
+    appendCanonicalMessage(items, msg, modelId, replay ? strictSchemas : undefined)
   }
   return items
 }
@@ -418,6 +427,7 @@ function appendCanonicalMessage(
   items: OpenAIResponsesInputItem[],
   msg: CanonicalMessage,
   modelId: string,
+  strictSchemas?: ReadonlyMap<string, object>,
 ): void {
   if (msg.role === "tool") {
     for (const block of msg.content) {
@@ -476,7 +486,7 @@ function appendCanonicalMessage(
           type: "function_call",
           call_id: block.id,
           name: block.name,
-          arguments: typeof block.input === "string" ? block.input : JSON.stringify(block.input),
+          arguments: historyArguments(block.input, strictSchemas?.get(block.name)),
         })
         break
       case "tool_result": {
@@ -521,7 +531,10 @@ function appendCanonicalMessage(
   }
 }
 
-function toResponsesTool(tool: CanonicalToolDefinition): OpenAIResponsesTool {
+function toResponsesTool(
+  tool: CanonicalToolDefinition,
+  strictSchemas: Map<string, object>,
+): OpenAIResponsesTool {
   if (tool.server) {
     return mapServerTool(tool.server)
   }
@@ -530,6 +543,7 @@ function toResponsesTool(tool: CanonicalToolDefinition): OpenAIResponsesTool {
   // that cannot be converted goes unchanged: the server then normalizes it.
   const strictParams = tool.strict === false ? undefined : toStrictParameters(tool.inputSchema)
   if (strictParams !== undefined) {
+    strictSchemas.set(tool.name, tool.inputSchema)
     return {
       type: "function",
       name: tool.name,
