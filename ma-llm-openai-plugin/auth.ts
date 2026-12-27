@@ -17,6 +17,8 @@ import type {
 } from "@minimal-agent/core/plugin-api/llm/provider-plugin"
 import type { NetworkClient } from "@minimal-agent/core/plugin-api/net/types"
 
+import { buildCodexUserAgent, CODEX_ORIGINATOR } from "./codex-identity.ts"
+
 export const OPENAI_API_KEY_AUTH = {
   serviceId: "openai-api-key",
   displayName: "OpenAI API Key",
@@ -56,6 +58,15 @@ function network(ctx: OAuthDeviceCodeContext): NetworkClient {
   const client = ctx.networkClient as NetworkClient | undefined
   if (!client) throw new Error("OpenAI device-code login: missing network client")
   return client
+}
+
+/** Headers for each `auth.openai.com` request: content type and Codex identity. */
+function codexAuthHeaders(contentType: string): Record<string, string> {
+  return {
+    "content-type": contentType,
+    "user-agent": buildCodexUserAgent(),
+    originator: CODEX_ORIGINATOR,
+  }
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -184,7 +195,7 @@ async function requestOpenAIDeviceCode(
     label: "openai.oauth.device.usercode",
     method: "POST",
     url: `${OPENAI_DEVICE_AUTH_API}/deviceauth/usercode`,
-    headers: { "content-type": "application/json" },
+    headers: codexAuthHeaders("application/json"),
     body: JSON.stringify({ client_id: openAIOAuthLogin.config().clientId }),
     signal: ctx.signal,
     timeoutMs: OPENAI_DEVICE_REQUEST_TIMEOUT_MS,
@@ -246,7 +257,7 @@ async function pollOpenAIDeviceCode(
       label: "openai.oauth.device.poll",
       method: "POST",
       url: `${OPENAI_DEVICE_AUTH_API}/deviceauth/token`,
-      headers: { "content-type": "application/json" },
+      headers: codexAuthHeaders("application/json"),
       body: JSON.stringify({ device_auth_id: deviceAuthId, user_code: challenge.userCode }),
       signal: ctx.signal,
       timeoutMs: OPENAI_DEVICE_REQUEST_TIMEOUT_MS,
@@ -285,7 +296,7 @@ async function exchangeOpenAIDeviceAuthorizationCode(
     label: "openai.oauth.device.exchange",
     method: "POST",
     url: openAIOAuthLogin.config().tokenUrl,
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: codexAuthHeaders("application/x-www-form-urlencoded"),
     body: fields.toString(),
     signal: ctx.signal,
     timeoutMs: OPENAI_DEVICE_REQUEST_TIMEOUT_MS,
@@ -319,7 +330,7 @@ export async function refreshOpenAIOAuthCredential(
     label: "openai.oauth.refresh",
     method: "POST",
     url: openAIOAuthLogin.config().tokenUrl,
-    headers: { "content-type": "application/json" },
+    headers: codexAuthHeaders("application/json"),
     body: JSON.stringify({
       client_id: openAIOAuthLogin.config().clientId,
       grant_type: "refresh_token",
@@ -391,7 +402,7 @@ export const openAIOAuthLogin: OAuthLoginProvider = {
       authorizeParams: {
         id_token_add_organizations: "true",
         codex_cli_simplified_flow: "true",
-        originator: "codex_cli_rs",
+        originator: CODEX_ORIGINATOR,
       },
       tokenRequestEncoding: "form",
       tokenRequestIncludesState: false,

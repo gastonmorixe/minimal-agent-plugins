@@ -71,6 +71,22 @@ export interface CachedOpenAIRateLimits {
 let cache: { rateLimits: Map<string, string>; at: number } | null = null
 
 /**
+ * True for a header that carries quota data. Other `x-codex-*` headers, such as
+ * the `x-codex-turn-state` routing token, are not quota data. They must not
+ * replace a cached quota snapshot.
+ */
+function isQuotaRateLimitHeader(lk: string): boolean {
+  return (
+    lk.startsWith("x-ratelimit-") ||
+    lk.startsWith("x-codex-primary-") ||
+    lk.startsWith("x-codex-secondary-") ||
+    lk.startsWith("x-codex-credits-") ||
+    lk === "x-codex-plan-type" ||
+    lk === "x-codex-active-limit"
+  )
+}
+
+/**
  * Copy the rate-limit headers from a successful response into the module cache,
  * stamped with `Date.now()`. BOTH families are captured: the public-API
  * `x-ratelimit-*` (RPM/TPM) and the ChatGPT/Codex plan family `x-codex-*`
@@ -87,7 +103,7 @@ export function setOpenAIRateLimits(headers: Headers): void {
     const copy = new Map<string, string>()
     headers.forEach((value, key) => {
       const lk = key.toLowerCase()
-      if (lk.startsWith("x-ratelimit-") || lk.startsWith("x-codex-")) copy.set(lk, value)
+      if (isQuotaRateLimitHeader(lk)) copy.set(lk, value)
     })
     if (copy.size === 0) return
     cache = { rateLimits: copy, at: Date.now() }

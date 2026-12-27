@@ -259,6 +259,20 @@ describe("setOpenAIRateLimits", () => {
     expect(cached.rateLimits.has("content-type")).toBe(false)
   })
 
+  it("keeps the cached quota when a response has only x-codex-turn-state", () => {
+    setOpenAIRateLimits(new Headers({ "x-codex-primary-used-percent": "42" }))
+    const before = getOpenAIRateLimits()
+    setOpenAIRateLimits(new Headers({ "x-codex-turn-state": "token" }))
+    expect(getOpenAIRateLimits()).toBe(before)
+  })
+
+  it("does not store the turn-state token next to quota headers", () => {
+    setOpenAIRateLimits(
+      new Headers({ "x-codex-primary-used-percent": "42", "x-codex-turn-state": "token" }),
+    )
+    expect([...getOpenAIRateLimits()!.rateLimits.keys()]).toEqual(["x-codex-primary-used-percent"])
+  })
+
   // The emit-on-cache contract (setOpenAIRateLimits → quota.headersReceived,
   // so the footer repaints this turn instead of on the 5-min heartbeat) is
   // pinned in src/quota-broadcast.test.ts via `announceQuotaRefresh`, which

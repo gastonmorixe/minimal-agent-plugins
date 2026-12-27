@@ -67,6 +67,9 @@ export interface OpenAICompactResponse {
  * Build the compact request body from a canonical request.
  * Reuses the Responses body builder, then drops stream/store/max_output
  * fields the compact endpoint does not want.
+ *
+ * `instructions` stays top-level for each auth kind. The current Codex source
+ * has no `/responses/compact` client, so no reference shows a different shape.
  */
 export function buildOpenAIResponsesCompactBody(
   req: CanonicalRequest,

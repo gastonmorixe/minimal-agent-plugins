@@ -383,9 +383,43 @@ describe("openaiAdapter request routing", () => {
     expect(request.headers?.["ChatGPT-Account-ID"]).toBe("acct-1")
     const body = JSON.parse(String(request.body))
     expect(body.model).toBe("gpt-5.5")
-    expect(body.instructions).toBe("")
+    expect(body).not.toHaveProperty("instructions")
+    // With no system prompt there is no developer item.
+    expect(body.input).toHaveLength(1)
+    expect(body.input[0].role).toBe("user")
     expect(body.store).toBe(false)
     expect(body.max_output_tokens).toBeUndefined()
+  })
+
+  it("sends the system prompt as input[0] on OAuth and as instructions on an API key", async () => {
+    const system = [
+      { type: "text" as const, text: "Rule A." },
+      { type: "text" as const, text: "Rule B." },
+    ]
+    const oauth = { kind: "oauth" as const, token: "AT", baseUrl: "https://chatgpt.com/x" }
+    const read = async (...args: Parameters<typeof captureOpenAIResponseRequest>) =>
+      JSON.parse(String((await captureOpenAIResponseRequest(...args)).body))
+
+    const first = await read(oauth, { system })
+    expect(first).not.toHaveProperty("instructions")
+    expect(first.input).toHaveLength(2)
+    expect(first.input[0]).toEqual({
+      type: "message",
+      id: expect.stringMatching(/^msg_[0-9a-f]{32}$/),
+      role: "developer",
+      content: [{ type: "input_text", text: "Rule A.\n\nRule B." }],
+    })
+
+    // The same text gives the same id. A different text gives a different id.
+    const again = await read(oauth, { system, messages: [userText("other")] })
+    expect(again.input[0]).toEqual(first.input[0])
+    const changed = await read(oauth, { system: system.slice(0, 1) })
+    expect(changed.input[0].id).not.toBe(first.input[0].id)
+
+    const apiKey = await read({ kind: "api-key", key: "sk-test" }, { system })
+    expect(apiKey.instructions).toBe("Rule A.\n\nRule B.")
+    expect(apiKey.input).toHaveLength(1)
+    expect(apiKey.input[0].role).toBe("user")
   })
 
   it("keeps API-key Responses traffic on the public API path", async () => {

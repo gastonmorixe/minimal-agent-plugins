@@ -43,7 +43,7 @@ import {
 import { openAIApiKeyAuth, openAIOAuthLogin } from "./auth.ts"
 import { buildOpenAIChatBody } from "./chat/request-body.ts"
 import { type OpenAIChatChunk, translateOpenAIChatStream } from "./chat/response-stream.ts"
-import { buildOpenAIHeaders } from "./headers.ts"
+import { buildOpenAIHeaders, isSharedSessionKey } from "./headers.ts"
 import { openAIMediaLimits } from "./input-formats.ts"
 import type { CanonicalRequest } from "./lib/canonical-request.ts"
 import type {
@@ -56,7 +56,7 @@ import type {
 import { findOpenAIModelByTags, registerOpenAIModels } from "./models.ts"
 import { stripCitationMarkers } from "./responses/citation-markers.ts"
 import { callOpenAIResponsesCompact, compactOutputToMessages } from "./responses/compact.ts"
-import { buildOpenAIResponsesBody } from "./responses/request-body.ts"
+import { buildOpenAIResponsesBody, resolvePromptCacheKey } from "./responses/request-body.ts"
 import {
   type OpenAIResponsesEvent,
   translateOpenAIResponsesStream,
@@ -118,7 +118,6 @@ export const openaiAdapter: ProviderAdapter &
       throw new Error("OpenAI adapter: missing oauth token")
     }
 
-    const headers = buildOpenAIHeaders({ auth })
     // Net seam (Wave D): the client crosses the provider port via
     // `ctx.networkClient`, populated by the host orchestrator (`src/llm/run.ts`)
     // with its shared `defaultNetworkClient` (or a test-injected client). The
@@ -130,6 +129,7 @@ export const openaiAdapter: ProviderAdapter &
     }
 
     if (model.surfaceId === "openai-chat-completions") {
+      const headers = buildOpenAIHeaders({ auth })
       const body = buildOpenAIChatBody(req, model)
       const url = openAIUrl(auth, CHAT_COMPLETIONS_PATH, CHAT_COMPLETIONS_URL)
       ctx.debug?.header(`POST ${url}`)
@@ -167,13 +167,18 @@ export const openaiAdapter: ProviderAdapter &
     }
 
     if (model.surfaceId === "openai-responses") {
-      const body = buildOpenAIResponsesBody(req, model)
-      // Defense in depth: if request-body couldn't resolve a key (no
-      // metadata.sessionId / vendor override), fall back to RunContext.
-      if (!body.prompt_cache_key && ctx.sessionId) {
-        body.prompt_cache_key = ctx.sessionId
-      }
-      if (auth.kind === "oauth") {
+      const isOAuth = auth.kind === "oauth"
+      // One key for the body and the headers: the Codex backend keeps
+      // `prompt_cache_key` only when the `session-id` header is present.
+      // RunContext is the fallback for a request with no key of its own.
+      const sessionKey = resolvePromptCacheKey(req, ctx.sessionId)
+      const body = buildOpenAIResponsesBody(req, model, {
+        // The local summary of core has no session identity, so it gets no
+        // cached prefix. Its body keeps the top-level `instructions`.
+        instructionsAsDeveloperItem: isOAuth && !isSharedSessionKey(sessionKey),
+      })
+      if (sessionKey) body.prompt_cache_key = sessionKey
+      if (isOAuth) {
         body.store = false
         delete body.max_output_tokens
       }
@@ -187,6 +192,12 @@ export const openaiAdapter: ProviderAdapter &
         delete body.previous_response_id
         ctx.debug?.kv("previous_response_id", "dropped (store!=true)")
       }
+      // The `x-codex-turn-state` of a response is not sent back. Codex forbids
+      // the token in a different user turn, and RunContext has no turn id.
+      const headers = buildOpenAIHeaders({
+        auth,
+        ...(isOAuth ? { accept: "text/event-stream", sessionId: sessionKey } : {}),
+      })
       const url = openAIUrl(auth, RESPONSES_PATH, RESPONSES_URL, CHATGPT_CODEX_RESPONSES_PATH)
       ctx.debug?.header(`POST ${url}`)
       ctx.debug?.kv("model", body.model)
@@ -271,7 +282,10 @@ export const openaiAdapter: ProviderAdapter &
     if (auth.kind === "oauth" && !auth.token) {
       throw new Error("OpenAI compact: missing oauth token")
     }
-    const headers = buildOpenAIHeaders({ auth })
+    const headers = buildOpenAIHeaders({
+      auth,
+      sessionId: resolvePromptCacheKey(input.req, ctx.sessionId),
+    })
     const networkClient = ctx.networkClient as NetworkClient | undefined
     if (!networkClient) {
       throw new Error("OpenAI compact: missing ctx.networkClient")

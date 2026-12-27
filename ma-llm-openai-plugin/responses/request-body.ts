@@ -22,6 +22,8 @@
  * @module llm/providers/openai/responses/request-body
  */
 
+import { createHash } from "node:crypto"
+
 import type {
   CanonicalBlock,
   CanonicalMessage,
@@ -156,6 +158,8 @@ export type OpenAIResponsesInputItem =
 
 export interface OpenAIResponsesMessageItem {
   type: "message"
+  /** Item id. Set only on the developer item that carries the instructions. */
+  id?: string
   role: "user" | "assistant" | "system" | "developer"
   content: Array<
     | { type: "input_text"; text: string }
@@ -203,6 +207,16 @@ export type OpenAIResponsesTool =
 // Build
 // ---------------------------------------------------------------------------
 
+/** Options for {@link buildOpenAIResponsesBody}. */
+export interface OpenAIResponsesBodyOpts {
+  /**
+   * Send the system prompt as a `developer` message at `input[0]` and omit the
+   * top-level `instructions`. The ChatGPT Codex backend does not cache
+   * top-level `instructions`, but it caches the `input` prefix.
+   */
+  instructionsAsDeveloperItem?: boolean
+}
+
 /**
  * Build the Responses API request body from a canonical request: maps
  * messages, tools, reasoning, and sampling knobs onto the responses wire
@@ -211,11 +225,16 @@ export type OpenAIResponsesTool =
 export function buildOpenAIResponsesBody(
   req: CanonicalRequest,
   model: ModelEntry,
+  opts: OpenAIResponsesBodyOpts = {},
 ): OpenAIResponsesRequestBody {
+  const instructions = buildInstructions(req)
+  const input = buildInputItems(req, model.id)
+  const asItem = opts.instructionsAsDeveloperItem === true
+  if (asItem && instructions) input.unshift(instructionsItem(instructions))
   const body: OpenAIResponsesRequestBody = {
     model: model.vendorIds?.firstParty ?? req.modelId,
-    instructions: buildInstructions(req),
-    input: buildInputItems(req, model.id),
+    ...(asItem ? {} : { instructions }),
+    input,
     store: false,
   }
 
@@ -283,10 +302,7 @@ export function buildOpenAIResponsesBody(
   // session id is the natural sticky key for an agent tool loop (stable
   // prefix across turns of one conversation). Prefer an explicit vendor
   // override when a host wants to shard high-RPM traffic.
-  const cacheKey =
-    (typeof vendor?.promptCacheKey === "string" && vendor.promptCacheKey) ||
-    req.metadata?.sessionId ||
-    undefined
+  const cacheKey = resolvePromptCacheKey(req)
   if (cacheKey) body.prompt_cache_key = cacheKey
   if (typeof vendor?.promptCacheRetention === "string" && vendor.promptCacheRetention) {
     body.prompt_cache_retention = vendor.promptCacheRetention
@@ -307,6 +323,35 @@ export function buildOpenAIResponsesBody(
   }
 
   return body
+}
+
+/**
+ * The trimmed prompt-cache routing key: the vendor override, else the session
+ * id of the request, else `fallback`. A blank value is skipped.
+ */
+export function resolvePromptCacheKey(
+  req: CanonicalRequest,
+  fallback?: string,
+): string | undefined {
+  for (const value of [req.vendor?.openai?.promptCacheKey, req.metadata?.sessionId, fallback]) {
+    const key = typeof value === "string" ? value.trim() : ""
+    if (key) return key
+  }
+  return undefined
+}
+
+/**
+ * The instructions as a `developer` message. The id is a hash of the text, so
+ * the same instructions always give the same bytes and the prefix stays cached.
+ */
+function instructionsItem(text: string): OpenAIResponsesMessageItem {
+  const hash = createHash("sha256").update(text).digest("hex").slice(0, 32)
+  return {
+    type: "message",
+    id: `msg_${hash}`,
+    role: "developer",
+    content: [{ type: "input_text", text }],
+  }
 }
 
 function buildInstructions(req: CanonicalRequest): string {
