@@ -64,6 +64,8 @@ export type TUIHandler = (ctx: TUIContext) => Promise<TUIResult>
 // ---------------------------------------------------------------------------
 
 export interface HookHandlerContext {
+  sideband?: import("@minimal-agent/core/plugin-api/types/sideband").SidebandApi
+  log?: Pick<PluginLogger, "warn">
   channel: string
   packageDir: string
   cwd: string

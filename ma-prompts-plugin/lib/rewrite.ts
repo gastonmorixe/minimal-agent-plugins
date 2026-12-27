@@ -10,8 +10,7 @@
  *   - Replace only tokens that uniquely resolve (exact or single best match).
  *   - Unmatched / ambiguous tokens are left as-is, so a stray `&` never
  *     destroys the message.
- *   - Idempotent: an already-expanded body contains no `&name` token, and the
- *     regex only matches `&` at a word boundary.
+ *   - Skip existing sideband spans. A saved prompt can itself contain `&name`.
  *
  * @module lib/rewrite
  */
@@ -45,10 +44,20 @@ export function resolvePromptToken(body: string, prompts: readonly Prompt[]): Pr
  * Rewrite every uniquely-resolved `&token` in `text` to the prompt body.
  * Unmatched / ambiguous tokens are left as-is.
  */
-export function rewritePrompts(text: string, prompts: readonly Prompt[]): string {
+export function rewritePrompts(
+  text: string,
+  prompts: readonly Prompt[],
+  render: (prompt: Prompt, ref: string) => string = (prompt) => prompt.body,
+  spans: readonly { start: number; end: number }[] = [],
+  sigil = "&",
+): string {
   if (!text || prompts.length === 0) return text
 
-  const re = new RegExp(TOKEN_RE.source, "g")
+  const re = new RegExp(
+    TOKEN_RE.source.replace("&", () => RegExp.escape(sigil)),
+    "g",
+  )
+  let span = 0
   let out = ""
   let last = 0
   let m: RegExpExecArray | null
@@ -57,11 +66,13 @@ export function rewritePrompts(text: string, prompts: readonly Prompt[]): string
     const body = m[2] ?? ""
     const amp = m.index + prefix.length
     const tokenEnd = amp + 1 + body.length
+    while (span < spans.length && spans[span]!.end <= amp) span++
+    if (span < spans.length && spans[span]!.start < tokenEnd) continue
     const original = text.slice(amp, tokenEnd)
 
     const prompt = resolvePromptToken(body, prompts)
     out += text.slice(last, amp)
-    out += prompt ? prompt.body : original
+    out += prompt ? render(prompt, original) : original
     last = tokenEnd
   }
   out += text.slice(last)

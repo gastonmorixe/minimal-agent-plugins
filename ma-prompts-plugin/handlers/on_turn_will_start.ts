@@ -44,9 +44,29 @@ const handler = (
   const { prompts } = loadPrompts(deps)
   if (prompts.length === 0) return
 
-  const rewritten = rewritePrompts(payload.text, prompts)
+  const sb = ctx.sideband
+  let warned = false
+  const rewritten = rewritePrompts(
+    payload.text,
+    prompts,
+    (prompt, ref) => {
+      if (sb?.ready) {
+        return sb.render("prompt", {
+          attrs: { name: prompt.slug, ref, scope: prompt.scope },
+          body: sb.neutralize(prompt.body),
+        })
+      }
+      if (!warned) {
+        ctx.log?.warn("ma-prompts", "No sideband codec. Using plain prompt text.")
+        warned = true
+      }
+      return prompt.body
+    },
+    sb?.ready ? sb.find(payload.text).map((node) => node.span) : [],
+    spec,
+  )
   if (rewritten === payload.text) return
-  return { payload: { text: rewritten } }
+  return { payload: { ...payload, text: rewritten } }
 }
 
 export default handler

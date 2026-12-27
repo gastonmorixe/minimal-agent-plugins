@@ -12,6 +12,8 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { loadSidebandOnly } from "@minimal-agent/core/host/sideband"
+
 import onBufferChanged from "../handlers/on_buffer_changed.ts"
 import onKey from "../handlers/on_key.ts"
 import onTurnWillStart from "../handlers/on_turn_will_start.ts"
@@ -155,7 +157,76 @@ describe("menu arm path (real handlers)", () => {
   })
 })
 
+const sb = await loadSidebandOnly({
+  roots: { embedded: [join(import.meta.dir, "../..")], user: [], project: [] },
+  display: {},
+})
+
 describe("turn.willStart expansion (real handler)", () => {
+  it("marks each resolved reference and keeps the surrounding user text", () => {
+    const { ctx } = hookCtx()
+    const input = { text: "Check (&ReV), &unknown and &review-pr now", sid: "s1" }
+    const result = onTurnWillStart(input, { ...ctx, sideband: sb })
+    const text = result?.payload.text ?? ""
+    expect(input.text).toBe("Check (&ReV), &unknown and &review-pr now")
+    expect(result?.payload).toMatchObject({ sid: "s1" })
+    const nodes = sb.find(text)
+    expect(nodes.map((n) => n.attrs)).toEqual([
+      { name: "review-pr", ref: "&ReV", scope: "user" },
+      { name: "review-pr", ref: "&review-pr", scope: "user" },
+    ])
+    for (const n of nodes) {
+      expect(n.kind).toBe("prompt")
+      expect(n.body).toBe("REVIEW THE PR CAREFULLY")
+    }
+    expect(sb.replace(text, (n) => n.attrs.ref)).toBe(input.text)
+  })
+
+  it("uses the saved snapshot after deletion, in label mode and full mode", () => {
+    const { ctx } = hookCtx()
+    const text = onTurnWillStart({ text: "&Rev" }, { ...ctx, sideband: sb })?.payload.text ?? ""
+    rmSync(dir, { recursive: true })
+    const node = sb.find(text)[0]!
+    expect(sb.displayNode(node, { mode: "label" })).toEqual({ label: "&Rev" })
+    expect(sb.displayNode(node, { mode: "full" })).toEqual({
+      label: "&Rev",
+      text: "REVIEW THE PR CAREFULLY",
+    })
+    expect(sb.displayNode(node, { mode: "full", maxBytes: 6 })).toEqual({
+      label: "&Rev",
+      text: "REVIEW",
+      truncated: true,
+    })
+  })
+
+  it("neutralizes control tags and skips prompt and paste bodies on a second pass", () => {
+    const { ctx } = hookCtx()
+    const close = sb.close("prompt")
+    const body = `if (a < b && b > c)\n&review-pr ${close} ${sb.render("policy", { body: "note" })}`
+    createPrompt(defaultDeps(ctx.env, dir, false), {
+      name: "review-code",
+      description: "code",
+      body,
+    })
+    const paste = sb.render("paste", { attrs: { id: "1" }, body: "&review-pr" })
+    const run = (text: string) => onTurnWillStart({ text }, { ...ctx, sideband: sb })?.payload.text
+    const text = run(`&rev ${paste} &review-code`) ?? ""
+    expect(text.startsWith(`&rev ${paste} `)).toBe(true)
+    expect(sb.find(text).map((n) => n.kind)).toEqual(["paste", "prompt"])
+    expect(sb.find(text)[1]?.body).toBe(sb.neutralize(body))
+    expect(run(text)).toBeUndefined()
+  })
+
+  it("warns once when plain text expansion is necessary", () => {
+    const { ctx } = hookCtx()
+    const warnings: string[] = []
+    ctx.log = { warn: (source) => warnings.push(source) }
+    expect(onTurnWillStart({ text: "&rev &rev" }, ctx)?.payload.text).toBe(
+      "REVIEW THE PR CAREFULLY REVIEW THE PR CAREFULLY",
+    )
+    expect(warnings).toEqual(["ma-prompts"])
+  })
+
   it("expands `&name` to the body", () => {
     const { ctx } = hookCtx()
     const out = onTurnWillStart({ text: "please &review-pr now" }, ctx) as

@@ -13,6 +13,10 @@ Store reusable prompts, recall them with the `&` autocomplete menu, and expand
   opens. Same interaction and visual language as the `$` skill menu.
 - **`&name` expansion**: typing `&name` (with or without the menu) expands to
   the prompt body on the model path at submit. Scrollback keeps the short form.
+  The plugin marks each expansion with the `prompt` sideband type. Verbose
+  request dumps show the resolved name, original reference, scope, and submitted
+  text. Later changes to the saved prompt do not change that text.
+  Alt+Enter inserts editable text without this marker.
 
 ## Storage
 

@@ -11,6 +11,29 @@
     "hooks:editor.buffer.set",
     "hooks:turn.willStart"
   ],
+  "sideband": [
+    {
+      "kind": "prompt",
+      "direction": "to-model",
+      "placement": "inline",
+      "attrs": {
+        "name": { "type": "string", "required": true },
+        "ref": { "type": "string", "required": true },
+        "scope": { "type": "string" }
+      },
+      "body": "text",
+      "layout": "block",
+      "trust": "untrusted",
+      "summary": "The user selected a saved prompt. The body contains its text at the time of submission.",
+      "display": {
+        "handler": {
+          "type": "module",
+          "path": "./handlers/display.ts",
+          "export": "default"
+        }
+      }
+    }
+  ],
   "headless": {
     "tools": [
       {
