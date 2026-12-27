@@ -102,6 +102,7 @@ import type {
 import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
+import { SSE_DONE } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { readGenericEndpointConfig } from "./config.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
@@ -388,7 +389,7 @@ export async function* translateDeltaStream(
   )
 
   /** All chunks of the reply, also those that come after REPLY_END. */
-  async function* replyChunks(): AsyncIterable<OpenAIChatChunk> {
+  async function* replyChunks(): AsyncGenerator<OpenAIChatChunk, typeof SSE_DONE | undefined> {
     let step = await frames.next()
     for (; !step.done; step = await frames.next()) {
       if (step.value === REPLY_END) {
@@ -413,8 +414,10 @@ export async function* translateDeltaStream(
     const state = ownedState(sessionId, pending)
     if (state && deltaDone) state.noDeltaDone = false
     else if (state && isProxy && step.value) state.noDeltaDone = true
-    const close = tail.closingChunk(streamedToolCalls, deltaDone !== undefined)
+    const close = tail.closingChunk(streamedToolCalls)
     if (close) yield close
+    // `delta.done` is the end mark here, as `[DONE]` is on a plain Chat stream.
+    return deltaDone ? SSE_DONE : undefined
   }
 
   try {
@@ -441,8 +444,9 @@ export async function* translateDeltaStream(
           yield terminalLessError()
           return
         }
-        // After `message_stop`, send it again only when late chunks changed it.
-        if (early && !tail.changed) continue
+        // After `message_stop`, send it again only when late chunks changed it,
+        // or when the calls stopped at `delta.done` with no `finish_reason`.
+        if (early && !tail.changed && event.stopReason === early.stopReason) continue
       }
       if (event.type === "message_stop" && early) continue
       yield event

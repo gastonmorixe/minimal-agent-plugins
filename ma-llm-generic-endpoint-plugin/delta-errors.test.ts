@@ -363,6 +363,53 @@ describe("delta stream end", () => {
   })
 })
 
+describe("delta tool calls with no finish_reason", () => {
+  const tool = (index: number, args: string) =>
+    chunk({
+      tool_calls: [{ index, id: `call_${index}`, function: { name: "Read", arguments: args } }],
+    })
+  const GOOD = tool(0, '{"n":0}')
+  const CALL = { type: "tool_use" as const, id: "call_0", name: "Read", input: { n: 0 } }
+
+  it("delta.done: complete calls run", async () => {
+    const one = await runTurn(reply(sse(GOOD, "[DONE]", deltaDone())))
+    expect(one.response).toMatchObject({ stopReason: "tool_use", stopDetails: null })
+    expect(one.response?.blocks).toEqual([CALL])
+
+    const two = await runTurn(reply(sse(GOOD, tool(1, '{"n":1}'), "[DONE]", deltaDone())))
+    expect(two.response?.blocks).toEqual([CALL, { ...CALL, id: "call_1", input: { n: 1 } }])
+  })
+
+  // The last two have a call that arrives after [DONE].
+  const rejected: Array<[string, unknown[]]> = [
+    ["an incomplete call", [GOOD, tool(1, '{"n":'), "[DONE]"]],
+    ["no arguments", [GOOD, tool(1, ""), "[DONE]"]],
+    ["a late call with no arguments", [GOOD, "[DONE]", tool(1, "")]],
+    ["an incomplete call, then a late call", [tool(0, '{"n":'), "[DONE]", tool(1, "{}")]],
+  ]
+  for (const [name, frames] of rejected) {
+    it(`delta.done, ${name}: no call runs, and the retries have a limit`, async () => {
+      const { error, response } = await runTurn(reply(sse(...frames, deltaDone())))
+      expect(response).toBeUndefined()
+      expect(classified(error)).toMatchObject({
+        errorClass: "transient",
+        unknownProviderCode: "unfinished_tool_call",
+      })
+      // The proxy stored a reply that is not in the history: the retry is good.
+      const next = await runTurn(reply(sse(TEXT, STOP, "[DONE]", deltaDone())))
+      expect(next).toMatchObject({ calls: 1, response: { text: "hi" } })
+    })
+  }
+
+  it("no delta.done: no call runs", async () => {
+    for (const body of [sse(GOOD), sse(GOOD, "[DONE]")]) {
+      const { error, response } = await runTurn(reply(body))
+      expect(response).toBeUndefined()
+      expect(loopDecision(error)).toMatchObject({ row: 8, kind: "retry" })
+    }
+  })
+})
+
 describe("delta cache_durable", () => {
   for (const value of [true, false, undefined]) {
     it(`records ${value} from delta.done`, async () => {
