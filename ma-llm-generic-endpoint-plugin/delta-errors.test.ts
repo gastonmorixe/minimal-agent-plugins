@@ -10,8 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 import type { NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
+import { AgentCore } from "@minimal-agent/core/sdk/agent-core"
 
 import { assembleStreamedResponse } from "../node_modules/@minimal-agent/core/src/llm/codec/stream-assembler.ts"
+import { withRetry } from "../node_modules/@minimal-agent/core/src/llm/transport/retry.ts"
 import {
   type ClassifiedError,
   classifyError,
@@ -87,31 +89,35 @@ function deltaDone(extra: Record<string, unknown> = {}): unknown {
   return { type: "delta.done", turn_id: "t", prefix_hash: "h1", prefix_len: 2, ...extra }
 }
 
-/** Run one turn against the given replies, in order. */
-async function runTurn(...replies: NetworkResponse[]) {
-  let calls = 0
+/** The canonical events of one request. It takes its replies from `replies`, in order. */
+function deltaEvents(replies: NetworkResponse[]) {
   const req: CanonicalRequest = {
     modelId: "delta-model",
     messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
   }
-  const events = genericEndpointAdapter.run(req, MODEL, {
+  return genericEndpointAdapter.run(req, MODEL, {
     auth: { kind: "custom", headers: {} },
     sessionId: SID,
     networkClient: {
       async request() {
-        const next = replies[calls++]
+        const next = replies.shift()
         if (!next) throw new Error("test: no more replies")
         return next
       },
     },
   })
-  const turn = assembleStreamedResponse(events)
+}
+
+/** Run one turn against the given replies, in order. */
+async function runTurn(...replies: NetworkResponse[]) {
+  const total = replies.length
+  const turn = assembleStreamedResponse(deltaEvents(replies))
   try {
     let step = await turn.next()
     while (!step.done) step = await turn.next()
-    return { response: step.value, calls }
+    return { response: step.value, calls: total - replies.length }
   } catch (err) {
-    return { error: err as Error & { code?: string }, calls }
+    return { error: err as Error & { code?: string }, calls: total - replies.length }
   }
 }
 
@@ -386,6 +392,10 @@ describe("delta tool calls with no finish_reason", () => {
     ["no arguments", [GOOD, tool(1, ""), "[DONE]"]],
     ["a late call with no arguments", [GOOD, "[DONE]", tool(1, "")]],
     ["an incomplete call, then a late call", [tool(0, '{"n":'), "[DONE]", tool(1, "{}")]],
+    ["a malformed frame before the call", ["{bad", GOOD, "[DONE]"]],
+    ["a malformed frame between two calls", [GOOD, "{bad", tool(1, '{"n":1}'), "[DONE]"]],
+    ["a malformed frame after the call", [GOOD, "{bad", "[DONE]"]],
+    ["a malformed frame after [DONE]", [GOOD, "[DONE]", "{bad"]],
   ]
   for (const [name, frames] of rejected) {
     it(`delta.done, ${name}: no call runs, and the retries have a limit`, async () => {
@@ -401,12 +411,87 @@ describe("delta tool calls with no finish_reason", () => {
     })
   }
 
-  it("no delta.done: no call runs", async () => {
-    for (const body of [sse(GOOD), sse(GOOD, "[DONE]")]) {
-      const { error, response } = await runTurn(reply(body))
-      expect(response).toBeUndefined()
-      expect(loopDecision(error)).toMatchObject({ row: 8, kind: "retry" })
+  it("a malformed frame does not change a reply with a finish_reason", async () => {
+    const { response } = await runTurn(reply(sse(GOOD, "{bad", TOOL_STOP, "[DONE]", deltaDone())))
+    expect(response).toMatchObject({ stopReason: "tool_use", blocks: [CALL] })
+  })
+
+  it("data: with no space gives the same reply", async () => {
+    for (const frames of [
+      [GOOD, "[DONE]", deltaDone()],
+      [TEXT, STOP, "[DONE]", deltaDone()],
+    ]) {
+      const spaced = await runTurn(reply(sse(...frames)))
+      const tight = await runTurn(reply(sse(...frames).replaceAll("data: ", "data:")))
+      expect(tight.response).toEqual(spaced.response as NonNullable<typeof spaced.response>)
     }
+  })
+
+  for (const [name, body] of [
+    ["EOF", sse(GOOD)],
+    ["[DONE], then EOF", sse(GOOD, "[DONE]")],
+  ] as const) {
+    it(`no delta.done, ${name}: four sends on the two paths, and no call runs`, async () => {
+      const clock = () => {
+        let now = 1_000_000
+        return { now: () => now, sleep: async (ms: number) => void (now += ms) }
+      }
+      const retry = { clock: clock(), random: () => 0 }
+      let sends = 0
+      let runs = 0
+      const stopper = new AbortController()
+      const send = () => {
+        if (++sends >= 20) stopper.abort()
+        return assembleStreamedResponse(deltaEvents([reply(body)]))
+      }
+      const core = new AgentCore({
+        auth: { type: "api-key", token: "test-token" },
+        model: "delta-model",
+        systemPrompt: "",
+        maxTokens: 4096,
+        toolRegistry: { list: () => [] },
+        toolExecutor: {
+          execute: async () => {
+            runs++
+            return { content: "ok", isError: false }
+          },
+        },
+        eventSink: { emit: () => {} },
+        sendFn: send,
+        retry,
+      })
+      const turn = core.run("go", { signal: stopper.signal })
+      let step = await turn.next()
+      while (!step.done) step = await turn.next()
+      expect(step.value.outcome).toBe("waiting")
+      expect([sends, runs]).toEqual([4, 0])
+      expect(JSON.stringify(core.history())).not.toContain("tool_use")
+      expect(getDeltaSession(SID)?.dirty).toBe(true)
+
+      sends = 0
+      const side = withRetry(
+        async function* () {
+          if (sends >= 20) throw new Error("no limit")
+          return yield* send()
+        },
+        { clock: clock(), random: () => 0 },
+      )
+      const err = await side.next().then(
+        () => undefined,
+        (e: unknown) => e as Error & { code?: string },
+      )
+      expect(sends).toBe(4)
+      expect(err?.code).toBe("unfinished_tool_call")
+    })
+  }
+
+  it("no delta.done, text and a call: keeps only the text, as before", async () => {
+    const { response } = await runTurn(reply(sse(TEXT, GOOD, "[DONE]")))
+    expect(response).toMatchObject({
+      stopReason: "end_turn",
+      stopDetails: { type: "stream_closed_without_terminal" },
+      blocks: [{ type: "text", text: "hi" }],
+    })
   })
 })
 

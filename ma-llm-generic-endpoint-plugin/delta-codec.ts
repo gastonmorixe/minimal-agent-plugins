@@ -372,6 +372,7 @@ export async function* translateDeltaStream(
   let early: MessageDelta | undefined
   // True while the translator reads the empty chunk that marks REPLY_END.
   let atMark = false
+  let malformed = false
 
   const isProxy = response.headers?.get(DELTA_PROXY_RESPONSE_HEADER) != null
   const useShortGrace = !isProxy || getDeltaSession(sessionId)?.noDeltaDone === true
@@ -385,6 +386,9 @@ export async function* translateDeltaStream(
       ...opts,
       ...(useShortGrace ? SHORT_GRACE : { graceMs: DELTA_DONE_GRACE_MS }),
       ...(req.signal ? { signal: req.signal } : {}),
+      onMalformed: () => {
+        malformed = true
+      },
     },
   )
 
@@ -417,7 +421,8 @@ export async function* translateDeltaStream(
     const close = tail.closingChunk(streamedToolCalls)
     if (close) yield close
     // `delta.done` is the end mark here, as `[DONE]` is on a plain Chat stream.
-    return deltaDone ? SSE_DONE : undefined
+    // A malformed frame can hold a part of a call, so the mark does not count.
+    return deltaDone && !malformed ? SSE_DONE : undefined
   }
 
   try {
@@ -441,8 +446,12 @@ export async function* translateDeltaStream(
         // `delta.done`, and some upstreams send no `finish_reason`.
         if (event.stopReason === null && !deltaDone) {
           blame = "none"
-          yield terminalLessError()
-          return
+          // With a tool call, the end events go out: core then runs no call and
+          // limits the retries (`unfinished_tool_call`).
+          if (streamedToolCalls.size === 0) {
+            yield terminalLessError()
+            return
+          }
         }
         // After `message_stop`, send it again only when late chunks changed it,
         // or when the calls stopped at `delta.done` with no `finish_reason`.

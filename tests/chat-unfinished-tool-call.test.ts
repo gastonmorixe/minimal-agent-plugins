@@ -37,6 +37,10 @@ const tool = (index: number | undefined, id?: string, name?: string, args?: stri
   chunk({ tool_calls: [{ index, id, type: "function", function: { name, arguments: args } }] })
 const say = (content: string) => chunk({ content })
 const GOOD = tool(0, "call_a", "Demo", '{"n":0}')
+/** A second call whose JSON is damaged on the wire. */
+const BROKEN = 'data: {"id":"c","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,\n\n'
+/** The same frames with no space after the colon, which SSE permits. */
+const noSpace = (sse: string) => sse.replaceAll("data: ", "data:")
 const END = say("end") + chunk({}, "stop") + DONE
 
 function chat(sse: string): AsyncIterable<CanonicalEvent> {
@@ -117,6 +121,13 @@ const REJECTED: Record<string, string> = {
   "[DONE], no id": GOOD + tool(1, undefined, "Demo", "{}") + DONE,
   "[DONE], no index": tool(undefined, "call_a", "Demo", "{}") + DONE,
   "an error, then [DONE]": GOOD + frame({ error: { message: "x" } }) + DONE,
+  "an error with no space after data:, then [DONE]":
+    tool(0, "a", "A", "{}") + 'data:{"error":{"message":"failed"}}\n\n' + DONE,
+  "a malformed frame before the first call": BROKEN + GOOD + DONE,
+  "a malformed frame between two calls":
+    GOOD + BROKEN + tool(1, "call_b", "Demo", '{"n":1}') + DONE,
+  "a malformed frame after the last call": GOOD + BROKEN + DONE,
+  "a malformed frame with no space after data:": GOOD + noSpace(BROKEN) + DONE,
 }
 
 describe("Chat with no finish_reason: the calls that do not run", () => {
@@ -190,6 +201,20 @@ describe("Chat with no finish_reason: complete calls and [DONE]", () => {
     expect(a.inputs).toEqual([{ n: 0 }])
   })
 
+  it("one call runs with no space after data:", async () => {
+    for (const reply of [GOOD + noSpace(DONE), noSpace(GOOD + DONE)]) {
+      const a = agent(reply, END)
+      expect((await a.turn()).outcome).toBe("completed")
+      expect(a.inputs).toEqual([{ n: 0 }])
+    }
+  })
+
+  it("an explicit finish_reason after a malformed frame does not change", async () => {
+    const a = agent(GOOD + BROKEN + chunk({}, "tool_calls") + DONE, END)
+    expect((await a.turn()).outcome).toBe("completed")
+    expect(a.inputs).toEqual([{ n: 0 }])
+  })
+
   it("two interleaved calls run, each with its own input", async () => {
     const reply =
       tool(0, "call_a", "Demo", '{"n":') +
@@ -220,13 +245,30 @@ describe("Chat with no finish_reason: complete calls and [DONE]", () => {
   })
 })
 
-describe("Chat text between tool calls", () => {
-  const events = async (sse: string) => {
-    const out: CanonicalEvent[] = []
-    for await (const ev of chat(sse)) out.push(ev)
-    return out
-  }
+const events = async (sse: string) => {
+  const out: CanonicalEvent[] = []
+  for await (const ev of chat(sse)) out.push(ev)
+  return out
+}
 
+describe("Chat data: with and with no space", () => {
+  it("gives the same events", async () => {
+    const error = frame({ error: { message: "failed" } })
+    const call = GOOD + chunk({}, "tool_calls") + DONE
+    for (const sse of [
+      END,
+      call,
+      GOOD + DONE,
+      GOOD + error + DONE,
+      error + DONE,
+      say("a") + error,
+    ]) {
+      expect(await events(noSpace(sse))).toEqual(await events(sse))
+    }
+  })
+})
+
+describe("Chat text between tool calls", () => {
   it("each text block is stored in its place, with its own index", async () => {
     const reply =
       say("A") +
