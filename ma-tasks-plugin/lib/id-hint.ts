@@ -11,6 +11,7 @@
  */
 
 import callMd from "../prompts/id-hint-call.tmpl.md" with { type: "text" }
+import candidateMd from "../prompts/id-hint-candidate.tmpl.md" with { type: "text" }
 import notFoundMd from "../prompts/id-not-found.tmpl.md" with { type: "text" }
 import rejectedMd from "../prompts/id-repaired-rejected.tmpl.md" with { type: "text" }
 
@@ -94,6 +95,13 @@ export function closestId(ref: string | number, ids: readonly string[]): string 
   return hits.length === 1 ? (hits[0] ?? null) : null
 }
 
+/** Suggest a child only when extra hex digits make its id look like a legacy root. */
+export function paddedChildId(ref: string | number, ids: readonly string[]): string | null {
+  if (typeof ref !== "string" || !/^[0-9a-f]{6}$/.test(ref)) return null
+  const hits = ids.filter((id) => /^[1-9]\d*[a-z]$/.test(id) && ref.startsWith(id))
+  return hits.length === 1 && !ids.includes(ref) ? (hits[0] ?? null) : null
+}
+
 /** One board row for the id list. */
 export interface HintRow {
   id: string
@@ -112,6 +120,8 @@ export interface HintFacts {
   action: string
   /** The board rows, in board order. */
   rows: readonly HintRow[]
+  /** A possible child ID. Check the title before using it. */
+  candidate?: string | null
   /** The exact corrected call, or `null` when no candidate is close. */
   call: Record<string, unknown> | null
 }
@@ -161,7 +171,15 @@ export function hintBody(f: HintFacts): string {
     shown.length === 0
       ? "(the task board is empty)"
       : shown.map((r) => `${r.id.padEnd(width)}  ${safeTitle(r.title)}`).join("\n")
-  const call = f.call === null ? "" : fill(callMd, { call: safeJson(f.call) })
+  const row = f.candidate ? f.rows.find((r) => r.id === f.candidate) : undefined
+  const call = row
+    ? fill(candidateMd, {
+        title: safeTitle(row.title),
+        call: safeJson({ action: f.action, id: row.id }),
+      })
+    : f.call === null
+      ? ""
+      : fill(callMd, { call: safeJson(f.call) })
   return fill(f.reason === "not-found" ? notFoundMd : rejectedMd, {
     field: `\`${f.field}\``,
     value: escapeValue(f.value),

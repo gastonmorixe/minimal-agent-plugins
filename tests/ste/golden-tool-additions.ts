@@ -201,6 +201,8 @@ export interface ToolSchemaChange {
    * `enum` or a changed description stays as a difference (review R2).
    */
   addedProperties: ReadonlyArray<{ name: string; schema: unknown }>
+  /** Pattern changes must match both the merge base and the new schema exactly. */
+  patterns?: ReadonlyArray<{ property: string; from: string; to: string }>
   /** Enum changes: the property, its merge-base enum and its new enum. */
   enums: ReadonlyArray<{ property: string; from: readonly unknown[]; to: readonly unknown[] }>
   /** Why the schema changed. */
@@ -214,6 +216,18 @@ export interface ToolSchemaChange {
  * Remove each entry in a follow-up after its change is on main.
  */
 export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
+  {
+    tool: "Task",
+    addedProperties: [],
+    enums: [],
+    patterns: ["id", "parent", "after"].map((property) => ({
+      property,
+      from: "^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$",
+      to: "^#?[1-9][0-9]*[a-z]?$",
+    })),
+    reason: "Show only ordinal board IDs. Keep legacy hash aliases in the task store.",
+    date: "2026-12-27",
+  },
   {
     tool: "SubAgentsMailbox",
     addedProperties: [],
@@ -491,6 +505,11 @@ function undoSchemaChange(before: unknown, after: unknown, change: ToolSchemaCha
   const props: Record<string, unknown> = { ...propsAfter }
   for (const { name, schema } of change.addedProperties) {
     if (!Object.hasOwn(propsBefore, name) && sameSchema(props[name], schema)) delete props[name]
+  }
+  for (const { property, from, to } of change.patterns ?? []) {
+    const b = propsBefore[property] as { pattern?: unknown } | undefined
+    const a = props[property] as { pattern?: unknown } | undefined
+    if (b?.pattern === from && a?.pattern === to) props[property] = { ...a, pattern: from }
   }
   for (const { property, from, to } of change.enums) {
     const b = propsBefore[property] as { enum?: unknown } | undefined

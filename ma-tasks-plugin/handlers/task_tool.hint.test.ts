@@ -4,7 +4,7 @@
  * id that core gives with `trigger.rawInput`).
  */
 
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -14,7 +14,8 @@ import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 import { pluginSideband } from "../../tests/support/sideband.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
-import { closestId, escapeCodePoints, MAX_HINT_IDS } from "../lib/id-hint.ts"
+import { closestId, escapeCodePoints, MAX_HINT_IDS, paddedChildId } from "../lib/id-hint.ts"
+import { TaskStore } from "../lib/store.ts"
 
 import taskToolHandler from "./task_tool.ts"
 
@@ -103,6 +104,74 @@ describe("closestId", () => {
     expect(closestId("#1A", ["1", "1a"])).toBe("1a")
     expect(closestId("9", ["1", "1a"])).toBeNull()
     expect(closestId("\u200B", ["1"])).toBeNull()
+  })
+})
+
+describe("padded child id hints", () => {
+  test("six failed calls leave the board intact until the explicit correction", async () => {
+    await call({ action: "add", title: "Plan" })
+    await call({ action: "add_many", parent: "1", titles: ["A", "B", "C"] })
+    const store = new TaskStore(sid, { home: tmpHome })
+    const before = store.list()
+    for (const id of ["1a216e", "1a1a1a", "1a1a1b", "1a9090", "1a549a", "1a0000"]) {
+      const r = await call({ action: "done", id }, { sideband: sb })
+      expect(r.is_error).toBe(true)
+      const nodes = sb.find(r.content, { kinds: ["tool-input-hint"] })
+      expect(nodes).toHaveLength(1)
+      expect(nodes[0]?.body).toContain(`\`id\` "${id}" not found`)
+      expect(nodes[0]?.body).toContain("Check the task title: A")
+      expect(nodes[0]?.body).toContain('try this input one time: {"action":"done","id":"1a"}')
+      expect(store.list()).toEqual(before)
+    }
+    const result = await call({ action: "done", id: "1a" })
+    expect(result.is_error).not.toBe(true)
+    expect(store.resolve("1a")?.status).toBe("done")
+  })
+
+  test("only one complete child prefix qualifies", () => {
+    expect(paddedChildId("12b000", ["12", "12b"])).toBe("12b")
+    expect(paddedChildId("1a0000", ["1", "1b"])).toBeNull()
+    expect(paddedChildId("1a0000", ["1a", "1a"])).toBeNull()
+    expect(paddedChildId("1a0000", ["1a", "1a0000"])).toBeNull()
+    expect(paddedChildId("1a0000a", ["1a"])).toBeNull()
+  })
+
+  test("show the possible task title even when its row is past the hint limit", async () => {
+    const titles = Array.from({ length: MAX_HINT_IDS }, (_, i) => `Root ${i + 1}`)
+    await call({ action: "add_many", titles })
+    await call({ action: "add", parent: "12", title: "Check <capacity>" })
+    const r = await call({ action: "start", id: "12abcd" })
+    expect(r.is_error).toBe(true)
+    expect(r.content).toContain("Check the task title: Check U+003Ccapacity>")
+    expect(r.content).toContain('try this input one time: {"action":"start","id":"12a"}')
+  })
+
+  test("never suggest a prefix match for edits, cancellation or removal", async () => {
+    await seed()
+    for (const input of [
+      { action: "remove" },
+      { action: "update", title: "Replacement" },
+      { action: "status", status: "canceled" },
+    ]) {
+      const r = await call({ ...input, id: "1a216e" })
+      expect(r.is_error).toBe(true)
+      expect(r.content).not.toContain("this input")
+    }
+  })
+
+  test("a legacy alias takes priority even after removal", async () => {
+    await seed()
+    const store = new TaskStore(sid, { home: tmpHome })
+    const lines = readFileSync(store.path, "utf8").split("\n")
+    lines[0] = JSON.stringify({ ...store.metadata(), aliases: { "1a216e": "2" } })
+    writeFileSync(store.path, lines.join("\n"))
+    await call({ action: "done", id: "1a216e" })
+    expect(store.resolve("2")?.status).toBe("done")
+    expect(store.resolve("1a")?.status).toBe("todo")
+    await call({ action: "remove", id: "2" })
+    const r = await call({ action: "done", id: "1a216e" })
+    expect(r.is_error).toBe(true)
+    expect(r.content).not.toContain("this input")
   })
 })
 

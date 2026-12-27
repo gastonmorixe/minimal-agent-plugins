@@ -36,7 +36,7 @@ import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 import { coerceJsonArray } from "../lib/coerce-json-array.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
-import { closestId, type HintFacts, hintBody } from "../lib/id-hint.ts"
+import { closestId, type HintFacts, hintBody, paddedChildId } from "../lib/id-hint.ts"
 import {
   renderTasksToolContent,
   type TaskModelMeta,
@@ -680,12 +680,20 @@ function idNotFound(
 ): TUIResult {
   const ids = store.list().map((t) => t.id)
   const near = closestId(ref, ids)
+  // A prefix is not proof of intent. Never use it for edits, cancellation or removal.
+  const candidate =
+    near === null &&
+    (action === "start" || action === "done") &&
+    !Object.hasOwn(store.metadata().aliases, ref)
+      ? paddedChildId(ref, ids)
+      : null
   const call = near === null ? null : { ...hc.input, id: near }
   return idHint(store, hc, {
     field: "id",
     value: ref,
     reason: "not-found",
     action,
+    candidate,
     call,
   })
 }

@@ -97,6 +97,18 @@ const withProp = (name: string, enumValues: string[], extra: Record<string, unkn
 }
 
 describe("withoutSchemaChanges: TOOL_SCHEMA_CHANGES (intended schema change)", () => {
+  test("only the exact listed pattern change is undone", () => {
+    const changes = [{ ...CHANGES[0]!, patterns: [{ property: "id", from: "old", to: "new" }] }]
+    const sample = (pattern: string, type = "string") =>
+      golden([withProp("Alpha", [], { id: { type, pattern } })])
+    expect(withoutSchemaChanges(sample("old"), sample("new"), changes)).toEqual(sample("old"))
+    expect(withoutSchemaChanges(sample("other"), sample("new"), changes)).toEqual(sample("new"))
+    expect(withoutSchemaChanges(sample("old"), sample(".*"), changes)).toEqual(sample(".*"))
+    expect(withoutSchemaChanges(sample("old"), sample("new", "number"), changes)).toEqual(
+      sample("old", "number"),
+    )
+  })
+
   test("a listed new property and enum change are undone", () => {
     const after = golden([
       withProp("Alpha", ["a", "b", "c"], { size: { type: "number" } }),

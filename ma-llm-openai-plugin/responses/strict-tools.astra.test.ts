@@ -14,8 +14,8 @@ import { describe, expect, it } from "bun:test"
 import { buildOpenAIResponsesBody } from "./request-body.ts"
 import { strictToolSchemas, toStrictParameters } from "./strict-tools.ts"
 
-/** `TASK_ID_RE` of ma-tasks-plugin, with an optional `#` (PLAN U3 step 1). */
-const PATTERN = "^#?(?:[1-9][0-9]*)(?:[a-z]+)?$"
+/** The board shows ordinal IDs. Legacy hashes are internal aliases only. */
+const PATTERN = "^#?[1-9][0-9]*[a-z]?$"
 
 const ID = { type: ["string", "integer"], pattern: PATTERN, "x-ma-repair": "identifier" }
 
@@ -104,7 +104,9 @@ describe("strict Task tool (astra)", () => {
     expect(tool.strict).toBe(true)
     const props = (tool.parameters as { properties: Record<string, { pattern?: string }> })
       .properties
-    expect(typeof props.id?.pattern).toBe("string")
+    for (const field of ["id", "parent", "after"]) {
+      expect(props[field]?.pattern).toBe(PATTERN)
+    }
   })
 
   it("the real Task manifest schema, x-ma- keys and all, converts to strict", () => {

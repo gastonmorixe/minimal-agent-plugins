@@ -12,7 +12,7 @@ import { describe, expect, test } from "bun:test"
 
 import taskToolHandler from "./handlers/task_tool.ts"
 import type { TUIContext } from "./lib/host-types.ts"
-import { TASK_ID_RE } from "./lib/parse.ts"
+import { ORDINAL_TASK_ID_RE } from "./lib/parse.ts"
 
 /** A Task handler context with a fresh HOME and no sideband. */
 function handlerCtx(home: string, input: Record<string, unknown>): TUIContext {
@@ -54,20 +54,26 @@ describe("Task id pattern", () => {
   test("id, parent and after have the same pattern and opt in to repair", () => {
     const p = props()
     for (const f of FIELDS) {
-      expect(p[f]?.pattern, f).toBe("^#?([0-9a-f]{6}|[1-9][0-9]*)[a-z]?$")
+      expect(p[f]?.pattern, f).toBe("^#?[1-9][0-9]*[a-z]?$")
       expect(p[f]?.["x-ma-repair"], f).toBe("identifier")
     }
   })
 
   const re = new RegExp(props().id?.pattern ?? "^$", "u")
 
-  for (const ok of ["1", "1a", "#1a", "12", "abc123", "abc123b", "#abc123"]) {
+  test("a child ID ends at its letter, even for a through f", () => {
+    for (const id of ["1a216e", "1a1a1a", "1a1a1b", "1a9090", "1a549a", "1a0000"]) {
+      expect(re.test(id), id).toBe(false)
+    }
+  })
+
+  for (const ok of ["1", "1a", "#1a", "12", "123456", "123456b", "#23z"]) {
     test(`accepts ${JSON.stringify(ok)}`, () => {
       expect(re.test(ok)).toBe(true)
     })
   }
 
-  for (const bad of ["1a' ", "1c ", "2a.", "1a\u200B", "\uFEFF1", "0", "1ab", ""]) {
+  for (const bad of ["1a' ", "1c ", "2a.", "1a\u200B", "\uFEFF1", "0", "1ab", "", "#abc123"]) {
     test(`rejects ${JSON.stringify(bad)}`, () => {
       expect(re.test(bad)).toBe(false)
     })
@@ -92,9 +98,9 @@ describe("Task id pattern", () => {
     }
   })
 
-  test("agrees with TASK_ID_RE on each id with no `#`", () => {
+  test("agrees with ORDINAL_TASK_ID_RE on each id with no `#`", () => {
     for (const s of ["1", "1a", "9z", "abc123", "abc123b", "1a'", "0", "zzzzzz", "1ab"]) {
-      expect(re.test(s), s).toBe(TASK_ID_RE.test(s))
+      expect(re.test(s), s).toBe(ORDINAL_TASK_ID_RE.test(s))
     }
   })
 })
