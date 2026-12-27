@@ -151,6 +151,64 @@ describe("translateOpenAIResponsesStream — error events are retryable & tagged
     return collect(translateOpenAIResponsesStream(parseSse<OpenAIResponsesEvent>(sseStream(raw))))
   }
 
+  for (const [code, category, retryable] of [
+    ["rate_limit_exceeded", "rate_limit", true],
+    ["server_error", "overloaded", true],
+    ["insufficient_quota", "billing", false],
+    ["invalid_api_key", "auth", false],
+    [null, "unknown", false],
+  ] as const) {
+    it(`preserves a documented flat error with code ${code} and no second EOF error`, async () => {
+      const event = {
+        type: "error",
+        code,
+        message: "Test message",
+        param: null,
+        sequence_number: 1,
+      }
+      const events = await replayRaw(`data: ${JSON.stringify(event)}\n\n`)
+      expect(events).toHaveLength(1)
+      const err = firstOf(events, "stream_error")
+      expect(err).toMatchObject({ category, retryable })
+      expect(String(err?.cause)).toContain("Test message")
+    })
+  }
+
+  it("prefers the nested error even after partial text and a completed tool call", async () => {
+    const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: "Test" }
+    const raw = [
+      { type: "response.created", response: { id: "r1", model: "test" } },
+      {
+        type: "response.content_part.added",
+        item_id: "msg",
+        output_index: 0,
+        content_index: 0,
+        part: { type: "output_text", text: "Progress" },
+      },
+      { type: "response.output_item.added", output_index: 1, item },
+      { type: "response.output_item.done", output_index: 1, item: { ...item, arguments: "{}" } },
+      {
+        type: "error",
+        code: "server_error",
+        message: "outer",
+        error: { code: "invalid_api_key", message: "inner" },
+      },
+      { type: "response.completed", response: { id: "r1", status: "completed" } },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("")
+    const events = await replayRaw(raw)
+    expect(joinedText(events)).toBe("Progress")
+    expect(events.filter((e) => e.type === "tool_use_stop")).toHaveLength(1)
+    expect(events.at(-1)).toMatchObject({
+      type: "stream_error",
+      category: "auth",
+      retryable: false,
+    })
+    expect(String(firstOf(events, "stream_error")?.cause)).toContain("inner")
+    expect(firstOf(events, "message_stop")).toBeUndefined()
+  })
+
   it("a `rate_limit_exceeded` error event surfaces a retryable stream_error tagged rate_limit_error", async () => {
     const raw =
       'data: {"type":"error","error":{"code":"rate_limit_exceeded","message":"Rate limit reached"}}\n\n'

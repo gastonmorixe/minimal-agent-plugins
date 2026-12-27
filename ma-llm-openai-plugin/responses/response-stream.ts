@@ -184,7 +184,10 @@ interface ResponseIncomplete extends OpenAIResponsesEventBase {
 
 interface ErrorEvent extends OpenAIResponsesEventBase {
   type: "error"
-  error?: { code?: string; message?: string }
+  // The documented Responses event is flat. Codex also uses a nested error.
+  code?: string | null
+  message?: string
+  error?: { code?: string | null; message?: string }
 }
 
 export type OpenAIResponsesEvent =
@@ -540,7 +543,8 @@ export async function* translateOpenAIResponsesStream(
       }
       case "error": {
         const e = ev as ErrorEvent
-        const code = e.error?.code
+        const code = e.error?.code ?? e.code ?? undefined
+        const message = e.error?.message ?? e.message ?? ""
         const c = classifyUpstreamError({ upstreamCode: code })
         yield {
           type: "stream_error",
@@ -549,11 +553,12 @@ export async function* translateOpenAIResponsesStream(
           upstreamType: c.streamErrorType,
           // The class rides on the cause, which the host throws.
           cause: tagUpstreamError(
-            new Error(`OpenAI Responses error: ${code ?? "unknown"}: ${e.error?.message ?? ""}`),
+            new Error(`OpenAI Responses error: ${code ?? "unknown"}: ${message}`),
             c,
           ),
         }
-        break
+        // The error is already terminal. Do not synthesize a second error at EOF.
+        return
       }
       case "keepalive":
         // OpenAI may emit keepalive events while a reasoning block is open but
