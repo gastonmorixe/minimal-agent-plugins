@@ -1668,15 +1668,16 @@
           "name": "SubAgentsAgentOutput"
         },
         {
-          "description": "Send and read short messages between the lead and its sub-agents. Do not use it for general messages.\n\nA sub-agent that runs gets a new message when its tool step ends. The lead gets a `blocker` immediately. It sees other types only when it uses `read`.\n\nThe tool gives one line for `post`, or your newest 30 messages for `read`.",
+          "description": "Send and read short messages. Use `peers` to find a sub-agent id before a `handoff`. If the id is not clear, send a `blocker` to `lead`. Use `*` for information only. The sub-agent can stop before it reads your message.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "- `post`: send a message.\n- `read` (default): read your messages.",
+                "description": "- `post`: send a message.\n- `read` (default): read your messages.\n- `peers`: show sub-agent ids, types and status.",
                 "enum": [
                   "post",
-                  "read"
+                  "read",
+                  "peers"
                 ],
                 "type": "string"
               },

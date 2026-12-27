@@ -77,7 +77,7 @@ function statusText(s: SubagentStatus, nowMs: number): string {
     case "done":
       return `done · ${fmtSpend(s.result)} · ${s.result.tools} tools${streamFacts(s.result)}`
     case "incomplete":
-      return `incomplete · no deliverable (${s.reason}) · ${fmtSpend(s)} · ${s.tools} tools${streamFacts(s)}`
+      return `incomplete · ${s.reason} · ${fmtSpend(s)} · ${s.tools} tools${streamFacts(s)}`
     case "failed":
       return `failed · ${s.error}`
     case "stopped":
@@ -99,10 +99,11 @@ export function fleetText(records: readonly SubagentRecord[], nowMs: number): st
     return "No sub-agents in this session. Use SubAgentsSpawnAgent to delegate a unit of work."
   }
   const s = fleetStats(records)
-  const head = `Fleet: ${s.running} running · ${s.queued} queued · ${s.done} done · ${s.failed} failed · ${s.stopped} stopped · ${fmtFleetSpend(s)}`
+  const incomplete = s.incomplete > 0 ? ` · ${s.incomplete} incomplete` : ""
+  const head = `Fleet: ${s.running} running · ${s.queued} queued · ${s.done} done${incomplete} · ${s.failed} failed · ${s.stopped} stopped · ${fmtFleetSpend(s)}`
   const rows = records.map((r) => recordLine(r, nowMs))
   const tail =
-    s.done > 0 ? "\nPull a finished worker's deliverable with SubAgentsAgentResult <id>." : ""
+    s.done + s.incomplete > 0 ? "\nUse SubAgentsAgentResult <id> to read the result." : ""
   return `${head}\n\n${rows.join("\n")}${tail}`
 }
 

@@ -18,6 +18,7 @@
 import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 
+import { readBudgetEnv } from "../lib/budget-warning.ts"
 import type { ToolAvailability, TUIContext, TUIResult } from "../lib/host-types.ts"
 import {
   formatMailboxPush,
@@ -39,6 +40,8 @@ import {
 } from "../lib/report.ts"
 import { ENV_EXPECT_ARTIFACTS, ENV_RESULT_PATH } from "../lib/spawn.ts"
 import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
+
+import { realStreamMetrics } from "./budget_transforms.ts"
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -172,6 +175,19 @@ function isSteerMail(m: MailMessage): boolean {
   return m.from === "lead" || m.kind === "blocker" || m.kind === "interrupt" || m.kind === "steer"
 }
 
+const metrics = realStreamMetrics()
+
+/** A cancelled worker or a worker on its last turn must be able to report. */
+function canRetry(ctx: TUIContext): boolean {
+  if (ctx.abort.aborted) return false
+  const limits = readBudgetEnv(ctx.env)
+  if (!limits) return true
+  const { budget, startedAtMs } = limits
+  if (Date.now() - startedAtMs >= budget.deadlineSec * 1000) return false
+  if (budget.maxTurns && Math.max(1, metrics.turnsUsed(ctx.env)) >= budget.maxTurns) return false
+  return !budget.maxTokens || metrics.outputTokens(ctx.env) < budget.maxTokens
+}
+
 const CLIP = 60
 
 /** `m-1 (lead, note: "Budget notice...")` for the `unapplied` line. */
@@ -209,9 +225,22 @@ interface MailGate {
  * and marks all unread mail. The `incomplete` and bound paths show no unread
  * mail, so they mark nothing and record the ids in `unapplied`.
  */
-function runMailGate(mailPath: string, workerId: string, incomplete: boolean): MailGate {
+function runMailGate(
+  mailPath: string,
+  workerId: string,
+  incomplete: boolean,
+  ctx: TUIContext,
+): MailGate {
   const { messages: unread } = peekUnreadMessages(mailPath, workerId)
-  if (incomplete) return { mailPath, workerId, broadcasts: [], unapplied: unappliedOf(unread) }
+  if (incomplete) {
+    // Only a directed handoff can reopen an incomplete report. A budget note cannot.
+    const retry =
+      gateRefusals < MAX_GATE_REFUSALS &&
+      peerRefusals < MAX_PEER_REFUSALS &&
+      unread.some((m) => m.to === workerId && m.kind === "handoff") &&
+      canRetry(ctx)
+    if (!retry) return { mailPath, workerId, broadcasts: [], unapplied: unappliedOf(unread) }
+  }
   const steer = unread.filter(isSteerMail)
   const direct = unread.filter((m) => !isSteerMail(m) && m.to === workerId)
   const broadcasts = unread.filter((m) => !isSteerMail(m) && m.to !== workerId)
@@ -221,7 +250,7 @@ function runMailGate(mailPath: string, workerId: string, incomplete: boolean): M
       : direct.length > 0 && gateRefusals < MAX_GATE_REFUSALS && peerRefusals < MAX_PEER_REFUSALS
   if (canRefuse) {
     gateRefusals++
-    if (steer.length === 0) peerRefusals++
+    if (incomplete || steer.length === 0) peerRefusals++
     markShown(mailPath, workerId, unread)
     return {
       mailPath,
@@ -281,6 +310,7 @@ export default async function reportResult(ctx: TUIContext): Promise<TUIResult> 
           mailboxPathFor(dirname(resultPath), leadSid),
           workerId,
           parsed.value.incomplete === true,
+          ctx,
         )
       : undefined
   if (gate?.refusal) return fail(gate.refusal)

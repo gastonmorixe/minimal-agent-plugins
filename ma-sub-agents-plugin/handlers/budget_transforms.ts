@@ -86,7 +86,7 @@ export function ownStreamPath(env: Env): string | undefined {
  * very large append, the turn count can be late by some calls. Late only, not
  * wrong: the next calls read the rest.
  */
-function realStreamMetrics(): {
+export function realStreamMetrics(): {
   turnsUsed: (env: Env) => number
   outputTokens: (env: Env) => number
 } {

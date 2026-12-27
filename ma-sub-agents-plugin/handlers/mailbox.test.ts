@@ -605,7 +605,7 @@ describe("Mailbox tool text (S3 M4, T4.1 to T4.4)", () => {
   const tool = manifest.headless.tools.find((t) => t.id === "mailbox")?.trigger.tool
   const props = tool?.input_schema.properties ?? {}
   const DESCRIPTION =
-    "Send and read short messages between the lead and its sub-agents. Do not use it for general messages.\n\nA sub-agent that runs gets a new message when its tool step ends. The lead gets a `blocker` immediately. It sees other types only when it uses `read`.\n\nThe tool gives one line for `post`, or your newest 30 messages for `read`."
+    "Send and read short messages. Use `peers` to find a sub-agent id before a `handoff`. If the id is not clear, send a `blocker` to `lead`. Use `*` for information only. The sub-agent can stop before it reads your message."
 
   it("T4.1: the four strings are the spec strings", () => {
     expect(tool?.description).toBe(DESCRIPTION)

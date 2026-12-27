@@ -155,7 +155,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   SubAgentsAgentResult: 91,
   SubAgentsAgentStatus: 60,
   SubAgentsListAgents: 55,
-  SubAgentsMailbox: 134,
+  SubAgentsMailbox: 122,
   // SubAgentsReportResult: worker-only (ships to every worker), not in a golden.
   SubAgentsReportResult: 174,
   SubAgentsSpawnAgent: 563,

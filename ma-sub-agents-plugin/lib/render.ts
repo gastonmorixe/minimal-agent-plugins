@@ -19,7 +19,7 @@ import {
   statusGlyph,
   statusLabel,
 } from "./style.ts"
-import { fleetStats, type SubagentRecord } from "./types.ts"
+import { fleetStats, isContractMiss, type SubagentRecord } from "./types.ts"
 
 /** The `{header, body, footer}` slots a tool result fills. */
 export interface DisplayParts {
@@ -127,7 +127,8 @@ function fleetRow(r: SubagentRecord, ansi: boolean, nowMs: number): string {
   } else if (s.kind === "done") {
     trail = `${color(ansi, ANSI.DIM, clip(s.result.short, 28))} ${color(ansi, ANSI.DGRAY, "→")} ${color(ansi, ANSI.LGRAY, `SubAgentsAgentResult ${r.id}`)}`
   } else if (s.kind === "incomplete") {
-    trail = color(ansi, ANSI.GOLD, `⚠ no deliverable · ${clip(s.reason, 30)}`)
+    const label = s.salvage ? "incomplete" : "no deliverable"
+    trail = color(ansi, ANSI.GOLD, `⚠ ${label} · ${clip(s.reason, 30)}`)
   } else if (s.kind === "failed") {
     trail = color(ansi, ANSI.RED, clip(s.error, 36))
   } else if (s.kind === "stopped") {
@@ -213,22 +214,17 @@ export function renderResultDisplay(r: SubagentRecord, ansi: boolean): DisplayPa
       footer: ` ${color(ansi, ANSI.LIME, "done")} ${dot} ${color(ansi, ANSI.DGRAY, `${fmtSpend(res)} ${GLYPHS.bullet} ${res.tools} tools`)}`,
     }
   }
-  // Incomplete is TERMINAL (not "yet"): the worker finished with no deliverable.
-  // Surface it loudly in gold so the lead treats it as a red flag, not a pass.
   if (r.status.kind === "incomplete") {
     const warnArrow = color(ansi, ANSI.GOLD, GLYPHS.incomplete)
-    // When findings were salvaged despite the contract miss, show them — a gold
-    // warning line on top, then the recovered synthesis, so the lead sees the
-    // work isn't lost (the A2/A3 data-loss fix is visible here, not just in the
-    // model-facing content). With no salvage we keep the recognizable
-    // "NO DELIVERABLE" wording (also correct for a truly-silent worker).
-    const warnLine = color(
-      ansi,
-      ANSI.GOLD,
-      r.status.salvage
-        ? `FILE MISSING — ${r.status.reason}. Findings salvaged below (verify; re-spawn only if needed):`
-        : `NO DELIVERABLE — ${r.status.reason}. Not a success; re-spawn if still needed.`,
-    )
+    // A summary can accompany either a missing file or a worker's own report.
+    const { reason, salvage } = r.status
+    const label = isContractMiss(reason)
+      ? "FILE MISSING"
+      : salvage
+        ? "INCOMPLETE"
+        : "NO DELIVERABLE"
+    const note = salvage ? "Check the salvaged summary below." : "Not a success."
+    const warnLine = color(ansi, ANSI.GOLD, `${label}: ${reason}. ${note}`)
     const body = r.status.salvage ? `${warnLine}\n\n${r.status.salvage}` : warnLine
     return {
       header: `${warnArrow} ${color(ansi, `${ANSI.GOLD}${ANSI.BOLD}`, r.id)} ${dot} ${type} ${dot} ${statusLabel(r.status, ansi)}`,

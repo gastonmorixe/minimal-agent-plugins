@@ -215,6 +215,13 @@ export interface ToolSchemaChange {
  */
 export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
   {
+    tool: "SubAgentsMailbox",
+    addedProperties: [],
+    enums: [{ property: "action", from: ["post", "read"], to: ["post", "read", "peers"] }],
+    reason: "Workers can find a peer ID without sending a message.",
+    date: "2026-12-27",
+  },
+  {
     tool: "Computer",
     addedProperties: [
       {

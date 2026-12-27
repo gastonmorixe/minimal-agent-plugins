@@ -263,6 +263,32 @@ describe("renderResultDisplay", () => {
     expect(d.footer).toContain("4.2k tok")
   })
 
+  for (const reason of [
+    "worker reported it could not finish",
+    "missing required artifacts: /out.md",
+    "missing 1/1 required artifact(s): /out.md",
+  ]) {
+    for (const salvage of [undefined, "Check the contract"]) {
+      it(`uses the cause for ${reason} with summary=${Boolean(salvage)}`, () => {
+        const r = rec("A5", "explorer", {
+          kind: "incomplete",
+          endedAt: "t",
+          reason,
+          tokens: 10,
+          tools: 2,
+          ...(salvage ? { salvage } : {}),
+        })
+        const { body } = renderResultDisplay(r, false)
+        expect(body.includes("FILE MISSING")).toBe(reason.includes("artifact"))
+        expect(body.includes("Check the contract")).toBe(Boolean(salvage))
+        expect(body).toContain(reason)
+        if (salvage) {
+          expect(renderFleetDisplay([r], false, NOW).body).not.toContain("no deliverable")
+        }
+      })
+    }
+  }
+
   it("renders SALVAGED findings in the body when a contract-miss worker still produced a summary (FIX 5)", () => {
     const r = rec("A3", "log-miner", {
       kind: "incomplete",

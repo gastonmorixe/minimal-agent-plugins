@@ -28,6 +28,7 @@ import {
   unreadMailKeys,
   visibleTo,
 } from "../lib/mailbox.ts"
+import { formatPeersReport } from "../lib/peers.ts"
 import { resolveSessionsDir } from "../lib/runtime.ts"
 import { resumeAgent } from "../lib/service.ts"
 import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
@@ -159,6 +160,18 @@ export default async function mailbox(ctx: TUIContext): Promise<TUIResult> {
   const path = `${resolveSessionsDir(ctx.env)}/${leadSid}.mailbox.jsonl`
   const action = str(input.action) ?? "read"
   const headerIcon = color(true, ANSI.SKY, "✉")
+
+  if (action === "peers") {
+    const store = storeFromCtx(ctx)
+    const records = store ? store.all() : []
+    const myDepth = me === "lead" ? undefined : records.find((r) => r.id === me)?.depth
+    const { count, content } = formatPeersReport(records, me, myDepth)
+    return {
+      kind: "tool_result",
+      content,
+      displayHeader: `${headerIcon} ${color(true, ANSI.BOLD, me)} ${color(true, ANSI.DIM, GLYPHS.bullet)} ${color(true, ANSI.LGRAY, `peers (${count})`)}`,
+    }
+  }
 
   if (action === "post") {
     const body = str(input.body)

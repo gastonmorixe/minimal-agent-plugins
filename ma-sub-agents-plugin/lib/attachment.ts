@@ -60,7 +60,7 @@ function row(r: SubagentRecord, nowMs: number): string {
       state = `done · SubAgentsAgentResult ${r.id}`
       break
     case "incomplete":
-      state = `⚠ INCOMPLETE · no deliverable (${s.reason}) · SubAgentsAgentResult ${r.id}`
+      state = `⚠ INCOMPLETE · ${s.reason} · SubAgentsAgentResult ${r.id}`
       break
     case "failed":
       state = `failed · ${s.error}`

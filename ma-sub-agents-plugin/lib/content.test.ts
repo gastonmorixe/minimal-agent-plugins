@@ -30,6 +30,21 @@ function rec(status: SubagentStatus): SubagentRecord {
   }
 }
 
+it("counts incomplete workers and points to their summaries even when none finished", () => {
+  const worker = rec({
+    kind: "incomplete",
+    endedAt: "t",
+    reason: "worker reported it could not finish",
+    tokens: 20,
+    tools: 2,
+    salvage: "No contract",
+  })
+  const text = fleetText([worker], Date.now())
+  expect(text).toContain("0 done · 1 incomplete")
+  expect(text).toContain("SubAgentsAgentResult")
+  expect(text).not.toContain("no deliverable")
+})
+
 describe("resultText — incomplete with salvage (FIX 5)", () => {
   it("surfaces the salvaged findings instead of discarding them", () => {
     const text = resultText(

@@ -190,6 +190,9 @@ const BASE_LIBRARY: readonly WorkerDefinition[] = [
   },
 ]
 
+/** Built-in specialist names shipped with the plugin (safe allowlist for peer lookup). */
+export const BUILTIN_AGENT_NAMES: ReadonlySet<string> = new Set(BASE_LIBRARY.map((d) => d.name))
+
 /**
  * The shipped specialists, keyed by name. Each one's `systemPrompt` gets the
  * shared leaf-discipline clause (loaded from `../prompts/leaf-discipline.md`)

@@ -794,7 +794,7 @@ export function terminalEffects(r: SubagentRecord, next: SubagentStatus, _now: s
       next.kind === "failed"
         ? `${next.error}${next.salvage ? SALVAGED_TASK_NOTE : ""}`
         : next.kind === "incomplete"
-          ? `no deliverable: ${next.reason}`
+          ? `${next.salvage ? "incomplete" : "no deliverable"}: ${next.reason}`
           : next.kind === "stopped"
             ? next.reason
             : undefined

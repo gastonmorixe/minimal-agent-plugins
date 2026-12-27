@@ -376,6 +376,52 @@ describe("ReportResult mail gate (S3 M2 option C)", () => {
     expect(drainUnreadMessages(mailPath, "A1").map((m) => m.id)).toEqual([x.id])
   })
 
+  it("shows a late handoff before recording an incomplete result", async () => {
+    put({ kind: "handoff", body: "amber = 35" })
+    const res = await call({ summary: "need amber", incomplete: true }, env)
+    expect(res.is_error).toBe(true)
+    expect(res.content).toContain("amber = 35")
+    expect(existsSync(resultPath)).toBe(false)
+    expect((await call({ summary: "42" }, env)).is_error).toBeFalsy()
+    expect(sentinel()?.short).toBe("42")
+    expect(sentinel()?.unapplied).toBeUndefined()
+  })
+
+  it("allows only one recovery, even with a lead message", async () => {
+    put({ from: "lead", kind: "handoff" })
+    const input = { summary: "blocked", incomplete: true }
+    expect((await call(input, env)).is_error).toBe(true)
+    const late = put({ kind: "handoff" })
+    expect((await call(input, env)).is_error).toBeFalsy()
+    expect(sentinel()?.unapplied).toEqual([late.id!])
+  })
+
+  it("keeps a broadcast and an ordinary note without reopening the report", async () => {
+    const broadcast = put({ kind: "handoff", to: "*" })
+    const note = put({ kind: "note" })
+    expect((await call({ summary: "blocked", incomplete: true }, env)).is_error).toBeFalsy()
+    expect(sentinel()?.unapplied).toEqual([broadcast.id!, note.id!])
+  })
+
+  for (const reason of ["cancel", "deadline", "turn"]) {
+    it(`preserves late mail without a retry at ${reason}`, async () => {
+      const late = put({ kind: "handoff" })
+      const context = ctx({ summary: "blocked", incomplete: true }, env)
+      env.MINIMAL_AGENT_SUBAGENT_BUDGET = JSON.stringify({
+        deadlineSec: 60,
+        maxTurns: reason === "turn" ? 1 : 3,
+      })
+      env.MINIMAL_AGENT_SUBAGENT_STARTED_AT = new Date(
+        reason === "deadline" ? 0 : Date.now(),
+      ).toISOString()
+      const res = await reportResult(
+        reason === "cancel" ? { ...context, abort: AbortSignal.abort() } : context,
+      )
+      expect(res.is_error).toBeFalsy()
+      expect(sentinel()?.unapplied).toEqual([late.id!])
+    })
+  }
+
   it("T2.4: third call records after 2 lead refusals", async () => {
     put({ from: "lead" })
     expect((await call({ summary: "s" }, env)).is_error).toBe(true)
