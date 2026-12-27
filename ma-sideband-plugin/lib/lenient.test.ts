@@ -148,40 +148,51 @@ describe("leadingNode", () => {
 })
 
 describe("linear time (M1)", () => {
-  const time = (f: () => void): number => {
-    f()
-    let best = Number.POSITIVE_INFINITY
-    for (let i = 0; i < 5; i++) {
+  // The guard is the ratio, because it does not change with the computer speed.
+  // The text grows by 4: linear code takes 4 times as long, quadratic code 16
+  // times. The limit 8 is the geometric middle of the two.
+  const RATIO_MAX = 8
+  // Not a speed target. It stops code that is linear but much too slow. Basis:
+  // 5 times the slowest case on the slowest dev computer (Raspberry Pi 5:
+  // 192 KB of lone start parts, about 100 ms).
+  const HANG_MS = 500
+  const WARM_UP = 10
+  const SAMPLES = 9
+
+  /** The shortest time of each text. The samples alternate, so a slow period of the computer touches the two. */
+  const measure = (small: string, big: string, opts: typeof SUMMARY): { a: number; b: number } => {
+    const once = (text: string): number => {
       const t0 = performance.now()
-      f()
-      best = Math.min(best, performance.now() - t0)
+      strip(text, opts)
+      return performance.now() - t0
     }
-    return best
+    for (let i = 0; i < WARM_UP; i++) once(small)
+    once(big)
+    let a = Number.POSITIVE_INFINITY
+    let b = Number.POSITIVE_INFINITY
+    for (let i = 0; i < SAMPLES; i++) {
+      a = Math.min(a, once(small))
+      b = Math.min(b, once(big))
+    }
+    return { a, b }
   }
   const html = (kb: number) => "<div>a</div>".repeat(Math.ceil((kb * 1024) / 12))
   const opens = (kb: number) => "<ma::a>x".repeat(Math.ceil((kb * 1024) / 8))
   const closes = (kb: number) => "</ma::a>x".repeat(Math.ceil((kb * 1024) / 9))
-  const expectLinear = (a: number, b: number): void => {
-    expect(b).toBeLessThan(50)
-    if (a >= 2) expect(b / a).toBeLessThan(8)
-  }
   for (const [name, make] of [
     ["html", html],
     ["lone start parts", opens],
     ["lone end parts", closes],
   ] as const) {
-    test(`stripLenient ${name}: 192 KB below 50 ms, ratio to 48 KB below 8`, () => {
+    test(`stripLenient ${name}: the time ratio of 192 KB to 48 KB is below ${RATIO_MAX}`, () => {
       if (process.env.CI) return
       const small = make(48)
       const big = make(192)
-      expectLinear(
-        time(() => strip(small, SUMMARY)),
-        time(() => strip(big, SUMMARY)),
-      )
-      expectLinear(
-        time(() => strip(small, TITLE)),
-        time(() => strip(big, TITLE)),
-      )
-    })
+      for (const opts of [SUMMARY, TITLE]) {
+        const { a, b } = measure(small, big, opts)
+        expect(b / a).toBeLessThan(RATIO_MAX)
+        expect(b).toBeLessThan(HANG_MS)
+      }
+    }, 30_000)
   }
 })
