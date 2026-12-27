@@ -371,8 +371,9 @@ function appendCanonicalMessage(
     return
   }
 
-  // Collect tool_use blocks → function_call items. Text/image → message item.
-  const parts: OpenAIResponsesMessageItem["content"] = []
+  // Keep each assistant update on its original side of a function call.
+  // User media still follows all function outputs, as required by the hoist above.
+  let parts: OpenAIResponsesMessageItem["content"] = []
   for (const block of msg.content) {
     switch (block.type) {
       case "text":
@@ -407,6 +408,10 @@ function appendCanonicalMessage(
         parts.push(fileToInputPart(block))
         break
       case "tool_use":
+        if (msg.role === "assistant" && parts.length > 0) {
+          items.push({ type: "message", role: "assistant", content: parts })
+          parts = []
+        }
         items.push({
           type: "function_call",
           call_id: block.id,
