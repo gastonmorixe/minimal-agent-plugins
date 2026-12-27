@@ -74,6 +74,7 @@ interface OutputItemAdded extends OpenAIResponsesEventBase {
   output_index: number
   item: {
     type: "message" | "function_call" | "reasoning"
+    status?: string
     id?: string
     role?: string
     call_id?: string
@@ -243,11 +244,10 @@ export async function* translateOpenAIResponsesStream(
   /** Tool name of each open function-call block, by its key. */
   const functionNames = new Map<string, string>()
   /**
-   * Raw argument text of each open STRICT call, by its key. Its deltas are
-   * held back (the text has nulls for unused optional properties). The text
-   * is the fallback for `output_item.done` with no arguments.
+   * Argument text by call, for providers that omit it on `output_item.done`.
+   * Only strict calls hold back deltas until the optional nulls are removed.
    */
-  const strictArgs = new Map<string, string>()
+  const collectedArgs = new Map<string, string>()
   /**
    * One tool-argument guard per open STRICT call, by its key. The core
    * assembler guards each delta it gets, but a strict call sends no delta
@@ -276,13 +276,14 @@ export async function* translateOpenAIResponsesStream(
   // `functionBlocks.size` at `response.completed` time because each call's
   // `output_item.done` already deleted its entry, leaving size 0.
   let sawToolCall = false
+  // An invalid final item never closes its tool block. Wait for the terminal
+  // event to distinguish an output limit from a malformed response.
+  let invalidCall = false
   let nextBlockIndex = 0
   // (item_id + part-suffix) → canonical block index
   const textBlocks = new Map<string, number>()
   const reasoningBlocks = new Map<string, number>()
   const functionBlocks = new Map<string, number>()
-  // Function-call keys that got at least one non-empty argument delta.
-  const functionBlocksWithDelta = new Set<string>()
 
   for await (const ev of events) {
     switch (ev.type) {
@@ -331,14 +332,22 @@ export async function* translateOpenAIResponsesStream(
           if (blockIdx !== undefined) {
             const name = functionNames.get(key) ?? done.item.name ?? ""
             const strict = strictSchemas.has(name)
-            // A strict call's raw text was held back (see the delta cases).
-            // Use the final item text, else the text the deltas collected.
-            const raw = done.item.arguments || (strict ? (strictArgs.get(key) ?? "") : "")
+            // A done event can carry an incomplete item, even with valid JSON.
+            const raw = done.item.arguments || collectedArgs.get(key) || ""
             let input: unknown
             try {
               input = raw ? JSON.parse(raw) : {}
             } catch {
-              input = { _raw: raw }
+              input = undefined
+            }
+            if (
+              (done.item.status !== undefined && done.item.status !== "completed") ||
+              !input ||
+              typeof input !== "object" ||
+              Array.isArray(input)
+            ) {
+              invalidCall = true
+              break
             }
             if (strict) {
               // Strict tool: drop the nulls of unused optional properties, and
@@ -353,7 +362,7 @@ export async function* translateOpenAIResponsesStream(
             yield { type: "tool_use_stop", index: blockIdx, input }
             functionBlocks.delete(key)
             functionNames.delete(key)
-            strictArgs.delete(key)
+            collectedArgs.delete(key)
             strictGuards.delete(key)
           }
         }
@@ -418,7 +427,7 @@ export async function* translateOpenAIResponsesStream(
             // optional property. Its input goes out once, cleaned, at
             // `output_item.done` (see there), so no raw delta here.
             if (strictSchemas.has(functionNames.get(k) ?? "")) {
-              strictArgs.set(k, (strictArgs.get(k) ?? "") + d.delta)
+              collectedArgs.set(k, (collectedArgs.get(k) ?? "") + d.delta)
               const trip = strictGuard(k).push(d.delta)
               if (trip) {
                 yield runawayStreamError(trip)
@@ -426,7 +435,7 @@ export async function* translateOpenAIResponsesStream(
               }
               break
             }
-            if (d.delta) functionBlocksWithDelta.add(k)
+            if (d.delta) collectedArgs.set(k, (collectedArgs.get(k) ?? "") + d.delta)
             yield { type: "tool_use_input_delta", index: idx, partialJson: d.delta }
             break
           }
@@ -452,7 +461,7 @@ export async function* translateOpenAIResponsesStream(
                 const guard = strictGuard(k)
                 let trip: GuardTrip | null = null
                 if (guard.bytes === 0) trip = guard.push(d.arguments)
-                else if (d.arguments !== strictArgs.get(k)) {
+                else if (d.arguments !== collectedArgs.get(k)) {
                   const tool = functionNames.get(k) ?? "unknown"
                   trip = createToolArgGuard({ tool, ...toolArgLimitsFor(tool) }).push(d.arguments)
                 }
@@ -460,12 +469,12 @@ export async function* translateOpenAIResponsesStream(
                   yield runawayStreamError(trip)
                   return
                 }
-                strictArgs.set(k, d.arguments)
+                collectedArgs.set(k, d.arguments)
               }
               break
             }
-            if (!functionBlocksWithDelta.has(k) && d.arguments) {
-              functionBlocksWithDelta.add(k)
+            if (!collectedArgs.has(k) && d.arguments) {
+              collectedArgs.set(k, d.arguments)
               yield { type: "tool_use_input_delta", index: idx, partialJson: d.arguments }
             }
             break
@@ -508,9 +517,7 @@ export async function* translateOpenAIResponsesStream(
         break
       }
       case "response.failed": {
-        sawTerminal = true
         const f = ev as ResponseFailed
-        stopReason = "error"
         const code = f.response.error?.code
         const c = classifyUpstreamError({ upstreamCode: code })
         yield {
@@ -526,7 +533,7 @@ export async function* translateOpenAIResponsesStream(
             c,
           ),
         }
-        break
+        return
       }
       case "response.incomplete": {
         sawTerminal = true
@@ -573,6 +580,21 @@ export async function* translateOpenAIResponsesStream(
     }
   }
 
+  // Never convert an invalid call into an empty executable input. At the
+  // token limit core discards the entire batch and requests a continuation.
+  // For any other end, report the failure before EOF salvage can run tools.
+  if ((invalidCall || (sawTerminal && functionBlocks.size > 0)) && stopReason !== "max_tokens") {
+    yield {
+      type: "stream_error",
+      category: "unknown",
+      retryable: false,
+      cause: new Error(
+        "OpenAI Responses: incomplete or invalid tool input. The tools in this response were not run.",
+      ),
+    }
+    return
+  }
+
   // The upstream closed the SSE stream without ANY terminal event (no
   // response.completed / failed / incomplete). Observed on gpt-5.5: the
   // server sends response.created → output_item.added(reasoning) → keepalive,
@@ -597,6 +619,7 @@ export async function* translateOpenAIResponsesStream(
   yield {
     type: "message_delta",
     stopReason,
+    ...(invalidCall ? { truncatedToolBatch: true } : {}),
     stopDetails: null,
     usage: lastUsage,
   }

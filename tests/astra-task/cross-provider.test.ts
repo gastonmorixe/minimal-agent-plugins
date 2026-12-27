@@ -30,6 +30,7 @@ import { buildTestCore } from "@minimal-agent/core/testing/test-core"
 import { translateAnthropicStream } from "../../ma-llm-anthropic-plugin/response-stream.ts"
 import { translateOpenAIResponsesStream } from "../../ma-llm-openai-plugin/responses/response-stream.ts"
 import { strictToolSchemas } from "../../ma-llm-openai-plugin/responses/strict-tools.ts"
+import { TaskStore } from "../../ma-tasks-plugin/lib/store.ts"
 import { assembleStreamedResponse } from "../../node_modules/@minimal-agent/core/src/llm/codec/stream-assembler.ts"
 import { pluginSideband } from "../support/sideband.ts"
 
@@ -313,6 +314,50 @@ describe("astra Task IDs through the OpenAI Responses parser", () => {
     expect(body).not.toContain("1a' ")
     expect(CF.test(body)).toBe(false)
   })
+})
+
+describe("Responses discards interrupted Task batches before dispatch", () => {
+  const first = { type: "function_call", id: "fc_1", call_id: "call_first", name: "Task" }
+  const second = { ...first, id: "fc_2", call_id: "call_second" }
+  const start = [
+    { type: "response.created", response: { id: "resp_test", model: "m" } },
+    { type: "response.output_item.added", output_index: 0, item: first },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: { ...first, arguments: '{"action":"done","id":"1a"}' },
+    },
+  ]
+  const cut = [
+    { type: "response.output_item.added", output_index: 1, item: second },
+    {
+      type: "response.output_item.done",
+      output_index: 1,
+      item: { ...second, status: "incomplete", arguments: '{"action":"done","id":"1b"}' },
+    },
+  ]
+  const completed = { type: "response.completed", response: { status: "completed" } }
+  const capped = {
+    type: "response.incomplete",
+    response: { incomplete_details: { reason: "max_output_tokens" } },
+  }
+  const error = { type: "error", code: "insufficient_quota", message: "No quota" }
+  for (const [name, events, expected] of [
+    ["complete control", [...start, completed], "done"],
+    ["incomplete item before success", [...start, ...cut, completed], "todo"],
+    ["token cap", [...start, ...cut, capped], "todo"],
+    ["terminal error after a complete call", [...start, error], "todo"],
+  ] as const) {
+    test(name, async () => {
+      const wire = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
+      const sent = await runTurn([seed, fromStream(() => openai(wire))])
+      const store = new TaskStore(SID, { home: process.env.HOME })
+      expect(store.resolve("1a")?.status).toBe(expected)
+      expect(store.resolve("1b")?.status).toBe("todo")
+      expect(results(sent).has("call_first")).toBe(expected === "done")
+      expect(results(sent).has("call_second")).toBe(false)
+    })
+  }
 })
 
 describe("astra runaway tool arguments (all providers)", () => {
