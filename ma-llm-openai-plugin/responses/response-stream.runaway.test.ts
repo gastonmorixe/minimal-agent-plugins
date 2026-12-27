@@ -268,7 +268,9 @@ describe("translateOpenAIResponsesStream runaway guard (per-tool limits)", () =>
   })
 
   it("trips the bytes rule on a strict Bash call over 256 KB", async () => {
-    const command = textOf("echo hello world && ", BIG)
+    // Each part has its own number, so the `loop` rule does not trip first.
+    let command = ""
+    for (let i = 0; command.length < BIG; i++) command += `echo part ${i} && `
     const args = JSON.stringify({ command })
     const events = await collect(list(strictCall("Bash", args)), STRICT_CORE)
     const err = lastError(events)

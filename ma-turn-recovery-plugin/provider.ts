@@ -35,6 +35,11 @@ import compactSummarySystemMd from "./prompts/compact-summary-system.md" with { 
 import compactTailCheckpointMd from "./prompts/compact-tail-checkpoint.tmpl.md" with {
   type: "text",
 }
+import outputRunawayLoopMd from "./prompts/output-runaway-loop.tmpl.md" with { type: "text" }
+import outputRunawaySpaceMd from "./prompts/output-runaway-space.tmpl.md" with { type: "text" }
+import outputRunawayToolInputMd from "./prompts/output-runaway-tool-input.tmpl.md" with {
+  type: "text",
+}
 import outputTruncatedMd from "./prompts/output-truncated.md" with { type: "text" }
 import placeholderMd from "./prompts/response-truncated-placeholder.md" with { type: "text" }
 import sessionResumedMd from "./prompts/session-resumed.md" with { type: "text" }
@@ -77,6 +82,7 @@ export const KINDS: readonly SyntheticKind[] = [
   "compact.tail_checkpoint",
   "compact.local_checkpoint",
   "runtime.tool_args_runaway",
+  "runtime.output_runaway",
 ]
 
 /** Matches `%%name%%`, the placeholder of the `.tmpl.md` files. */
@@ -288,6 +294,33 @@ function toolArgsRunaway(facts: SyntheticFacts, sb: SidebandApi | undefined): st
   return tag === "" ? prose : `${tag}\n${prose}`
 }
 
+/**
+ * `runtime.output_runaway`: the `output-runaway` tag line, then the turn note
+ * of the one retry. The note of `tool_input` names the tool and the field: ""
+ * shows as `tool` and `input`. `text` and `thinking` have one note for each
+ * rule.
+ */
+function outputRunaway(facts: SyntheticFacts, sb: SidebandApi | undefined): string {
+  const k: SyntheticKind = "runtime.output_runaway"
+  const where = str(k, facts, "where")
+  const rule = str(k, facts, "rule")
+  const limit = num(k, facts, "limit")
+  const tool = escapeNoise(str(k, facts, "tool"))
+  const field = escapeNoise(str(k, facts, "field"))
+  if (where !== "text" && where !== "thinking" && where !== "tool_input") {
+    throw new Error(`${k}: unknown where ${where}`)
+  }
+  if (rule !== "loop" && rule !== "space") throw new Error(`${k}: unknown rule ${rule}`)
+  if (!Number.isInteger(limit) || limit < 1) throw new Error(`${k}: limit must be >= 1`)
+  const tag = sb?.render("output-runaway", { attrs: { where, rule, limit, tool, field } }) ?? ""
+  const blockMd = rule === "loop" ? outputRunawayLoopMd : outputRunawaySpaceMd
+  const prose =
+    where === "tool_input"
+      ? fill(outputRunawayToolInputMd, { tool: tool || "tool", field: field || "input", limit })
+      : fill(blockMd, { limit })
+  return tag === "" ? prose : `${tag}\n${prose}`
+}
+
 /** The text of one owned kind. Throws on a kind it does not own. */
 function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): string {
   switch (kind) {
@@ -383,6 +416,8 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
       return compactLocalCheckpoint(facts)
     case "runtime.tool_args_runaway":
       return toolArgsRunaway(facts, sb)
+    case "runtime.output_runaway":
+      return outputRunaway(facts, sb)
     default:
       throw new Error(`turn-recovery does not own kind ${kind}`)
   }

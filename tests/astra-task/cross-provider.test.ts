@@ -10,6 +10,8 @@
  * 3. The runaway streams (OpenAI and Anthropic) throw a `tool_args_runaway`
  *    error before the end of the fixture, and core retries once with a note.
  * 4. No raw `Cf` character reaches a tool result.
+ * 5. A provider that repeats text gets one retry with the real
+ *    `output-runaway` note, and a second runaway stops the turn.
  *
  * @module tests/astra-task/cross-provider.test
  */
@@ -185,8 +187,8 @@ function fromStream(events: () => AsyncIterable<CanonicalEvent>): Reply {
   }
 }
 
-/** Run one turn: seed the board, then the scripted replies, then "done". */
-async function runTurn(script: Reply[]): Promise<Json[]> {
+/** Run one turn: the scripted replies, then "done". Give the requests and the outcome. */
+async function runTurnFull(script: Reply[]): Promise<{ sent: Json[]; outcome: string }> {
   const sent: Json[] = []
   let round = 0
   const sendFn = async function* (opts: Json): AsyncGenerator<string, unknown, undefined> {
@@ -207,10 +209,14 @@ async function runTurn(script: Reply[]): Promise<Json[]> {
     retry: { clock: { now: () => 0, sleep: async () => {} } },
   } as never)
   const gen = core.run("go")
-  while (!(await gen.next()).done) {
-    // drain
-  }
-  return sent
+  let step = await gen.next()
+  while (!step.done) step = await gen.next()
+  return { sent, outcome: step.value.outcome }
+}
+
+/** The requests of {@link runTurnFull}. */
+async function runTurn(script: Reply[]): Promise<Json[]> {
+  return (await runTurnFull(script)).sent
 }
 
 /** Every tool_result block of every captured request, by tool_use_id (last wins). */
@@ -409,5 +415,43 @@ describe("astra runaway tool arguments (all providers)", () => {
     expect(added.length).toBe(1)
     expect(RUNAWAY_NOTE.test(JSON.stringify(added))).toBe(true)
     for (const b of results(sent).values()) expect(CF.test(JSON.stringify(b))).toBe(false)
+  })
+})
+
+describe("runaway text output (real note text)", () => {
+  /** A provider reply that repeats one short text past the core limit. */
+  const repeats = fromStream(async function* (): AsyncGenerator<CanonicalEvent> {
+    const usage = { inputTokens: 1, outputTokens: 1 }
+    yield { type: "message_start", messageId: "msg_1", modelId: "m", initialUsage: usage }
+    yield { type: "text_start", index: 0 }
+    for (let i = 0; i < 300; i++) {
+      yield { type: "text_delta", index: 0, text: "again ".repeat(10) }
+    }
+    yield { type: "text_stop", index: 0 }
+    yield { type: "message_delta", stopReason: "end_turn", usage }
+    yield { type: "message_stop" }
+  })
+  const NOTE =
+    "The harness stopped the previous response: it wrote the same short text again and again for 8192 characters in a row. Its tools did not run. Continue the task, and do not write text in a loop."
+
+  test("one retry: the request has the tag and the note, and no repeated text", async () => {
+    const { sent, outcome } = await runTurnFull([repeats])
+    expect(outcome).toBe("completed")
+    expect(sent).toHaveLength(2)
+    const first = blocksOf(noCacheControl(sent[0]?.messages) as unknown[])
+    const retry = blocksOf(noCacheControl(sent[1]?.messages) as unknown[])
+    expect(retry.slice(0, first.length)).toEqual(first)
+    expect(retry).toHaveLength(first.length + 1)
+    const { block } = retry.at(-1) as { block: { text: string } }
+    const [tag] = sb.find(block.text, { kinds: ["output-runaway"] })
+    expect(tag?.attrs).toEqual({ where: "text", rule: "loop", limit: "8192" })
+    expect(block.text.endsWith(`\n${NOTE}`)).toBe(true)
+    expect(JSON.stringify(retry)).not.toContain("again again")
+  })
+
+  test("a second runaway stops the turn", async () => {
+    const { sent, outcome } = await runTurnFull([repeats, repeats])
+    expect(outcome).toBe("waiting")
+    expect(sent).toHaveLength(2)
   })
 })

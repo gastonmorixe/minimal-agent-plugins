@@ -38,7 +38,8 @@
         "compact.summary_system",
         "compact.tail_checkpoint",
         "compact.local_checkpoint",
-        "runtime.tool_args_runaway"
+        "runtime.tool_args_runaway",
+        "runtime.output_runaway"
       ]
     }
   ],
@@ -133,6 +134,33 @@
       "body": "none",
       "trust": "harness",
       "summary": "The harness stopped a response that repeated invisible characters in a tool argument."
+    },
+    {
+      "kind": "output-runaway",
+      "direction": "to-model",
+      "placement": "turn",
+      "attrs": {
+        "where": {
+          "type": "enum",
+          "values": ["text", "thinking", "tool_input"]
+        },
+        "rule": {
+          "type": "enum",
+          "values": ["loop", "space"]
+        },
+        "limit": {
+          "type": "int"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "body": "none",
+      "trust": "harness",
+      "summary": "The harness stopped a response that repeated the same short text or white space."
     }
   ]
 }

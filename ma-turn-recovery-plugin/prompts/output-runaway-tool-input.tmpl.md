@@ -1,0 +1,1 @@
+The harness stopped the previous response: `%%tool%%.%%field%%` had the same short text again and again for %%limit%% characters in a row, which is the limit. Write the value again without the loop. If the loop is necessary, do not send all its text. Write the file with the `Write` tool, or make the text with a command.
