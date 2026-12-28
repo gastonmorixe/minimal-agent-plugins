@@ -1,0 +1,603 @@
+{
+  "path": "default (bidi)",
+  "note": "t = ms after the request. ids are placeholders that keep equality.",
+  "requests": [
+    {
+      "request": 1,
+      "bytes": 41100,
+      "timeline": [
+        {
+          "t": 0,
+          "ev": "request"
+        },
+        {
+          "t": 520,
+          "ev": "headers",
+          "status": 200
+        },
+        {
+          "t": 5421,
+          "ev": "end",
+          "bytes": 41100
+        }
+      ],
+      "events": [
+        {
+          "t": 525,
+          "event": "heartbeat"
+        },
+        {
+          "t": 919,
+          "event": "kv_set",
+          "id": 0
+        },
+        {
+          "t": 926,
+          "event": "kv_set",
+          "id": 1
+        },
+        {
+          "t": 927,
+          "event": "kv_set",
+          "id": 2
+        },
+        {
+          "t": 1052,
+          "event": "kv_set",
+          "id": 3
+        },
+        {
+          "t": 1277,
+          "event": "thinking_delta",
+          "chars": 3
+        },
+        {
+          "t": 1277,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1277,
+          "event": "server_field_8"
+        },
+        {
+          "t": 1331,
+          "event": "thinking_delta",
+          "chars": 5
+        },
+        {
+          "t": 1331,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1332,
+          "event": "token_delta"
+        },
+        {
+          "t": 1557,
+          "event": "thinking_delta",
+          "chars": 170
+        },
+        {
+          "t": 1557,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1560,
+          "event": "token_delta"
+        },
+        {
+          "t": 1565,
+          "event": "interaction_5"
+        },
+        {
+          "t": 1565,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1566,
+          "event": "interaction_7"
+        },
+        {
+          "t": 1566,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1566,
+          "event": "token_delta"
+        },
+        {
+          "t": 1566,
+          "event": "tool_call_started",
+          "id": "call_1",
+          "tool": null,
+          "oneof": null,
+          "input": null,
+          "unknownOneofFields": [44, 57, 59],
+          "pluginDecodes": false
+        },
+        {
+          "t": 1566,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1566,
+          "event": "exec_server_message",
+          "execFields": [19, 36, 55],
+          "name": "mcp_state_exec_args",
+          "execNumericId": 0
+        },
+        {
+          "t": 1566,
+          "event": "interaction_27"
+        },
+        {
+          "t": 1578,
+          "event": "kv_set",
+          "id": 4
+        },
+        {
+          "t": 1579,
+          "event": "kv_set",
+          "id": 5
+        },
+        {
+          "t": 1579,
+          "event": "kv_set",
+          "id": 6
+        },
+        {
+          "t": 1707,
+          "event": "tool_call_completed",
+          "id": "call_1",
+          "tool": null,
+          "oneof": null,
+          "input": null,
+          "unknownOneofFields": [44, 57, 59, 60],
+          "pluginDecodes": false
+        },
+        {
+          "t": 1707,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1711,
+          "event": "token_delta"
+        },
+        {
+          "t": 1717,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 1718,
+          "event": "kv_set",
+          "id": 7
+        },
+        {
+          "t": 1720,
+          "event": "kv_set",
+          "id": 8
+        },
+        {
+          "t": 1720,
+          "event": "kv_set",
+          "id": 9
+        },
+        {
+          "t": 1721,
+          "event": "kv_set",
+          "id": 10
+        },
+        {
+          "t": 1867,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 2210,
+          "event": "thinking_delta",
+          "chars": 3
+        },
+        {
+          "t": 2210,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2259,
+          "event": "thinking_delta",
+          "chars": 5
+        },
+        {
+          "t": 2259,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2260,
+          "event": "token_delta"
+        },
+        {
+          "t": 2406,
+          "event": "thinking_delta",
+          "chars": 26
+        },
+        {
+          "t": 2406,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2407,
+          "event": "token_delta"
+        },
+        {
+          "t": 2407,
+          "event": "interaction_5"
+        },
+        {
+          "t": 2407,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2407,
+          "event": "token_delta"
+        },
+        {
+          "t": 2407,
+          "event": "interaction_7"
+        },
+        {
+          "t": 2407,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2407,
+          "event": "tool_call_started",
+          "id": "call_2",
+          "tool": "Read",
+          "oneof": "mcpToolCall",
+          "input": {
+            "file_path": "/work/a.txt"
+          }
+        },
+        {
+          "t": 2407,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2407,
+          "event": "exec_request",
+          "id": "call_2",
+          "execNumericId": 1,
+          "tool": "Read",
+          "native": null,
+          "input": {
+            "file_path": "/work/a.txt"
+          }
+        },
+        {
+          "t": 2779,
+          "event": "token_delta"
+        },
+        {
+          "t": 2780,
+          "event": "interaction_7"
+        },
+        {
+          "t": 2780,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2780,
+          "event": "tool_call_started",
+          "id": "call_3",
+          "tool": "Read",
+          "oneof": "mcpToolCall",
+          "input": {
+            "file_path": "/work/b.txt"
+          }
+        },
+        {
+          "t": 2780,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2780,
+          "event": "exec_request",
+          "id": "call_3",
+          "execNumericId": 2,
+          "tool": "Read",
+          "native": null,
+          "input": {
+            "file_path": "/work/b.txt"
+          }
+        },
+        {
+          "t": 2781,
+          "event": "interaction_27"
+        },
+        {
+          "t": 2783,
+          "event": "kv_set",
+          "id": 11
+        },
+        {
+          "t": 2784,
+          "event": "kv_set",
+          "id": 12
+        },
+        {
+          "t": 2943,
+          "event": "tool_call_completed",
+          "id": "call_2",
+          "tool": "Read",
+          "oneof": "mcpToolCall",
+          "input": {
+            "file_path": "/work/a.txt"
+          }
+        },
+        {
+          "t": 2943,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2949,
+          "event": "token_delta"
+        },
+        {
+          "t": 3032,
+          "event": "tool_call_completed",
+          "id": "call_3",
+          "tool": "Read",
+          "oneof": "mcpToolCall",
+          "input": {
+            "file_path": "/work/b.txt"
+          }
+        },
+        {
+          "t": 3032,
+          "event": "interaction_25"
+        },
+        {
+          "t": 3037,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 3038,
+          "event": "token_delta"
+        },
+        {
+          "t": 3039,
+          "event": "kv_set",
+          "id": 13
+        },
+        {
+          "t": 3042,
+          "event": "kv_set",
+          "id": 14
+        },
+        {
+          "t": 3042,
+          "event": "kv_set",
+          "id": 15
+        },
+        {
+          "t": 3042,
+          "event": "kv_set",
+          "id": 16
+        },
+        {
+          "t": 3042,
+          "event": "kv_set",
+          "id": 17
+        },
+        {
+          "t": 3042,
+          "event": "kv_set",
+          "id": 18
+        },
+        {
+          "t": 3190,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 4221,
+          "event": "thinking_delta",
+          "chars": 1
+        },
+        {
+          "t": 4221,
+          "event": "interaction_25"
+        },
+        {
+          "t": 4332,
+          "event": "thinking_delta",
+          "chars": 9
+        },
+        {
+          "t": 4332,
+          "event": "interaction_25"
+        },
+        {
+          "t": 4333,
+          "event": "token_delta"
+        },
+        {
+          "t": 4417,
+          "event": "thinking_delta",
+          "chars": 9
+        },
+        {
+          "t": 4417,
+          "event": "interaction_25"
+        },
+        {
+          "t": 4417,
+          "event": "token_delta"
+        },
+        {
+          "t": 4529,
+          "event": "thinking_delta",
+          "chars": 1
+        },
+        {
+          "t": 4529,
+          "event": "interaction_25"
+        },
+        {
+          "t": 4530,
+          "event": "token_delta"
+        },
+        {
+          "t": 4552,
+          "event": "thinking_delta",
+          "chars": 7
+        },
+        {
+          "t": 4552,
+          "event": "interaction_25"
+        },
+        {
+          "t": 4553,
+          "event": "token_delta"
+        },
+        {
+          "t": 5114,
+          "event": "thinking_delta",
+          "chars": 19
+        },
+        {
+          "t": 5114,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_5"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": "alpha"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": " "
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": "111"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": "\n"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": "beta"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": " "
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "text_delta",
+          "text": "222"
+        },
+        {
+          "t": 5115,
+          "event": "interaction_25"
+        },
+        {
+          "t": 5115,
+          "event": "token_delta"
+        },
+        {
+          "t": 5125,
+          "event": "kv_set",
+          "id": 19
+        },
+        {
+          "t": 5126,
+          "event": "kv_set",
+          "id": 20
+        },
+        {
+          "t": 5128,
+          "event": "kv_set",
+          "id": 21
+        },
+        {
+          "t": 5267,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 5267,
+          "event": "kv_set",
+          "id": 22
+        },
+        {
+          "t": 5405,
+          "event": "conversation_checkpoint_update"
+        },
+        {
+          "t": 5406,
+          "event": "interaction_17"
+        },
+        {
+          "t": 5414,
+          "event": "turn_ended"
+        }
+      ]
+    }
+  ]
+}

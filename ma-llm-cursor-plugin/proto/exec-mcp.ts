@@ -8,16 +8,16 @@
  * @module llm/providers/cursor/proto/exec-mcp
  */
 
-import { decodeMapEntry } from "./value-decode.ts"
+import { decodeMcpArgs } from "./value-decode.ts"
 import {
   concat,
-  decodeFields,
   encBool,
   encMsg,
   encString,
   encVarintField,
   fieldBytes,
   fieldString,
+  readFields,
 } from "./wire.ts"
 
 /** Parsed MCP exec request from ExecServerMessage.mcp_args. */
@@ -33,36 +33,26 @@ export type CursorMcpExecRequest = {
 const EXEC_MCP_ARGS_FIELD = 11
 const EXEC_MCP_RESULT_FIELD = 11
 
-/** Decode agent.v1.ExecServerMessage; returns MCP exec when mcp_args present. */
+/**
+ * Decode agent.v1.ExecServerMessage; returns MCP exec when mcp_args present and
+ * whole. `decodeAgentServerExec` says why a damaged one is not.
+ */
 export function decodeExecServerMcpRequest(payload: Uint8Array): CursorMcpExecRequest | undefined {
   let execId = 0
   let execSessionId = ""
-  let mcpBody: Uint8Array | undefined
-  for (const f of decodeFields(payload)) {
+  const { fields } = readFields(payload)
+  for (const f of fields) {
     if (f.no === 1 && f.wire === 0) execId = Number(f.value ?? 0)
     if (f.no === 15) execSessionId = fieldString(f) ?? ""
-    if (f.no === EXEC_MCP_ARGS_FIELD && f.wire === 2) mcpBody = fieldBytes(f) ?? undefined
   }
-  if (!mcpBody) return undefined
+  const [mcp, second] = fields.filter((f) => f.no === EXEC_MCP_ARGS_FIELD)
+  const mcpBody = mcp && fieldBytes(mcp)
+  if (!mcpBody || second) return undefined
 
-  let toolCallId = ""
-  let providerIdentifier = ""
-  let toolName = ""
-  const args: Record<string, unknown> = {}
-  for (const f of decodeFields(mcpBody)) {
-    if (f.no === 3) toolCallId = fieldString(f) ?? ""
-    if (f.no === 4) providerIdentifier = fieldString(f) ?? ""
-    if (f.no === 5) toolName = fieldString(f) ?? ""
-    if (f.no === 2 && f.wire === 2) {
-      const entryBody = fieldBytes(f)
-      if (entryBody) {
-        const entry = decodeMapEntry(entryBody)
-        if (entry) args[entry.key] = entry.value
-      }
-    }
-  }
-  if (!toolName && !toolCallId) return undefined
-  return { execId, execSessionId, toolCallId, providerIdentifier, toolName, args }
+  const { fault, input = {}, ...ids } = decodeMcpArgs(mcpBody)
+  const { toolCallId = "", providerIdentifier = "", toolName = "" } = ids
+  if (fault || (!toolName && !toolCallId)) return undefined
+  return { execId, execSessionId, toolCallId, providerIdentifier, toolName, args: input }
 }
 
 /** Encode agent.v1.McpTextContent (text field). */

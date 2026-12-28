@@ -208,6 +208,110 @@ The `Computer` changes below are tested offline. An entry says when a live test 
 
 ### Fixed
 
+- `20:57:57 -0300` **An abort during a Cursor tool call stops the calls that wait**
+  (`ma-llm-cursor-plugin`). This is for the default bidi path.
+  - Before, the next prompt could run an old call that waited on the open connection. Now an
+    abort during a tool closes the connection, so waiting calls do not run. This needs a core
+    with `RunContext.turnSignal`. With an older core, the plugin uses the abort mark of the core.
+  - If the connection fails after a tool result but before the reply ends, core applies its retry
+    policy. Before, the close could look like an empty reply. A completed call does not run again
+    after a retry.
+  - Blank call ids, id conflicts and reused exec numbers do not run.
+- `20:57:57 -0300` **Damaged Cursor tool input no longer runs a tool**
+  (`ma-llm-cursor-plugin`). Before, bytes that could not be decoded became `{}`, a null or a
+  missing argument. Now the call does not run: the unary reply ends with a permanent error, and
+  the default connection returns an error for that call. When its exec number or call id is
+  damaged too, the default connection stops the reply and sends nothing for it. A KV request or
+  an interaction query with a damaged id also stops the reply.
+  - This is stricter than protobuf: a message field that must occur one time and comes two times
+    is a fault, and the call does not run. Repeated list and map entries stay valid.
+- `19:18:20 -0300` **Overlapping tool calls of Cursor keep their own input on the unary path**
+  (`ma-llm-cursor-plugin`). The unary path is not the default: it runs only with
+  `MA_CURSOR_BIDI=0`.
+  - Before, the translator had one slot for a pending call and did not compare call ids. With
+    two open calls, the second call ran with the input of the first one, and the first call was
+    lost. A call that started with no arguments ran at once with `{}`.
+  - Now each call has its own entry. The full wire id, the tool, the provider and the input of
+    all its events must agree. If not, or if an event can be for two calls, the reply stops with
+    the error `cursor_tool_call_mismatch`, and no call runs.
+  - An exec request for a started call ends the step, and only the call that it names runs. If
+    the stream ends first, an open call does not run. An event with no arguments never replaces
+    the arguments of an exec request.
+  - With `MA_CURSOR_BIDI=0`, core waits before it retries a request after a tool call timeout. A
+    request that this connection can never answer still stops with an error.
+  - A started call times out when it gets no arguments in 30 s (`cursor_tool_call_timeout`).
+    Nothing starts these 30 s again.
+  - After an exec request for no started call, the reply goes on. It times out after 30 s with no
+    new text or thinking (`cursor_exec_timeout`), and no call runs. Heartbeats and a repeated
+    request do not start the 30 s again. The connection can never answer a request that is not an
+    MCP call, for example `mcp_state_exec_args`. Before, the reply waited for the limit of the core.
+  - Known limits of the unary path:
+    - Use the default bidi path for tools.
+    - An interaction query, a KV request or an unknown tool start with nothing after it has no
+      limit of its own. With heartbeats, only the 30 min limit of the core ends such a reply.
+    - The reply ends at a complete tool step or at the end of the turn. Text, usage or an error
+      that the server sends in a later frame is not read. This is as before.
+    - A reply that is cut after some text, with no end frame, can look complete. This is as
+      before.
+- `21:07:00 -0300` **Broken tool arguments no longer run a tool with `{}`**
+  (`ma-llm-anthropic-plugin`, `ma-llm-ollama-plugin`, `ma-llm-antigravity-plugin`,
+  `ma-turn-recovery-plugin`). The model gets an error result for that call, and the other calls of
+  the reply run. This includes an explicit `null` in an Anthropic reply that is not a stream.
+  Ollama and Gemini now tell core if the server sent the input or if it is a default. The
+  error text says what the arguments were, also when they arrived two times with different values.
+  Needs the core of the same release.
+- `21:07:00 -0300` **A lost frame in the other reply formats no longer lets a tool run**
+  (`ma-llm-anthropic-plugin`, `ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`,
+  `ma-llm-antigravity-plugin`, `ma-llm-ollama-plugin`, `ma-llm-generic-endpoint-plugin`). This is for
+  Anthropic Messages, Gemini, Ollama and the delta codec. No tool call of such a reply runs. A lost
+  frame after `message_stop` does not send an Anthropic reply again. Needs the core of the same
+  release.
+- `21:07:00 -0300` **Ollama keeps the output limit of a reply with a tool call**
+  (`ma-llm-ollama-plugin`). Before, the stop reason became `tool_use`.
+- `20:14:08 -0300` **OpenAI Responses blocks incomplete tool batches** (`ma-llm-openai-plugin`).
+  No tool in the batch runs if a frame is malformed before completion or if call identities
+  conflict or are ambiguous. An unindexed repeat must match one closed call. Repeated final input
+  must match the original text exactly. In strict and non-strict modes, the first nonempty source
+  takes priority: `output_item.done`, `arguments.done`, then accumulated deltas. This includes an
+  explicit `{}`. Each open call permits 1,024 empty deltas. A separate limit of 1,024 discarded
+  events applies across the response. The adapter ignores later stream events after the first
+  terminal event. Cancellation during the grace period takes priority over completion.
+- `19:26:01 -0300` **Streamed tool arguments no longer go to a different call**
+  (`ma-llm-grok-plugin`, `ma-llm-meta-plugin`, `ma-llm-opencode-go-plugin`,
+  `ma-llm-opencode-zen-plugin`). Before, two open calls with one item id could run with the
+  arguments of the other call, and a call could run with `{}` although the server sent an input.
+  Now each identity field of an event (`item_id`, `output_index`, `call_id`) must agree with one
+  known call. A call that had no id keeps the first id that fits only that call. The forms in
+  this list now end the reply with a nonretryable error, and no tool of the reply runs. These
+  forms have only synthetic test coverage.
+  - Argument events with no `item_id` and no `output_index`, when the reply has a second call.
+  - Argument events with only an `item_id` that two calls share.
+  - A known id with the index of a different call, or with a wrong index.
+  - A correct index with an id that is not the known id of that call.
+  - An argument event before the opening item of its call.
+  - Two or more open calls with no id, and argument events with no index.
+  - Two calls at one index, open or closed, and a final item with no ids.
+  - A repeated final item with a different input text, status, `call_id` or name. An identical
+    repeat, or one with no input, is ignored.
+  - A final item with no index that fits no call, or more than one call, also when all of them are
+    closed. When the reply has a second call, the first final item of a call must also have the
+    known id or `call_id` of that call.
+  - An opening item with a nonempty input, when the final item has no input and the streamed
+    input is absent or does not start with the input of the opening item. An explicit final `{}`
+    is valid.
+  - Arguments that are not empty after the final item of their call, when no event gave that call
+    an input before. After an explicit `{}` or a different input, they are ignored.
+  - More than 1,024 ignored or repeated events in one reply, or too much text in them.
+  - More than 1,024 empty argument deltas for one open call.
+
+  Also: a nonempty `function_call_arguments.done` replaces the collected deltas when the final
+  item has no arguments, and later deltas of that call are ignored. The first terminal event
+  decides the result, so a later event cannot change a `max_tokens` stop into an error. A user
+  abort in the short wait after that event is still an abort.
+  The final value of the server now wins over different streamed deltas. When a malformed frame
+  is lost before the end event of a reply with a tool call, no call of that reply runs, and the
+  request goes again at most 3 times. If a temporary network failure closes the connection before
+  the end event, the usual retry rules apply. This needs the matching core change.
 - `16:10:35 -0500` **Tool calls of GPT models on OpenCode are no longer refused**
   (`ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`). A tool with no `strict` value
   now goes out with `strict: false` for the `gpt-*` models on the Responses format. Before, the

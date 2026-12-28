@@ -265,6 +265,18 @@ function schemaErrors(kind: SyntheticKind, facts: SyntheticFacts): string {
   return Array.from({ length: count }, (_, i) => schemaError(kind, facts, i)).join(". ")
 }
 
+/** The arguments of a call were not a JSON object (`malformed`): what they were, and what to do. */
+function malformedInput(kind: SyntheticKind, facts: SyntheticFacts): string {
+  const got = str(kind, facts, "got.0")
+  const problem =
+    got === "conflicting values"
+      ? "arrived two times with different values, and it is not known which are correct"
+      : got === "invalid JSON"
+        ? "were not valid JSON"
+        : `were not a JSON object (type: ${got})`
+  return `${str(kind, facts, "tool")} error: The arguments of this call ${problem}. The tool did not run. Send the call again with one complete JSON object as the arguments.`
+}
+
 /** Code points of `\p{Cf}`, `\p{Cc}` or `\p{White_Space}` that a fact must not carry raw. */
 const NOISE_RE = /[\p{Cf}\p{Cc}\p{White_Space}]/gu
 
@@ -395,6 +407,7 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
     case "tool_result.non_tool_result":
       return `Plugin tool "${str(kind, facts, "tool")}" returned a non-tool_result value`
     case "tool_result.invalid_input":
+      if (facts.malformed === true) return malformedInput(kind, facts)
       return `${str(kind, facts, "tool")} error: ${schemaErrors(kind, facts)}`
     case "tool_result.canceled": {
       if (facts.site === "subprocess" || facts.site === "module") return CANCELED_PLUGIN_CALL

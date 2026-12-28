@@ -117,6 +117,8 @@ export type ProtoField = {
   no: number
   wire: number
   value: Uint8Array | number | bigint
+  /** The message ends in this field. `value` is then not complete. */
+  cut?: true
 }
 
 /** Decode a varint starting at offset; returns value and next offset. */
@@ -135,7 +137,10 @@ export function decVarint(buf: Uint8Array, offset: number): { value: number; nex
   return { value: result >>> 0, next: pos }
 }
 
-/** Decode all top-level fields from a protobuf message buffer. */
+/**
+ * Decode all top-level fields from a protobuf message buffer. It stops at bytes
+ * that it cannot read, and does not say so. Use {@link readFields} for tool input.
+ */
 export function decodeFields(buf: Uint8Array): ProtoField[] {
   const out: ProtoField[] = []
   let i = 0
@@ -167,6 +172,81 @@ export function decodeFields(buf: Uint8Array): ProtoField[] {
     }
   }
   return out
+}
+
+/** Bytes that are not a protobuf message. `no` is the field that has them, when that is known. */
+export type WireDamage = { reason: string; no?: number }
+
+/** A varint of 1 to 10 bytes, or `undefined` when it does not end or is more than 64 bits. */
+function readVarint(buf: Uint8Array, offset: number): { value: bigint; next: number } | undefined {
+  let value = 0n
+  for (let i = 0; i < 10; i++) {
+    const b = buf[offset + i]
+    if (b === undefined || (i === 9 && b > 1)) return undefined
+    value |= BigInt(b & 0x7f) << BigInt(7 * i)
+    if (b < 0x80) return { value, next: offset + i + 1 }
+  }
+  return undefined
+}
+
+/**
+ * Decode all top-level fields, and report bytes that are not well-formed. The
+ * caller ignores a field that it does not know: a newer server can send it. A
+ * group (wire types 3 and 4) is one field with wire type 3 and no value, so it
+ * is a wrong type on each field that the caller knows. A cut field is in
+ * `fields` with the bytes that are there, as in {@link decodeFields}.
+ */
+export function readFields(buf: Uint8Array): { fields: ProtoField[]; damage?: WireDamage } {
+  const fields: ProtoField[] = []
+  const groups: number[] = []
+  let i = 0
+  while (i < buf.length) {
+    const key = readVarint(buf, i)
+    const no = key ? Number(key.value >> 3n) : 0
+    if (!key || no < 1 || no > 0x1fffffff) return { fields, damage: { reason: "a bad field key" } }
+    const wire = Number(key.value & 7n)
+    const outer = groups[0] ?? no
+    i = key.next
+    if (wire === 3) {
+      if (groups.length === 0) fields.push({ no, wire, value: new Uint8Array() })
+      groups.push(no)
+      continue
+    }
+    if (wire === 4 && groups.pop() === no) continue
+    if (wire === 4 || wire > 5) return { fields, damage: { reason: "a bad wire type" } }
+    let size = wire === 5 ? 4 : 8
+    let value: ProtoField["value"] | undefined
+    if (wire === 0 || wire === 2) {
+      const varint = readVarint(buf, i)
+      if (!varint) {
+        if (groups.length === 0) fields.push({ no, wire, value: new Uint8Array(), cut: true })
+        return { fields, damage: { reason: "a cut field", no: outer } }
+      }
+      i = varint.next
+      size = wire === 0 ? 0 : Number(varint.value)
+      const exact = varint.value <= BigInt(Number.MAX_SAFE_INTEGER)
+      if (wire === 0) value = exact ? Number(varint.value) : varint.value
+    }
+    value ??= buf.subarray(i, i + size)
+    const cut = i + size > buf.length
+    if (groups.length === 0) fields.push({ no, wire, value, ...(cut ? { cut } : {}) })
+    if (cut) return { fields, damage: { reason: "a cut field", no: outer } }
+    i += size
+  }
+  return groups[0] === undefined
+    ? { fields }
+    : { fields, damage: { reason: "a cut field", no: groups[0] } }
+}
+
+/**
+ * The first field `no` of an AgentServerMessage. There is none when lost bytes
+ * in the message can be an exec request (2): then the exec reader must report
+ * them, and a reader of a different message must not answer in its place.
+ */
+export function readEnvelope(payload: Uint8Array, no: number): ProtoField | undefined {
+  const { fields, damage } = readFields(payload)
+  const canBeExec = damage && (damage.no === undefined || damage.no === 2 || no === 2)
+  return canBeExec ? undefined : fields.find((f) => f.no === no)
 }
 
 /** Bytes payload of a length-delimited field, or null. */

@@ -78,6 +78,7 @@ import {
 import { PRICING_OPENCODE_GENERIC } from "./pricing.ts"
 import { buildOpenAIResponsesBody } from "./responses/request-body.ts"
 import {
+  holdReplyEnd,
   type OpenAIResponsesEvent,
   translateOpenAIResponsesStream,
 } from "./responses/response-stream.ts"
@@ -386,6 +387,7 @@ export const opencodeAdapter: ProviderAdapter &
     const contentEncoding = response.headers.get("content-encoding")
 
     let events: AsyncIterable<CanonicalEvent>
+    let frameLost = false
     if (model.surfaceId === "openai-chat-completions")
       events = translateOpenAIChatStream(
         parseSse<OpenAIChatChunk>(response.body, {
@@ -401,16 +403,28 @@ export const opencodeAdapter: ProviderAdapter &
           contentEncoding,
           signal: req.signal,
           stopAfter: anthropicReplyComplete,
+          // `message_stop` is the last event of the reply.
+          onMalformed: (frame) => {
+            if (!frame.afterStop) frameLost = true
+          },
         }),
+        { frameLost: () => frameLost },
       )
     else
       events = translateOpenAIResponsesStream(
-        parseSse<OpenAIResponsesEvent>(response.body, {
-          contentEncoding,
-          signal: req.signal,
-          stopAfter: responsesReplyComplete,
-          stopGraceMs: CHAT_REPLY_GRACE_MS,
-        }),
+        holdReplyEnd(
+          parseSse<OpenAIResponsesEvent>(response.body, {
+            contentEncoding,
+            signal: req.signal,
+            stopAfter: responsesReplyComplete,
+            stopGraceMs: CHAT_REPLY_GRACE_MS,
+            onMalformed: ({ afterStop }) => {
+              if (!afterStop) frameLost = true
+            },
+          }),
+          req.signal,
+        ),
+        { frameLost: () => frameLost },
       )
     yield* renamed ? fromOpencodeToolEvents(events) : events
   },

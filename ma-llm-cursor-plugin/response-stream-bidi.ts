@@ -7,10 +7,14 @@
  * @module llm/providers/cursor/response-stream-bidi
  */
 
+import { isDeepStrictEqual } from "node:util"
+
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import { tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
 
 import { cursorBidiLog } from "./bidi-debug.ts"
+import type { ExecResult, HostCall } from "./bidi-turn.ts"
+import { sameCallId } from "./call-id.ts"
 import type { ConnectEnvelope } from "./connect/stream.ts"
 import {
   applyCursorUsageEvent,
@@ -24,6 +28,8 @@ import {
   type DecodedExecMcpArgs,
   decodeAgentServerExec,
   decodeAgentServerMessage,
+  type ExecFault,
+  execFaultText,
 } from "./proto/exec-server-decode.ts"
 import type { DecodedCursorMcpToolCall } from "./proto/tool-call-decode.ts"
 
@@ -32,6 +38,8 @@ export type TranslateCursorBidiOpts = {
   messageId?: string
   onExecMcp?: (exec: DecodedExecMcpArgs) => void
   resolveExecMcp?: (payload: Uint8Array) => DecodedExecMcpArgs | undefined
+  /** The calls of the turn, also from earlier Runs. The translator adds its calls. */
+  turnCalls?: HostCall[]
 }
 
 export type BidiTranslatorPush = {
@@ -40,6 +48,8 @@ export type BidiTranslatorPush = {
   streamEnded: boolean
   /** Pause after tool_use; caller writes mcp_result on same h2 stream when pendingExec is set. */
   pauseForToolUse: boolean
+  /** The caller must send this result now: the host does not run this exec. */
+  reply?: { exec: DecodedExecMcpArgs; result: ExecResult }
 }
 
 // Core requires tool_use id/name to match /^[a-zA-Z0-9_-]{1,64}$/.
@@ -66,6 +76,37 @@ function sanitizeToolUseToken(raw: string | undefined, fallbackPrefix: string): 
   return `${fallbackPrefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
 }
 
+/** True when `exec` asks for the same tool with the same input as `call`. */
+function sameRequest(call: HostCall, exec: DecodedExecMcpArgs): boolean {
+  return (
+    call.tool === (exec.maToolName ?? exec.toolName) &&
+    isDeepStrictEqual(call.input, exec.input ?? {})
+  )
+}
+
+/** True when `rawId` can name `call`. */
+const hasRawId = (call: HostCall, rawId: string): boolean =>
+  call.rawIds.every((id) => sameCallId(id, rawId))
+
+const notRun = (text: string): ExecResult => ({
+  text: `${text} This call did not run.`,
+  isError: true,
+})
+
+/** The permanent error for a request that the client cannot answer safely. */
+export function damagedRequestError(what: string): CanonicalEvent {
+  return {
+    type: "stream_error",
+    retryable: false,
+    category: "api",
+    upstreamType: "cursor_tool_call_mismatch",
+    cause: tagUpstreamError(
+      new Error(`Cursor sent ${what}. No tool ran for it. Send a new prompt to continue.`),
+      { errorClass: "permanent" },
+    ),
+  }
+}
+
 /**
  * Stateful translator for one bidi wire session.
  *
@@ -87,14 +128,45 @@ export class CursorBidiEnvelopeTranslator {
   private pendingToolId: string | undefined
   private pendingToolName: string | undefined
   private pendingToolInput: Record<string, unknown> | undefined
-  private emittedExecToolCallIds = new Set<string>()
+  private readonly hostCalls: HostCall[] = []
+  /**
+   * The request of each exec number of this wire: the call, or the payload of a
+   * request that the host did not get.
+   */
+  private readonly execNumbers = new Map<number, HostCall | Uint8Array>()
+  /** A tool result went on the wire, so the server must end with `turn_ended`. */
+  private continued = false
 
   constructor(private readonly opts: TranslateCursorBidiOpts) {
     this.messageId = opts.messageId ?? crypto.randomUUID()
   }
 
-  /** Clear exec/tool pause state after mcp_result is written on the wire. */
+  /** Save the result that the host gave for the pending exec. */
+  recordResult(result: ExecResult): void {
+    const call = this.hostCalls.find((c) => c.hostId === this.pendingExec?.toolCallId)
+    if (call) call.result = result
+  }
+
+  /** A tool result went on the wire. */
+  noteResultSent(): void {
+    this.continued = true
+  }
+
+  /**
+   * Note a numbered exec that is not a tool call, before the caller answers it.
+   * Returns the error that must stop the reply when a different request has
+   * that number.
+   */
+  noteOtherExec(execNumber: number, payload: Uint8Array): CanonicalEvent | undefined {
+    const known = this.execNumbers.get(execNumber)
+    if (known === undefined) this.execNumbers.set(execNumber, payload)
+    else if (!isDeepStrictEqual(known, payload)) return this.execNumberError(execNumber)
+    return undefined
+  }
+
+  /** Clear the pause after the result of the pending exec went on the wire. */
   clearAfterMcpReply(): void {
+    this.noteResultSent()
     this.pendingExec = undefined
     this.pendingToolIndex = undefined
     this.pendingToolId = undefined
@@ -124,11 +196,7 @@ export class CursorBidiEnvelopeTranslator {
         })
         return { events, streamEnded: true, pauseForToolUse: false }
       }
-      if (!this.started && !this.sawToolUse) {
-        events.push(this.emptyStreamError())
-        return { events, streamEnded: true, pauseForToolUse: false }
-      }
-      events.push(...this.finish(this.sawToolUse ? "tool_use" : "end_turn"))
+      events.push(...this.finishOnClose())
       return { events, streamEnded: true, pauseForToolUse: false }
     }
 
@@ -145,7 +213,20 @@ export class CursorBidiEnvelopeTranslator {
 
     const execFromField2 =
       this.opts.resolveExecMcp?.(frame.payload) ?? decodeAgentServerExec(frame.payload)
+    if (execFromField2?.fault) {
+      return this.answerFault(execFromField2, execFromField2.fault, frame.payload)
+    }
     if (execFromField2) {
+      const known = this.execNumbers.get(execFromField2.id)
+      if (known !== undefined && !this.isRepeat(known, execFromField2, frame.payload)) {
+        const events = [this.execNumberError(execFromField2.id)]
+        return { events, streamEnded: true, pauseForToolUse: false }
+      }
+      const result = this.answerWithoutRun(execFromField2, frame.payload)
+      if (result) {
+        const reply = { exec: execFromField2, result }
+        return { events: [], streamEnded: false, pauseForToolUse: false, reply }
+      }
       const events = this.emitExecMcpToolUse(execFromField2)
       if (events.length > 0) {
         this.pendingExec = execFromField2
@@ -162,6 +243,23 @@ export class CursorBidiEnvelopeTranslator {
     return { events, streamEnded: false, pauseForToolUse }
   }
 
+  /**
+   * A damaged exec does not run. It gets an error on its exec number. When that
+   * number or the call id is damaged too, the reply stops.
+   */
+  private answerFault(
+    exec: DecodedExecMcpArgs,
+    fault: ExecFault,
+    payload: Uint8Array,
+  ): BidiTranslatorPush {
+    const stop = fault.noReply
+      ? damagedRequestError(`a tool call that cannot be decoded (${fault.reason})`)
+      : this.noteOtherExec(exec.id, payload)
+    if (stop) return { events: [stop], streamEnded: true, pauseForToolUse: false }
+    const reply = { exec, result: { text: execFaultText(fault), isError: true } }
+    return { events: [], streamEnded: false, pauseForToolUse: false, reply }
+  }
+
   /** Emit terminal events when the envelope stream ends without turn_ended. */
   finishIfStarted(): CanonicalEvent[] {
     if (!this.started) return []
@@ -173,10 +271,31 @@ export class CursorBidiEnvelopeTranslator {
    * stream that produced no content at all is an error, not a silent empty
    * turn. Cursor answers HTTP 200 and then closes at once when the account is
    * at its usage limit, so the user saw "no reply, no error".
+   *
+   * After a tool result, a close with no `turn_ended` is an error also when
+   * there is output. An abort by the host (`aborted`) is not an error.
    */
-  finishOnClose(): CanonicalEvent[] {
+  finishOnClose(aborted = false): CanonicalEvent[] {
+    if (this.continued && !aborted) {
+      return [...this.closeText(), ...this.closeThinking(), this.closedEarlyError()]
+    }
     if (this.started || this.sawToolUse) return this.finishIfStarted()
     return [this.emptyStreamError()]
+  }
+
+  /**
+   * The host keeps partial text and continues from it. With no text it sends
+   * the request again. That opens a new Run, and the results of the completed
+   * tools are in its history, so the host does not run them again.
+   */
+  private closedEarlyError(): CanonicalEvent {
+    return {
+      type: "stream_error",
+      retryable: true,
+      category: "api",
+      upstreamType: "stream_closed_without_terminal",
+      cause: new Error("Cursor closed the connection after a tool result, before the turn ended."),
+    }
   }
 
   private emptyStreamError(): CanonicalEvent {
@@ -263,6 +382,67 @@ export class CursorBidiEnvelopeTranslator {
     ]
   }
 
+  /** True when `exec` is the request `known` again, and its answer is there. */
+  private isRepeat(
+    known: HostCall | Uint8Array,
+    exec: DecodedExecMcpArgs,
+    payload: Uint8Array,
+  ): boolean {
+    if (known instanceof Uint8Array) return isDeepStrictEqual(known, payload)
+    return (
+      known.result !== undefined && hasRawId(known, exec.toolCallId) && sameRequest(known, exec)
+    )
+  }
+
+  /**
+   * A second reply on an exec number would answer the first call. So a
+   * different call with the same number stops the reply, with no retry.
+   */
+  private execNumberError(execNumber: number): CanonicalEvent {
+    return {
+      type: "stream_error",
+      retryable: false,
+      category: "api",
+      upstreamType: "cursor_exec_number_reused",
+      cause: tagUpstreamError(
+        new Error(
+          `Cursor used exec number ${execNumber} for two different requests. ` +
+            "The second request did not run. Send a new prompt to continue.",
+        ),
+        { errorClass: "permanent" },
+      ),
+    }
+  }
+
+  /**
+   * The result for an exec that the host must not run, or `undefined` for a
+   * new call. The server waits for a result on each exec number, so an exec
+   * that does not run must also get one.
+   */
+  private answerWithoutRun(exec: DecodedExecMcpArgs, payload: Uint8Array): ExecResult | undefined {
+    const rawId = exec.toolCallId
+    const reject = (text: string): ExecResult => {
+      cursorBidiLog("translate.exec-rejected", { id: exec.id, text })
+      this.execNumbers.set(exec.id, payload)
+      return notRun(text)
+    }
+    if (!rawId.trim() || !sameCallId(rawId, rawId))
+      return reject("The tool call has no tool call id.")
+    const hostId = sanitizeToolUseToken(rawId, "tool")
+    // The ids first, in all the Runs of the turn: the history of the host has
+    // these calls, so a different call must not get one of their ids.
+    const calls = [...new Set([...this.hostCalls, ...(this.opts.turnCalls ?? [])])]
+    const same = calls.find((c) => hasRawId(c, rawId))
+    if (!same && !calls.some((c) => c.hostId === hostId)) return undefined
+    if (!same?.result || !sameRequest(same, exec)) {
+      return reject("A different tool call already used this tool call id.")
+    }
+    cursorBidiLog("translate.repeated-call", { id: exec.id, hostId })
+    if (!same.rawIds.includes(rawId)) same.rawIds.push(rawId)
+    this.execNumbers.set(exec.id, same)
+    return same.result
+  }
+
   private emitExecMcpToolUse(exec: DecodedExecMcpArgs): CanonicalEvent[] {
     const rawName = exec.maToolName ?? exec.toolName
     if (!rawName) return []
@@ -275,11 +455,10 @@ export class CursorBidiEnvelopeTranslator {
     exec.hostToolCallId = id
     exec.toolCallId = id
     exec.maToolName = name
-    if (this.emittedExecToolCallIds.has(id)) {
-      cursorBidiLog("translate.skip-dup-exec-tool", { toolCallId: id })
-      return []
-    }
-    this.emittedExecToolCallIds.add(id)
+    const call = { rawIds: [rawId], hostId: id, tool: rawName, input: exec.input ?? {} }
+    this.hostCalls.push(call)
+    this.opts.turnCalls?.push(call)
+    this.execNumbers.set(exec.id, call)
     cursorBidiLog("emit-exec-tool-use", {
       toolName: name,
       toolCallId: id,

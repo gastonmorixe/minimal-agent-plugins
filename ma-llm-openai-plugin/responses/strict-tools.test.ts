@@ -352,7 +352,7 @@ describe("translateOpenAIResponsesStream with strict tools", () => {
       expect(events).toEqual([
         { type: "tool_use_start", index: 0, id: "call_1", name: "Bash" },
         { type: "tool_use_input_delta", index: 0, partialJson: '{"command":"echo hi"}' },
-        { type: "tool_use_stop", index: 0, input: { command: "echo hi" } },
+        { type: "tool_use_stop", index: 0, input: { command: "echo hi" }, inputSource: "final" },
       ])
     })
   }
@@ -378,6 +378,7 @@ describe("translateOpenAIResponsesStream with strict tools", () => {
         type: "tool_use_stop",
         index: 0,
         input: { command: "echo hi", timeout: null, description: null },
+        inputSource: "final",
       },
     ])
   })

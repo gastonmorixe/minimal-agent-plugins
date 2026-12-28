@@ -65,6 +65,29 @@ describe("turn recovery texts (bytes pinned)", () => {
       }),
     ).toBe('Read error: (root): missing required property "file_path"')
   })
+  test("invalid_input with malformed: the arguments were not a JSON object", () => {
+    const text = (got: string) =>
+      p.text("tool_result.invalid_input", {
+        tool: "Probe",
+        count: 1,
+        "path.0": "",
+        "rule.0": "type",
+        "expected.0": "object",
+        "got.0": got,
+        malformed: true,
+      })
+    const rest =
+      "The tool did not run. Send the call again with one complete JSON object as the arguments."
+    expect(text("invalid JSON")).toBe(
+      `Probe error: The arguments of this call were not valid JSON. ${rest}`,
+    )
+    expect(text("conflicting values")).toBe(
+      "Probe error: The arguments of this call arrived two times with different values, and it is not known which are correct. The tool did not run. Send the call again with one complete JSON object as the arguments.",
+    )
+    expect(text("array")).toBe(
+      `Probe error: The arguments of this call were not a JSON object (type: array). ${rest}`,
+    )
+  })
   test("invalid_input: every rule, a type union, and the `. ` join", () => {
     expect(
       p.text("tool_result.invalid_input", {

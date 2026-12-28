@@ -87,7 +87,8 @@ export function messageToStreamEvents(msg: AnthropicMessageWire): AnthropicStrea
         index,
         content_block: { type: "tool_use", id: str(block.id) ?? "", name: str(block.name) ?? "" },
       })
-      const input = JSON.stringify(block.input ?? {})
+      // An explicit `null` is a broken value: core refuses the call.
+      const input = JSON.stringify(block.input === undefined ? {} : block.input)
       events.push({
         type: "content_block_delta",
         index,

@@ -960,13 +960,18 @@ export const anthropicAdapter: ProviderAdapter & {
     const chain = cacheDiagnosis ? new ResponseChainRecorder() : undefined
     // `stream: false` gives one JSON `Message` (title side call, compaction).
     // Change it into the same event sequence, then use the same translator.
+    let frameLost = false
     const wireEvents = isJsonMessageResponse(req.stream, response.headers)
       ? asEventStream(messageToStreamEvents(await response.json<AnthropicMessageWire>()))
       : parseSse<AnthropicStreamEvent>(response.body, {
           signal: req.signal,
           stopAfter: anthropicReplyComplete,
+          // `message_stop` is the last event of the reply.
+          onMalformed: (frame) => {
+            if (!frame.afterStop) frameLost = true
+          },
         })
-    for await (const ev of translateAnthropicStream(wireEvents)) {
+    for await (const ev of translateAnthropicStream(wireEvents, { frameLost: () => frameLost })) {
       chain?.observe(ev)
       // Emit `thinkingStripped` only on `message_start` (the first canonical
       // event on both SSE and JSON responses), which core reads on

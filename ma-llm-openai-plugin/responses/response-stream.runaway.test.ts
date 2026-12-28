@@ -16,7 +16,10 @@ import { join } from "node:path"
 import { describe, expect, it, spyOn } from "bun:test"
 
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
-import * as guardModule from "@minimal-agent/core/plugin-api/llm/tool-arg-guard"
+import {
+  createToolArgGuard,
+  type ToolArgScanner,
+} from "@minimal-agent/core/plugin-api/llm/tool-arg-guard"
 import { parseSse } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { type OpenAIResponsesEvent, translateOpenAIResponsesStream } from "./response-stream.ts"
@@ -94,6 +97,139 @@ function doneArgs(args: string): OpenAIResponsesEvent {
 const ITEM_DONE = { type: "response.output_item.done", output_index: 0, item: ADDED.item }
 const COMPLETED = { type: "response.completed", response: { id: "resp_x", status: "completed" } }
 
+describe("Responses argument stream boundaries", () => {
+  const capped = {
+    type: "response.incomplete",
+    response: {
+      id: "r",
+      status: "incomplete",
+      incomplete_details: { reason: "max_output_tokens" },
+    },
+  }
+  for (const terminal of [COMPLETED, capped]) {
+    it(`does not read past ${terminal.type}`, async () => {
+      let readStray = false
+      async function* source() {
+        yield CREATED
+        yield terminal
+        readStray = true
+        yield delta("private")
+        yield { type: "error", message: "unexpected" }
+      }
+      const events = await collect(source())
+      expect(readStray).toBe(false)
+      expect(events.slice(1)).toMatchObject([
+        { type: "message_delta", stopReason: terminal === capped ? "max_tokens" : "end_turn" },
+        { type: "message_stop" },
+      ])
+    })
+  }
+
+  for (const strict of [true, false]) {
+    const schemas = strict ? STRICT : new Map<string, unknown>()
+    const itemDone = (args: string) => ({ ...ITEM_DONE, item: { ...ADDED.item, arguments: args } })
+    for (const [name, start, chunk] of [
+      ["duplicate item", [ADDED, ITEM_DONE], itemDone],
+      [
+        "conflicting item",
+        [ADDED],
+        (args: string) => ({ ...itemDone(args), item: { ...itemDone(args).item, id: "other" } }),
+      ],
+      ["unmatched item", [], itemDone],
+      ["delta after arguments.done", [ADDED, doneArgs("{}")], delta],
+      ["unmatched delta", [], delta],
+      ["unmatched done", [], doneArgs],
+      ["late delta", [ADDED, ITEM_DONE], delta],
+      ["late done", [ADDED, ITEM_DONE], doneArgs],
+      ["late delta after explicit input", [ADDED, itemDone("{}")], delta],
+      ["late done after explicit input", [ADDED, itemDone("{}")], doneArgs],
+      ["repeated done", [ADDED, doneArgs("{}")], doneArgs],
+    ] as const) {
+      it(`bounds ${name} including empty events, strict=${strict}`, async () => {
+        for (const text of ["", "{}", " ".repeat(64)]) {
+          let sent = 0
+          async function* source() {
+            yield CREATED
+            yield* start
+            while (sent++ < 1100) yield chunk(text)
+            yield COMPLETED
+          }
+          const events = await collect(source(), schemas)
+          expect(sent).toBeLessThanOrEqual(1025)
+          expect(lastError(events)).toMatchObject({ retryable: false })
+        }
+      })
+
+      it(`guards discarded ${name} text without disclosure, strict=${strict}`, async () => {
+        const bad = chunk(`{"private":"${"\u200b".repeat(100)}"}`)
+        const events = await collect(list([CREATED, ...start, bad, COMPLETED]), schemas)
+        const error = lastError(events)
+        expect(error).toMatchObject({ retryable: false })
+        expect(String(error?.cause)).not.toContain("private")
+        expect(JSON.stringify(events)).not.toContain("private")
+      })
+    }
+
+    it(`allows 1024 discarded events across event types, strict=${strict}`, async () => {
+      const extras = Array.from({ length: 512 }, () => [ITEM_DONE, delta("")]).flat()
+      const wire = [CREATED, ADDED, ITEM_DONE, ...extras]
+      const events = await collect(list([...wire, COMPLETED]), schemas)
+      expect(events.at(-1)?.type).toBe("message_stop")
+      expect(events.filter((e) => e.type === "tool_use_stop")).toHaveLength(1)
+      const over = await collect(list([...wire, doneArgs(""), COMPLETED]), schemas)
+      expect(lastError(over)).toMatchObject({ retryable: false })
+    })
+
+    it(`accepts 33 matched empty deltas before final input, strict=${strict}`, async () => {
+      const empty = Array.from({ length: 33 }, () => delta(""))
+      const wire = [CREATED, ADDED, ...empty, itemDone('{"n":1}'), COMPLETED]
+      const events = await collect(list(wire), schemas)
+      expect(events.find((e) => e.type === "tool_use_stop")?.input).toEqual({ n: 1 })
+      expect(events.at(-1)?.type).toBe("message_stop")
+    })
+
+    it(`bounds matched empty deltas at 1024, strict=${strict}`, async () => {
+      const empty = Array.from({ length: 1024 }, () => delta(""))
+      const end = [ITEM_DONE, COMPLETED]
+      for (const start of [[], [doneArgs("{}")]]) {
+        const wire = [CREATED, ADDED, ...start, ...empty]
+        const events = await collect(list([...wire, ...end]), schemas)
+        expect(events.at(-1)?.type).toBe("message_stop")
+        const over = await collect(list([...wire, delta(""), ...end]), schemas)
+        expect(lastError(over)).toMatchObject({ retryable: false })
+      }
+    })
+
+    it(`counts empty deltas per call separately from discarded events, strict=${strict}`, async () => {
+      const second = { ...ADDED, output_index: 1 }
+      const empty = Array.from({ length: 1024 }, () => [
+        delta(""),
+        { ...delta(""), output_index: 1 },
+      ]).flat()
+      const late = Array.from({ length: 1023 }, () => delta(""))
+      const wire = [CREATED, ADDED, second, ...empty, delta("{}"), doneArgs("{}"), ...late]
+      const end = [ITEM_DONE, ITEM_DONE, { ...ITEM_DONE, output_index: 1 }, COMPLETED]
+      const events = await collect(list([...wire, ...end]), schemas)
+      expect(events.at(-1)?.type).toBe("message_stop")
+      const over = await collect(list([...wire, doneArgs(""), ...end]), schemas)
+      expect(lastError(over)).toMatchObject({ retryable: false })
+    })
+
+    it(`allows one normal echo on each call of a large batch, strict=${strict}`, async () => {
+      const calls = Array.from({ length: 64 }, (_, output_index) => [
+        { ...ADDED, output_index },
+        { ...delta(""), output_index },
+        { ...delta("{}"), output_index },
+        { ...doneArgs("{}"), output_index },
+        { ...ITEM_DONE, output_index },
+      ])
+      const events = await collect(list([CREATED, ...calls.flat(), COMPLETED]), schemas)
+      expect(events.filter((e) => e.type === "tool_use_input_delta")).toHaveLength(64)
+      expect(events.at(-1)?.type).toBe("message_stop")
+    })
+  }
+})
+
 describe("translateOpenAIResponsesStream runaway guard (strict calls)", () => {
   it("ends attempt 009 with a tool_args_runaway stream error before the fixture ends", async () => {
     const text = readFileSync(FIXTURE, "utf-8")
@@ -154,22 +290,27 @@ describe("translateOpenAIResponsesStream runaway guard (strict calls)", () => {
     expect(events.some((e) => e.type === "tool_use_stop")).toBe(false)
   })
 
-  it("does not rescan a done text that equals the deltas", async () => {
-    const spy = spyOn(guardModule, "createToolArgGuard")
+  it.serial("does not rescan a done text that equals the deltas", async () => {
+    // Spy on the scan of the shared scanner class, not on the module export.
+    // After a test file boots the core plugin host, this file can hold a
+    // different module object than `response-stream.ts`. The class is the same.
+    const scanner = Object.getPrototypeOf(createToolArgGuard({ tool: "Task" })) as ToolArgScanner
+    const spy = spyOn(scanner, "push")
+    const deltas = ['{"action":"start",', '"id":"1a"}']
     try {
       const events = await collect(
         list([
           CREATED,
           ADDED,
-          delta('{"action":"start",'),
-          delta('"id":"1a"}'),
-          doneArgs('{"action":"start","id":"1a"}'),
+          ...deltas.map(delta),
+          doneArgs(deltas.join("")),
           ITEM_DONE,
           COMPLETED,
         ] as OpenAIResponsesEvent[]),
       )
-      // One guard for the deltas, and no fresh guard for the done text.
-      expect(spy).toHaveBeenCalledTimes(1)
+      // One scan for each delta, and no scan of the done text by any guard.
+      expect(spy.mock.calls).toEqual(deltas.map((text) => [text]))
+      expect(spy.mock.contexts[1]).toBe(spy.mock.contexts[0])
       expect(events.some((e) => e.type === "stream_error")).toBe(false)
       expect(events.find((e) => e.type === "tool_use_stop")).toMatchObject({
         input: { action: "start", id: "1a" },
@@ -246,6 +387,36 @@ function strictCall(tool: string, args: string): OpenAIResponsesEvent[] {
 }
 
 describe("translateOpenAIResponsesStream runaway guard (per-tool limits)", () => {
+  it("guards a non-strict replacement that the assembler will not see as a delta", async () => {
+    const args = JSON.stringify({ id: "private" + "\u200b".repeat(100) })
+    const wire = [CREATED, ADDED, delta("{}"), doneArgs(args), ITEM_DONE, COMPLETED]
+    const events = await collect(list(wire), new Map())
+    expect(lastError(events)?.upstreamType).toBe("tool_args_runaway")
+    expect(JSON.stringify(events)).not.toContain("private")
+    expect(events.some((e) => e.type === "tool_use_stop")).toBe(false)
+  })
+
+  for (const name of ["Write", "Edit"]) {
+    it(`keeps ${name} limits for replacement arguments and late events`, async () => {
+      const args = JSON.stringify({ content: "x".repeat(BIG) })
+      const item = { ...ADDED.item, name }
+      const wire = [
+        CREATED,
+        { ...ADDED, item },
+        delta("{}"),
+        doneArgs(args),
+        { ...ITEM_DONE, item },
+        doneArgs(args),
+        COMPLETED,
+      ]
+      for (const schemas of [new Map([[name, { type: "object" }]]), new Map<string, unknown>()]) {
+        const events = await collect(list(wire), schemas)
+        expect(events.find((e) => e.type === "tool_use_stop")?.input).toEqual(JSON.parse(args))
+        expect(events.at(-1)?.type).toBe("message_stop")
+      }
+    })
+  }
+
   it("lets a strict Write of 300 KB of normal text complete", async () => {
     const content = textOf("const value = computeSomething(input, 42)\n", BIG)
     const args = JSON.stringify({ file_path: "/w/big.ts", content })

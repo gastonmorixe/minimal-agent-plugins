@@ -20,7 +20,8 @@
  * - `response.output_item.added type:"function_call"` → `ToolUseStartEvent`
  * - `response.function_call_arguments.delta` → `ToolUseInputDeltaEvent`
  * - `response.function_call_arguments.done` → one `ToolUseInputDeltaEvent`
- *   with the full arguments, only when no delta came for that call
+ *   with the full arguments, only when no delta came for that call. Its text
+ *   replaces the collected deltas
  * - `response.output_item.done type:"function_call"` → `ToolUseStopEvent`
  *   with the parsed input, only when the item is complete and its arguments
  *   are a JSON object
@@ -32,12 +33,20 @@
  * @module llm/providers/openai/responses/response-stream
  */
 
+import { createHash } from "node:crypto"
+
 import type {
   CanonicalEvent,
   CanonicalUsage,
   StopReason,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import { classifyUpstreamError, tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
+import {
+  createToolArgGuard,
+  DEFAULT_TOOL_ARG_GUARD,
+  type ToolArgScanner,
+  toolArgLimitsFor,
+} from "@minimal-agent/core/plugin-api/llm/tool-arg-guard"
 
 // ---------------------------------------------------------------------------
 // Wire types (subset we consume)
@@ -59,7 +68,7 @@ interface ResponseCreated extends OpenAIResponsesEventBase {
 
 interface OutputItemAdded extends OpenAIResponsesEventBase {
   type: "response.output_item.added"
-  output_index: number
+  output_index?: number
   item: {
     type: "message" | "function_call" | "reasoning"
     status?: string | null
@@ -73,7 +82,7 @@ interface OutputItemAdded extends OpenAIResponsesEventBase {
 
 interface OutputItemDone extends OpenAIResponsesEventBase {
   type: "response.output_item.done"
-  output_index: number
+  output_index?: number
   item: OutputItemAdded["item"]
 }
 
@@ -119,15 +128,15 @@ interface RefusalDelta extends OpenAIResponsesEventBase {
 
 interface FunctionCallArgumentsDelta extends OpenAIResponsesEventBase {
   type: "response.function_call_arguments.delta"
-  output_index: number
-  item_id: string
+  output_index?: number
+  item_id?: string
   delta: string
 }
 
 interface FunctionCallArgumentsDone extends OpenAIResponsesEventBase {
   type: "response.function_call_arguments.done"
-  output_index: number
-  item_id: string
+  output_index?: number
+  item_id?: string
   arguments: string
 }
 
@@ -210,6 +219,55 @@ interface OpenAIResponsesUsage {
 // Translator
 // ---------------------------------------------------------------------------
 
+/** One function call of the reply. It stays known after its final item. */
+interface FunctionCall {
+  /** Canonical block index. */
+  block: number
+  opening: OutputItemAdded
+  open: boolean
+  /** The item ids that name this call. Empty: not known yet, so each id fits. */
+  ids: Set<string>
+  /** From the opening item, or else from the final item. */
+  callId: string | undefined
+  name: string | undefined
+  /** `undefined`: not known yet, so each index fits. */
+  outputIndex: number | undefined
+  /** Empty argument deltas while the call is open. */
+  emptyDeltas: number
+  /** The argument deltas, for a provider that omits the text on the final item. */
+  deltas: string
+  /** The text of `arguments.done`. It replaces the deltas when it is not empty. */
+  doneText: string | undefined
+  /** Digest of the raw input that closed the call. */
+  inputDigest: string | undefined
+  /** True when no event gave an input before the close, so the input is `{}`. */
+  noInput: boolean
+  /** Read the discarded text of this call. One guard for each kind of event. */
+  discarded: { arguments?: ToolArgScanner; item?: ToolArgScanner }
+}
+
+/**
+ * Most argument events and final items that one reply can discard. A normal
+ * reply has few: for example, one repeat of each for a closed call.
+ */
+const MAX_DISCARDED_EVENTS = 1024
+
+/**
+ * Most empty argument deltas of one open call. The guard of core reads only
+ * text, so it cannot stop an endless stream of them.
+ */
+const MAX_EMPTY_DELTAS_PER_CALL = 1024
+
+/** Options for {@link translateOpenAIResponsesStream}. */
+export interface TranslateResponsesOptions {
+  /**
+   * True when the reader skipped a malformed frame before the end event. The
+   * translator asks at the end of the reply. A reply with a tool call then gets
+   * `lostToolData`: core runs none of its calls, and sends the request again.
+   */
+  frameLost?: () => boolean
+}
+
 /**
  * Yield canonical events from a stream of Responses API events.
  *
@@ -222,6 +280,7 @@ interface OpenAIResponsesUsage {
  */
 export async function* translateOpenAIResponsesStream(
   events: AsyncIterable<OpenAIResponsesEvent>,
+  options: TranslateResponsesOptions = {},
 ): AsyncIterable<CanonicalEvent> {
   let messageStartEmitted = false
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
@@ -230,24 +289,38 @@ export async function* translateOpenAIResponsesStream(
   // If the upstream closes the SSE stream without one, we must NOT treat it as
   // a clean end_turn -- see the post-loop truncation guard below.
   let sawTerminal = false
-  // Latched when the first function_call item is added. We can't rely on
-  // `functionBlocks.size` at `response.completed` time because each call's
-  // `output_item.done` already deleted its entry, leaving size 0.
+  // Latched when the first function_call item is added.
   let sawToolCall = false
+  // True after any event of a tool call, also when its opening item is absent.
+  let sawCallEvent = false
   // An invalid final item never closes its tool block. Wait for the terminal
   // event to distinguish an output limit from a malformed response.
   let invalidCall = false
+  // True when a limit stopped the read. The connection was then not cut.
+  let overLimit = false
   let nextBlockIndex = 0
   // (item_id + part-suffix) → canonical block index
   const textBlocks = new Map<string, number>()
   const reasoningBlocks = new Map<string, number>()
-  const functionBlocks = new Map<string, number>()
-  // The item that opened each function-call block, by its key.
-  const functionItems = new Map<string, OutputItemAdded["item"]>()
-  // Argument text by call, for a provider that omits it on `output_item.done`.
-  const collectedArgs = new Map<string, string>()
+  const calls: FunctionCall[] = []
+  // Core never gets a discarded event, so its guard cannot stop an endless
+  // stream of them. Count the events too: they can be empty.
+  let discardedEvents = 0
+  const strayGuard = createToolArgGuard({ ...DEFAULT_TOOL_ARG_GUARD, tool: "unknown" })
+  /** Discard one event of these calls. True: the reply is over the limit. */
+  const discard = (
+    kind: keyof FunctionCall["discarded"],
+    owners: readonly FunctionCall[],
+    text = "",
+  ): boolean => {
+    discardedEvents++
+    const guards = owners.length > 0 ? owners.map((c) => discardGuard(c, kind)) : [strayGuard]
+    const trips = guards.map((guard) => guard.push(text))
+    // The text can belong to each owner, so the largest limit applies.
+    return discardedEvents > MAX_DISCARDED_EVENTS || !trips.includes(null)
+  }
 
-  for await (const ev of events) {
+  stream: for await (const ev of events) {
     switch (ev.type) {
       case "response.created":
       case "response.in_progress": {
@@ -268,12 +341,24 @@ export async function* translateOpenAIResponsesStream(
         const added = ev as OutputItemAdded
         if (added.item.type === "function_call") {
           sawToolCall = true
-          const key = `${added.output_index}:${added.item.id ?? added.item.call_id ?? ""}`
+          sawCallEvent = true
           const idx = nextBlockIndex++
-          // Two open calls with one key: a done item cannot tell them apart.
-          if (functionBlocks.has(key)) invalidCall = true
-          functionBlocks.set(key, idx)
-          functionItems.set(key, added.item)
+          if (contradictsOpenCall(calls, added)) invalidCall = true
+          calls.push({
+            block: idx,
+            opening: added,
+            open: true,
+            ids: new Set(added.item.id ? [added.item.id] : []),
+            callId: added.item.call_id || undefined,
+            name: added.item.name || undefined,
+            outputIndex: added.output_index ?? undefined,
+            emptyDeltas: 0,
+            deltas: "",
+            doneText: undefined,
+            inputDigest: undefined,
+            noInput: false,
+            discarded: {},
+          })
           yield {
             type: "tool_use_start",
             index: idx,
@@ -291,39 +376,50 @@ export async function* translateOpenAIResponsesStream(
       case "response.output_item.done": {
         const done = ev as OutputItemDone
         if (done.item.type === "function_call") {
-          const key = findOpenCall(functionItems, done)
-          const blockIdx = key === undefined ? undefined : functionBlocks.get(key)
-          // This index has an open call, but the item is not clearly that call.
+          sawCallEvent = true
+          const owners = findFinalOwners(calls, done)
+          const call = owners?.[0]
+          if (!owners) invalidCall = true
+          if (!call?.open) {
+            // Only an echo is harmless. A different repeat means lost input.
+            if (owners?.length && !owners.some((c) => isEcho(c, done))) invalidCall = true
+            if (!discard("item", owners ?? [], done.item.arguments)) break
+            overLimit = true
+            break stream
+          }
+          const streamed = call.doneText || call.deltas
+          const finalText = done.item.arguments || call.doneText
+          const raw = finalText || call.deltas
+          const input = raw ? parseJson(raw) : {}
+          // A done event can carry an incomplete item, even with valid JSON.
+          // An absent or null status counts as completed: a provider can omit it.
           if (
-            key === undefined &&
-            [...functionItems.keys()].some((k) => k.startsWith(`${done.output_index}:`))
+            (done.item.status ?? "completed") !== "completed" ||
+            !input ||
+            typeof input !== "object" ||
+            Array.isArray(input) ||
+            (!done.item.arguments && !coversOpening(call, streamed))
           ) {
             invalidCall = true
+            // Count only the event: a large cut call can end at the output limit.
+            if (!discard("item", [call])) break
+            overLimit = true
+            break stream
           }
-          if (key !== undefined && blockIdx !== undefined) {
-            const raw = done.item.arguments || collectedArgs.get(key) || ""
-            let input: unknown
-            try {
-              input = raw ? JSON.parse(raw) : {}
-            } catch {
-              input = undefined
-            }
-            // A done event can carry an incomplete item, even with valid JSON.
-            // An absent or null status counts as completed: a provider can omit it.
-            if (
-              (done.item.status ?? "completed") !== "completed" ||
-              !input ||
-              typeof input !== "object" ||
-              Array.isArray(input)
-            ) {
-              invalidCall = true
-              break
-            }
-            yield { type: "tool_use_stop", index: blockIdx, input }
-            functionBlocks.delete(key)
-            functionItems.delete(key)
-            collectedArgs.delete(key)
+          // A final value of the server wins over the deltas in core. The `{}`
+          // of a call with no arguments does not.
+          const inputSource = finalText ? "final" : raw ? undefined : "default"
+          yield {
+            type: "tool_use_stop",
+            index: call.block,
+            input,
+            ...(inputSource ? { inputSource } : {}),
           }
+          call.open = false
+          call.deltas = ""
+          call.doneText = undefined
+          call.inputDigest = digest(raw || "{}")
+          call.noInput = !raw
         }
         break
       }
@@ -378,33 +474,45 @@ export async function* translateOpenAIResponsesStream(
       }
       case "response.function_call_arguments.delta": {
         const d = ev as FunctionCallArgumentsDelta
-        // Match by item_id (output_index alone isn't always reliable when
-        // multiple function calls coexist).
-        for (const [k, idx] of functionBlocks.entries()) {
-          if (k.endsWith(`:${d.item_id}`)) {
-            if (d.delta) collectedArgs.set(k, (collectedArgs.get(k) ?? "") + d.delta)
-            yield { type: "tool_use_input_delta", index: idx, partialJson: d.delta }
-            break
+        sawCallEvent = true
+        const owners = findArgumentsOwners(calls, d)
+        const [call] = owners
+        if (!call || losesInput(owners, d.delta)) invalidCall = true
+        // After a nonempty `arguments.done` the input is complete. Core puts
+        // the deltas together, so a late one can change the input there.
+        if (call?.open && !call.doneText) {
+          if (!d.delta && ++call.emptyDeltas > MAX_EMPTY_DELTAS_PER_CALL) {
+            overLimit = true
+            break stream
           }
+          call.deltas += d.delta ?? ""
+          yield { type: "tool_use_input_delta", index: call.block, partialJson: d.delta }
+        } else if (discard("arguments", owners, d.delta)) {
+          overLimit = true
+          break stream
         }
         break
       }
       case "response.function_call_arguments.done": {
-        // Final aggregated arguments. When deltas streamed, they already
-        // carry this text, so do nothing. The backend can also send NO
-        // delta and only this event (often for parallel calls). Then send
+        // Final aggregated arguments: they replace the collected deltas. When
+        // deltas streamed, send no delta for them. The backend can also send
+        // NO delta and only this event (often for parallel calls). Then send
         // the full arguments as one delta, so the consumer that builds the
         // input from deltas does not get `{}`. The later `output_item.done`
         // still reports the parsed input on `tool_use_stop`.
         const d = ev as FunctionCallArgumentsDone
-        for (const [k, idx] of functionBlocks.entries()) {
-          if (k.endsWith(`:${d.item_id}`)) {
-            if (!collectedArgs.has(k) && d.arguments) {
-              collectedArgs.set(k, d.arguments)
-              yield { type: "tool_use_input_delta", index: idx, partialJson: d.arguments }
-            }
-            break
-          }
+        sawCallEvent = true
+        const owners = findArgumentsOwners(calls, d)
+        const [call] = owners
+        if (!call || losesInput(owners, d.arguments)) invalidCall = true
+        const repeated = !call?.open || call.doneText !== undefined
+        const first = call?.open && !call.deltas && !call.doneText
+        if (call?.open) call.doneText = d.arguments || call.doneText || ""
+        if (first && d.arguments) {
+          yield { type: "tool_use_input_delta", index: call.block, partialJson: d.arguments }
+        } else if (repeated && discard("arguments", owners, d.arguments)) {
+          overLimit = true
+          break stream
         }
         break
       }
@@ -436,9 +544,7 @@ export async function* translateOpenAIResponsesStream(
         if (c.response.usage) lastUsage = mergeUsageMax(lastUsage, mapUsage(c.response.usage))
         // Default to end_turn unless we saw function_calls — but Responses
         // doesn't fire a separate `finish_reason`; the items themselves
-        // tell us. Use the latched `sawToolCall` flag: by the time
-        // `response.completed` arrives, each call's `output_item.done` has
-        // already deleted its `functionBlocks` entry, so `.size` is 0 here.
+        // tell us. Use the latched `sawToolCall` flag.
         stopReason = sawToolCall ? "tool_use" : "end_turn"
         break
       }
@@ -504,20 +610,32 @@ export async function* translateOpenAIResponsesStream(
       default:
         break
     }
+    // The first terminal event decides the result. A later event cannot change it.
+    if (sawTerminal) break
   }
 
+  // A lost frame can be a part of any call, also of one that looks complete. It
+  // can also be the cause of an invalid call, so this comes first: a new
+  // request can give a good reply. With an end event, core limits the retries.
+  // With none, the connection was cut, and that has no retry limit.
+  if (sawCallEvent && options.frameLost?.()) {
+    yield {
+      type: "message_delta",
+      stopReason,
+      lostToolData: true,
+      stopDetails: null,
+      usage: lastUsage,
+    }
+    yield sawTerminal || overLimit ? { type: "message_stop" } : closedWithoutEnd()
+    return
+  }
+
+  const unclosedCall = calls.some((c) => c.open)
   // Never convert an invalid call into an empty executable input. At the
   // token limit core discards the entire batch and requests a continuation.
   // For any other end, report the failure before EOF salvage can run tools.
-  if ((invalidCall || (sawTerminal && functionBlocks.size > 0)) && stopReason !== "max_tokens") {
-    yield {
-      type: "stream_error",
-      category: "unknown",
-      retryable: false,
-      cause: new Error(
-        "OpenAI Responses: incomplete or invalid tool input. The tools in this response were not run.",
-      ),
-    }
+  if ((invalidCall || overLimit || (sawTerminal && unclosedCall)) && stopReason !== "max_tokens") {
+    yield invalidToolInput()
     return
   }
 
@@ -532,20 +650,14 @@ export async function* translateOpenAIResponsesStream(
   // stream that closes after ~30s should not hammer the same request on the
   // fast 200ms retry curve (session 4fa11083, 2026-06-26).
   if (!sawTerminal) {
-    yield {
-      type: "stream_error",
-      retryable: true,
-      category: "api",
-      upstreamType: "stream_closed_without_terminal",
-      cause: new Error("OpenAI Responses stream closed without a terminal event (truncated)"),
-    }
+    yield closedWithoutEnd()
     return
   }
 
   yield {
     type: "message_delta",
     stopReason,
-    ...(invalidCall || functionBlocks.size > 0 ? { truncatedToolBatch: true } : {}),
+    ...(invalidCall || unclosedCall ? { truncatedToolBatch: true } : {}),
     stopDetails: null,
     usage: lastUsage,
   }
@@ -557,25 +669,227 @@ export async function* translateOpenAIResponsesStream(
 // ---------------------------------------------------------------------------
 
 /**
- * The key of the open call that a done item closes. The item must have the
- * same `output_index`, and no known `id`, `call_id` or `name` may contradict it.
- * A provider can omit a field on one of the two events: an absent field
- * contradicts nothing. With no match, or more than one, the result is
- * undefined, so a call never gets the arguments of a different call.
+ * Hold the event that ends the reply until the source ends, and discard each
+ * later event. The translator stops at the end event. Without the hold, that
+ * closes the source before its grace time, so a user abort in that time shows
+ * as a complete reply. The source must have a limit: `parseSse` with
+ * `stopAfter` has one. An abort that the source throws goes to the caller. The
+ * source can also end normally after an abort (a `[DONE]` in its buffer), so
+ * the signal is checked before the end event.
+ *
+ * @yields Each event up to the end event, and the end event last.
  */
-function findOpenCall(
-  open: ReadonlyMap<string, OutputItemAdded["item"]>,
-  done: OutputItemDone,
-): string | undefined {
-  const agrees = (a?: string | null, b?: string | null) => !a || !b || a === b
-  const matches = [...open].filter(
-    ([key, item]) =>
-      key.startsWith(`${done.output_index}:`) &&
-      agrees(item.id, done.item.id) &&
-      agrees(item.call_id, done.item.call_id) &&
-      agrees(item.name, done.item.name),
+export async function* holdReplyEnd(
+  events: AsyncIterable<OpenAIResponsesEvent>,
+  signal: AbortSignal | undefined,
+): AsyncIterable<OpenAIResponsesEvent> {
+  let end: OpenAIResponsesEvent | undefined
+  for await (const ev of events) {
+    if (end) continue
+    if (ev.type === "response.completed" || ev.type === "response.incomplete") end = ev
+    else yield ev
+  }
+  if (end) {
+    signal?.throwIfAborted()
+    yield end
+  }
+}
+
+/** The value of a JSON text. Invalid JSON gives undefined. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
+
+/** Compares a repeated input without keeping the input of each closed call. */
+function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+/**
+ * True when a repeated final item brings no new status and no new raw input.
+ * An absent input is no conflict. `{}` is the same as an input that was absent.
+ */
+function isEcho(call: FunctionCall, { item }: OutputItemDone): boolean {
+  if ((item.status ?? "completed") !== "completed") return false
+  if (!item.arguments) return true
+  return digest(item.arguments) === call.inputDigest
+}
+
+/**
+ * True when the streamed text has all the input of the opening item. Without
+ * this check, a call with input in the opening item only runs with `{}`.
+ */
+function coversOpening(call: FunctionCall, streamed: string): boolean {
+  return streamed.startsWith(call.opening.item.arguments ?? "")
+}
+
+/** True when arguments come after a close with no input: the call has more than `{}`. */
+function losesInput(owners: readonly FunctionCall[], text: string | undefined): boolean {
+  return !!text && owners.some((c) => c.noInput)
+}
+
+/** True when a different call has this id, index or call_id, and no call of `fits` has it. */
+function belongsToOther(
+  calls: readonly FunctionCall[],
+  fits: readonly FunctionCall[],
+  id: string | undefined,
+  index: number | undefined,
+  callId?: string,
+): boolean {
+  const taken = (owns: (c: FunctionCall) => boolean) => calls.some(owns) && !fits.some(owns)
+  return (
+    (id !== undefined && taken((c) => c.ids.has(id))) ||
+    (index !== undefined && taken((c) => c.outputIndex === index)) ||
+    (!!callId && taken((c) => c.callId === callId))
   )
-  return matches.length === 1 ? matches[0]?.[0] : undefined
+}
+
+/**
+ * True when a new call cannot be told apart from an open call, or when it has
+ * an id or an index that an earlier call got from a later event.
+ */
+function contradictsOpenCall(calls: readonly FunctionCall[], added: OutputItemAdded): boolean {
+  const { id, call_id } = added.item
+  const index = added.output_index ?? undefined
+  return calls.some(
+    (c) =>
+      (c.open &&
+        c.opening.output_index === added.output_index &&
+        (c.opening.item.id ?? c.opening.item.call_id) === (id ?? call_id)) ||
+      (!!id && !c.opening.item.id && c.ids.has(id)) ||
+      (index !== undefined && c.opening.output_index == null && c.outputIndex === index),
+  )
+}
+
+/**
+ * The calls that a final item can belong to. No known `output_index`, `id`,
+ * `call_id` or `name` may contradict them. A provider can omit a field on one
+ * of the two events: an absent field contradicts nothing. The closed calls
+ * count too: a repeated item of a closed call must not close an open call. An
+ * call with one clear match keeps the identity fields of the item.
+ *
+ * @returns One open call: close it. Only closed calls: a repeat. Empty: the
+ * item names no known call. `undefined`: the item contradicts a call, or its
+ * owner is not known, so no call of the reply can run.
+ */
+function findFinalOwners(
+  calls: readonly FunctionCall[],
+  done: OutputItemDone,
+): FunctionCall[] | undefined {
+  const agrees = (a?: string | null, b?: string | null) => !a || !b || a === b
+  const { call_id, name } = done.item
+  const id = done.item.id || undefined
+  const index = done.output_index ?? undefined
+  const fits = calls.filter((c) => {
+    if (!agrees(c.callId, call_id) || !agrees(c.name, name)) return false
+    const sameCallId = !!call_id && c.callId === call_id
+    const sameId = id !== undefined && c.ids.has(id)
+    // A call with no known index gets one only from an item with its id.
+    const indexFits =
+      index === undefined ||
+      c.outputIndex === index ||
+      (c.outputIndex === undefined && (sameId || sameCallId))
+    // An argument event can use the call_id as its item_id. The id of the
+    // final item is then no conflict.
+    const idFits =
+      id === undefined || c.ids.size === 0 || sameId || (sameCallId && onlyCallIdKnown(c))
+    return indexFits && idFits
+  })
+  // With no fit, this is true when the item names a call that it contradicts.
+  if (belongsToOther(calls, fits, id, index, call_id)) return undefined
+  // Two calls fit, or an item with no index fits none: the owner is not known.
+  if (fits.length > 1 || (index === undefined && fits.length === 0)) return undefined
+  const [call] = fits
+  if (call) {
+    // An open call with an index, and an item with none: when the reply has a
+    // second call, only a known id shows that the item is for this one.
+    const known = (!!id && call.ids.has(id)) || (!!call_id && call.callId === call_id)
+    const needsId = index === undefined && call.open && call.outputIndex !== undefined
+    if (needsId && calls.length > 1 && !known) return undefined
+    learn(call, id, index)
+    call.callId ??= call_id || undefined
+    call.name ??= name || undefined
+  }
+  return fits
+}
+
+/**
+ * True when the only known id of an open call is its call_id, from an argument
+ * event. A closed call keeps its id: a different one is a conflict.
+ */
+function onlyCallIdKnown({ open, ids, callId, opening }: FunctionCall): boolean {
+  return open && !opening.item.id && !!callId && ids.size === 1 && ids.has(callId)
+}
+
+/** Keep the id and the index of an event that belongs to this call. */
+function learn(call: FunctionCall, id: string | undefined, index: number | undefined): void {
+  if (id !== undefined) call.ids.add(id)
+  call.outputIndex ??= index
+}
+
+/**
+ * The calls that an argument event can belong to. Each field of the event
+ * (`item_id`, `output_index`) must agree with what is known of the call. An
+ * absent field agrees with each call. The closed calls count too: when an open
+ * and a closed call agree, the event can belong to the two. A call with one
+ * clear match keeps the id and the index of the event.
+ *
+ * @returns One open call: use the event. Only closed calls: ignore the event.
+ * Empty: the owner is not known, so no call of the reply can run.
+ */
+function findArgumentsOwners(
+  calls: readonly FunctionCall[],
+  ev: { item_id?: string | null; output_index?: number | null },
+): FunctionCall[] {
+  const id = ev.item_id || undefined
+  const index = ev.output_index ?? undefined
+  const fits = calls.filter(
+    (c) =>
+      (index === undefined || c.outputIndex === undefined || c.outputIndex === index) &&
+      (id === undefined || c.ids.size === 0 || c.ids.has(id)),
+  )
+  if (fits.length > 1 && fits.some((c) => c.open)) return []
+  if (belongsToOther(calls, fits, id, index)) return []
+  if (fits.length === 1 && fits[0]) learn(fits[0], id, index)
+  return fits
+}
+
+/** The guard for the discarded text of one call, with the limits of its tool. */
+function discardGuard(call: FunctionCall, kind: keyof FunctionCall["discarded"]): ToolArgScanner {
+  const tool = call.name ?? "unknown"
+  call.discarded[kind] ??= createToolArgGuard({
+    ...DEFAULT_TOOL_ARG_GUARD,
+    ...toolArgLimitsFor(tool),
+    tool,
+  })
+  return call.discarded[kind]
+}
+
+/** The retryable error of a stream that closed with no end event. */
+function closedWithoutEnd(): CanonicalEvent {
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: "stream_closed_without_terminal",
+    cause: new Error("OpenAI Responses stream closed without a terminal event (truncated)"),
+  }
+}
+
+/** The error of a reply with a call that must not run. */
+function invalidToolInput(): CanonicalEvent {
+  return {
+    type: "stream_error",
+    category: "unknown",
+    retryable: false,
+    cause: new Error(
+      "OpenAI Responses: incomplete or invalid tool input. The tools in this response were not run.",
+    ),
+  }
 }
 
 /**

@@ -151,6 +151,8 @@ export const cursorAdapter: ProviderAdapterView = {
             headers: runHeaders,
             initialRunBody: protoBody,
             signal: req.signal,
+            // The cast: an older core has no such field.
+            turnSignal: (ctx as RunContext & { turnSignal?: AbortSignal }).turnSignal,
             sessionId: bidiSessionKey,
             modelId: model.id,
             networkClient,
@@ -179,15 +181,17 @@ export const cursorAdapter: ProviderAdapterView = {
       const framed = connectFrameProto(protoBody)
       ctx.debug?.kv("bodyBytes", String(framed.length))
 
+      const stop = new AbortController()
       const chunks = connectStreamPost({
         url,
         headers,
         body: framed,
         signal: req.signal,
+        stop: stop.signal,
         networkClient,
       })
 
-      yield* translateCursorStream(chunks, { modelId: model.id })
+      yield* translateCursorStream(chunks, { modelId: model.id, cancel: () => stop.abort() })
     } finally {
       scheduleCursorQuotaRefresh(token, networkClient)
     }

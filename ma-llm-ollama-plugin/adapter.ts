@@ -161,12 +161,15 @@ export const ollamaAdapter: ProviderAdapterView = {
 
     // Accumulate usage from the terminal message_delta so the footer can show
     // per-session token totals.
-    for await (const ev of translateOllamaStream(
-      parseNdjson<OllamaChatChunk>(response.body, {
-        signal: req.signal,
-        stopAfter: (c) => c.done === true,
-      }),
-    )) {
+    let frameLost = false
+    const chunks = parseNdjson<OllamaChatChunk>(response.body, {
+      signal: req.signal,
+      stopAfter: (c) => c.done === true,
+      onMalformed: () => {
+        frameLost = true
+      },
+    })
+    for await (const ev of translateOllamaStream(chunks, { frameLost: () => frameLost })) {
       if (isEvent(ev, "message_delta")) {
         accumulateOllamaUsage({
           inputTokens: ev.usage.inputTokens,

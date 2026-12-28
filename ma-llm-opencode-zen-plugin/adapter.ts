@@ -51,6 +51,7 @@ import {
 } from "./opencode-identity.ts"
 import { buildOpenAIResponsesBody } from "./responses/request-body.ts"
 import {
+  holdReplyEnd,
   type OpenAIResponsesEvent,
   translateOpenAIResponsesStream,
 } from "./responses/response-stream.ts"
@@ -396,6 +397,7 @@ export const opencodeZenAdapter: ProviderAdapter &
     if (!response.body) throw new Error("OpenCode Zen API: empty response body for stream")
 
     let events: AsyncIterable<CanonicalEvent>
+    let frameLost = false
     if (model.surfaceId === "openai-chat-completions")
       events = translateOpenAIChatStream(
         parseSse<OpenAIChatChunk>(response.body, {
@@ -409,15 +411,27 @@ export const opencodeZenAdapter: ProviderAdapter &
         parseSse<AnthropicStreamEvent>(response.body, {
           signal: req.signal,
           stopAfter: anthropicReplyComplete,
+          // `message_stop` is the last event of the reply.
+          onMalformed: (frame) => {
+            if (!frame.afterStop) frameLost = true
+          },
         }),
+        { frameLost: () => frameLost },
       )
     else
       events = translateOpenAIResponsesStream(
-        parseSse<OpenAIResponsesEvent>(response.body, {
-          signal: req.signal,
-          stopAfter: responsesReplyComplete,
-          stopGraceMs: CHAT_REPLY_GRACE_MS,
-        }),
+        holdReplyEnd(
+          parseSse<OpenAIResponsesEvent>(response.body, {
+            signal: req.signal,
+            stopAfter: responsesReplyComplete,
+            stopGraceMs: CHAT_REPLY_GRACE_MS,
+            onMalformed: ({ afterStop }) => {
+              if (!afterStop) frameLost = true
+            },
+          }),
+          req.signal,
+        ),
+        { frameLost: () => frameLost },
       )
     yield* renamed ? fromOpencodeToolEvents(events) : events
   },

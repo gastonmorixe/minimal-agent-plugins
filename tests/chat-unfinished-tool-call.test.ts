@@ -209,11 +209,23 @@ describe("Chat with no finish_reason: complete calls and [DONE]", () => {
     }
   })
 
-  it("an explicit finish_reason after a malformed frame does not change", async () => {
+  it("an explicit finish_reason after a malformed frame: no call runs, and the reply is sent again", async () => {
     const a = agent(GOOD + BROKEN + chunk({}, "tool_calls") + DONE, END)
     expect((await a.turn()).outcome).toBe("completed")
-    expect(a.inputs).toEqual([{ n: 0 }])
+    expect(a.calls()).toBe(2)
+    expect(a.inputs).toEqual([])
   })
+
+  for (const later of ["stop", "tool_calls"]) {
+    it(`a later ${later} does not run a call that the output limit cut`, async () => {
+      const cut = tool(0, "call_a", "Demo", "{}") + chunk({}, "length")
+      const a = agent(cut + chunk({}, later) + DONE)
+      // With no text provider, core ends the turn and does not continue it.
+      expect((await a.turn()).outcome).toBe("truncated")
+      expect(a.inputs).toEqual([])
+      expect(JSON.stringify(a.core.history())).not.toContain("tool_use")
+    })
+  }
 
   it("two interleaved calls run, each with its own input", async () => {
     const reply =

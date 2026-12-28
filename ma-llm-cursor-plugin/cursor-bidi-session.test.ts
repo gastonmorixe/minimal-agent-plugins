@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { newCursorTurn } from "./bidi-turn.ts"
 import type { CursorBidiWire } from "./connect/bidi-wire.ts"
 import type { CursorBidiSession } from "./cursor-bidi-session.ts"
 import {
@@ -23,6 +24,7 @@ function fakeSession(closed = false): CursorBidiSession {
     envelopeGen: wire.envelopes(),
     translator: undefined as never,
     conversationId: "conversation",
+    turn: newCursorTurn(undefined),
     pendingExec: null,
     blobStore: new Map(),
   }

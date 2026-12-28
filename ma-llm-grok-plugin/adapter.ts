@@ -55,6 +55,7 @@ import { findGrokModelByTags, registerGrokModel, registerGrokModels } from "./mo
 import { grokOAuthLogin } from "./oauth-login.ts"
 import { buildOpenAIResponsesBody } from "./responses/request-body.ts"
 import {
+  holdReplyEnd,
   type OpenAIResponsesEvent,
   translateOpenAIResponsesStream,
 } from "./responses/response-stream.ts"
@@ -216,12 +217,20 @@ export const grokAdapter: ProviderAdapter = {
       setGrokRateLimits(response.headers)
       maybeRefreshOAuthBilling(auth, networkClient)
       if (!response.body) throw new Error("Grok Responses API: empty response body for stream")
+      let frameLost = false
       for await (const ev of translateOpenAIResponsesStream(
-        parseSse<OpenAIResponsesEvent>(response.body, {
-          signal: req.signal,
-          stopAfter: responsesReplyComplete,
-          stopGraceMs: CHAT_REPLY_GRACE_MS,
-        }),
+        holdReplyEnd(
+          parseSse<OpenAIResponsesEvent>(response.body, {
+            signal: req.signal,
+            stopAfter: responsesReplyComplete,
+            stopGraceMs: CHAT_REPLY_GRACE_MS,
+            onMalformed: ({ afterStop }) => {
+              if (!afterStop) frameLost = true
+            },
+          }),
+          req.signal,
+        ),
+        { frameLost: () => frameLost },
       )) {
         if (isEvent(ev, "message_delta")) accumulateGrokUsage(ev.usage)
         yield ev

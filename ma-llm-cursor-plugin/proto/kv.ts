@@ -8,6 +8,7 @@
  * @module llm/providers/cursor/proto/kv
  */
 
+import { readRequestId } from "./request-id.ts"
 import {
   concat,
   decodeFields,
@@ -16,7 +17,8 @@ import {
   encString,
   encVarintField,
   fieldBytes,
-  fieldVarint,
+  readEnvelope,
+  readFields,
 } from "./wire.ts"
 
 /** In-memory blob store keyed by hex(blob_id). */
@@ -43,26 +45,20 @@ function blobKey(blobId: Uint8Array): string {
 
 /** Decode AgentServerMessage.kv_server_message (field 4), if present. */
 export function decodeKvServerMessage(payload: Uint8Array): DecodedKvServerMessage | undefined {
-  for (const f of decodeFields(payload)) {
-    if (f.no !== 4 || f.wire !== 2) continue
-    const body = fieldBytes(f)
-    if (!body) return undefined
-    return decodeKvServerMessageBody(body)
-  }
-  return undefined
+  const field = readEnvelope(payload, 4)
+  const body = field && fieldBytes(field)
+  return body ? decodeKvServerMessageBody(body) : undefined
 }
 
-/** Decode the KvServerMessage body (id + get/set oneof). */
+/** Decode the KvServerMessage body (id + get/set oneof). `undefined` for a damaged id. */
 export function decodeKvServerMessageBody(body: Uint8Array): DecodedKvServerMessage | undefined {
-  let id = 0
+  const id = readRequestId(body)
+  if (id === undefined) return undefined
   let getBlobId: Uint8Array | undefined
   let setBlobId: Uint8Array | undefined
   let setBlobData: Uint8Array | undefined
-  for (const f of decodeFields(body)) {
-    if (f.no === 1) {
-      const v = fieldVarint(f)
-      if (v != null) id = v
-    } else if (f.no === 2 && f.wire === 2) {
+  for (const f of readFields(body).fields) {
+    if (f.no === 2 && f.wire === 2) {
       const args = fieldBytes(f)
       if (args) {
         for (const a of decodeFields(args)) {

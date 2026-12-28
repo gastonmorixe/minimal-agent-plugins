@@ -34,6 +34,8 @@ import type {
   StopReason,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 
+type ToolUseStop = Extract<CanonicalEvent, { type: "tool_use_stop" }>
+
 // ---------------------------------------------------------------------------
 // Wire types
 // ---------------------------------------------------------------------------
@@ -83,6 +85,14 @@ export interface ParseNdjsonOptions<T> {
    * body. With the signal, the parser throws the abort reason in that case.
    */
   signal?: AbortSignal
+  /** Called for each line that is not valid JSON. It can hold a tool call. */
+  onMalformed?: () => void
+}
+
+/** Options for {@link translateOllamaStream}. */
+export interface TranslateOllamaOptions {
+  /** True when the parser skipped a malformed line. Then no tool call of the reply runs. */
+  frameLost?: () => boolean
 }
 
 /** The wait for a clean end of the body after the final line. */
@@ -128,19 +138,22 @@ export async function* parseNdjson<T>(
   let eof = false
   let complete = false
 
-  const emit = function* (line: string): Generator<T> {
+  const emit = function* (line: string, onMalformed = opts.onMalformed): Generator<T> {
     const trimmed = line.trim()
     if (!trimmed) return
+    let value: T
     try {
-      yield JSON.parse(trimmed) as T
+      value = JSON.parse(trimmed) as T
     } catch {
-      // skip a malformed line; defensive
+      onMalformed?.()
+      return
     }
+    yield value
   }
 
   /** True when the buffer holds the final line, still without its newline. */
   const bufferCompletes = (): boolean => {
-    for (const chunk of emit(buffer)) return opts.stopAfter?.(chunk) === true
+    for (const chunk of emit(buffer, () => {})) return opts.stopAfter?.(chunk) === true
     return false
   }
 
@@ -182,6 +195,7 @@ export async function* parseNdjson<T>(
     }
     if (!complete) {
       // Flush any trailing object with no terminating newline.
+      buffer += decoder.decode()
       for (const chunk of emit(buffer)) {
         yield chunk
         if (opts.stopAfter?.(chunk)) {
@@ -239,12 +253,14 @@ export async function* parseNdjson<T>(
  *   `tool_use_input_delta` carries the full JSON).
  * - `done:true` to a final `message_delta` with stop reason + usage, then
  *   `message_stop`.
+ * - A lost line in a reply with a tool call to `lostToolData`: no call runs.
  * - An inline `error` string to a retryable-classified `stream_error`.
  *
  * @yields Canonical events translated from each Ollama chunk.
  */
 export async function* translateOllamaStream(
   chunks: AsyncIterable<OllamaChatChunk>,
+  opts: TranslateOllamaOptions = {},
 ): AsyncIterable<CanonicalEvent> {
   let started = false
   let textIndex: number | null = null
@@ -254,6 +270,7 @@ export async function* translateOllamaStream(
   let usage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let sawToolCall = false
   let ended = false
+  const loss = () => (sawToolCall && opts.frameLost?.() ? { lostToolData: true } : {})
   // Monotonic counter for minting clean, regex-safe tool-call ids. Spans the
   // whole stream so multiple tool calls across chunks never collide.
   let toolCallSeq = 0
@@ -323,22 +340,20 @@ export async function* translateOllamaStream(
           // and overran 64 chars, which the agent rejected as "Invalid
           // tool_use id or name".
           const id = `call_${toolCallSeq++}`
-          const args = normalizeArgs(tc.function?.arguments)
+          const { json, ...stop } = readArgs(tc.function?.arguments)
           yield { type: "tool_use_start", index: blockIdx, id, name }
-          yield {
-            type: "tool_use_input_delta",
-            index: blockIdx,
-            partialJson: JSON.stringify(args),
-          }
-          yield { type: "tool_use_stop", index: blockIdx, input: args }
+          yield { type: "tool_use_input_delta", index: blockIdx, partialJson: json }
+          yield { type: "tool_use_stop", index: blockIdx, ...stop }
         }
       }
     }
 
     if (chunk.done) {
       // Tool calls in the turn override the natural stop reason: the agent
-      // loop must see `tool_use` to dispatch the calls.
-      stopReason = sawToolCall ? "tool_use" : mapDoneReason(chunk.done_reason)
+      // loop must see `tool_use` to dispatch the calls. The output limit stays:
+      // it can cut a call, and the loop still runs a batch that is complete.
+      stopReason = mapDoneReason(chunk.done_reason)
+      if (sawToolCall && stopReason !== "max_tokens") stopReason = "tool_use"
       usage = mapUsage(chunk)
       if (thinkingIndex !== null) {
         yield { type: "thinking_stop", index: thinkingIndex }
@@ -349,7 +364,7 @@ export async function* translateOllamaStream(
         textIndex = null
       }
       ended = true
-      yield { type: "message_delta", stopReason, usage }
+      yield { type: "message_delta", stopReason, ...loss(), usage }
       yield { type: "message_stop" }
     }
   }
@@ -359,7 +374,7 @@ export async function* translateOllamaStream(
   if (thinkingIndex !== null) yield { type: "thinking_stop", index: thinkingIndex }
   if (textIndex !== null) yield { type: "text_stop", index: textIndex }
 
-  yield { type: "message_delta", stopReason, usage }
+  yield { type: "message_delta", stopReason, ...loss(), usage }
   yield { type: "message_stop" }
 }
 
@@ -367,19 +382,27 @@ export async function* translateOllamaStream(
 // Helpers
 // ---------------------------------------------------------------------------
 
-function normalizeArgs(
-  args: Record<string, unknown> | string | undefined,
-): Record<string, unknown> {
-  if (args && typeof args === "object") return args
-  if (typeof args === "string") {
-    try {
-      const parsed = JSON.parse(args)
-      if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>
-    } catch {
-      // fall through
-    }
+/**
+ * The argument text of a call, and the fields of its stop event. The server
+ * sends the arguments whole, so an object is the final input. No arguments,
+ * `null` and a blank string are the default `{}`. Other arguments stay as
+ * they are with no input: core then refuses the call, and it does not run
+ * with `{}`.
+ */
+function readArgs(args: unknown): { json: string } & Pick<ToolUseStop, "input" | "inputSource"> {
+  const json = typeof args === "string" ? args : JSON.stringify(args ?? "")
+  if (args === undefined || args === null || json.trim() === "") {
+    return { json: "{}", input: {}, inputSource: "default" }
   }
-  return {}
+  try {
+    const parsed: unknown = JSON.parse(json)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { json, input: parsed, inputSource: "final" }
+    }
+  } catch {
+    // Not JSON: no input.
+  }
+  return { json }
 }
 
 function mapUsage(chunk: OllamaChatChunk): CanonicalUsage {

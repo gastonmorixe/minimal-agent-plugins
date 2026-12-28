@@ -73,6 +73,11 @@ export interface TranslateOptions {
   mintId?: () => string
   /** Receives `(toolUseId, signature)` for each signed tool call. */
   signatureSink?: (toolUseId: string, signature: string) => void
+  /**
+   * True when the reader skipped a malformed frame. It can hold a call that the
+   * other calls need, so a reply with a tool call then gets `lostToolData`.
+   */
+  frameLost?: () => boolean
 }
 
 /** Stop reasons the backend can report. */
@@ -175,7 +180,8 @@ export async function* translateAntigravityStream(
         const toolIndex = index++
         yield { type: "tool_use_start", index: toolIndex, id, name }
         yield { type: "tool_use_input_delta", index: toolIndex, partialJson: JSON.stringify(input) }
-        yield { type: "tool_use_stop", index: toolIndex, input }
+        const inputSource = part.functionCall.args == null ? "default" : "final"
+        yield { type: "tool_use_stop", index: toolIndex, input, inputSource }
         if (part.thoughtSignature) opts.signatureSink?.(id, part.thoughtSignature)
         toolCalls.push({ id, name })
         continue
@@ -220,7 +226,8 @@ export async function* translateAntigravityStream(
   }
   for (const event of closeBlocks()) yield event
   if (stopReason === null) stopReason = toolCalls.length > 0 ? "tool_use" : "end_turn"
-  yield { type: "message_delta", stopReason, usage }
+  const lost = toolCalls.length > 0 && opts.frameLost?.() === true
+  yield { type: "message_delta", stopReason, ...(lost ? { lostToolData: true } : {}), usage }
   yield { type: "message_stop" }
 }
 

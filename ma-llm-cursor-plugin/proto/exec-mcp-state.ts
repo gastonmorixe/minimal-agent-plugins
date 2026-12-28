@@ -28,6 +28,7 @@ import {
   encVarintField,
   fieldBytes,
   fieldString,
+  readEnvelope,
 } from "./wire.ts"
 
 const EXEC_MCP_STATE_FIELD = 36
@@ -65,13 +66,9 @@ export function decodeExecServerMcpState(body: Uint8Array): DecodedExecMcpState 
 
 /** Decode a top-level AgentServerMessage. Returns the mcp_state request, if any. */
 export function decodeAgentServerMcpState(payload: Uint8Array): DecodedExecMcpState | undefined {
-  for (const f of decodeFields(payload)) {
-    if (f.no === 2 && f.wire === 2) {
-      const body = fieldBytes(f)
-      if (body) return decodeExecServerMcpState(body)
-    }
-  }
-  return undefined
+  const field = readEnvelope(payload, 2)
+  const body = field && fieldBytes(field)
+  return body ? decodeExecServerMcpState(body) : undefined
 }
 
 /** Encode one McpStateServer for the MA MCP provider. */

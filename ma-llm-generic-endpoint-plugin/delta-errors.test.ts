@@ -396,6 +396,8 @@ describe("delta tool calls with no finish_reason", () => {
     ["a malformed frame between two calls", [GOOD, "{bad", tool(1, '{"n":1}'), "[DONE]"]],
     ["a malformed frame after the call", [GOOD, "{bad", "[DONE]"]],
     ["a malformed frame after [DONE]", [GOOD, "[DONE]", "{bad"]],
+    ["a malformed frame before the finish_reason", [GOOD, "{bad", TOOL_STOP, "[DONE]"]],
+    ["a malformed frame after the finish_reason", [GOOD, TOOL_STOP, "[DONE]", "{bad"]],
   ]
   for (const [name, frames] of rejected) {
     it(`delta.done, ${name}: no call runs, and the retries have a limit`, async () => {
@@ -411,9 +413,9 @@ describe("delta tool calls with no finish_reason", () => {
     })
   }
 
-  it("a malformed frame does not change a reply with a finish_reason", async () => {
-    const { response } = await runTurn(reply(sse(GOOD, "{bad", TOOL_STOP, "[DONE]", deltaDone())))
-    expect(response).toMatchObject({ stopReason: "tool_use", blocks: [CALL] })
+  it("a malformed frame does not change a reply with no tool call", async () => {
+    const { response } = await runTurn(reply(sse(TEXT, "{bad", STOP, "[DONE]", deltaDone())))
+    expect(response).toMatchObject({ stopReason: "end_turn", text: "hi" })
   })
 
   it("data: with no space gives the same reply", async () => {

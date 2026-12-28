@@ -295,7 +295,12 @@ export const antigravityAdapter: ProviderAdapterView &
       throw new Error("antigravity API: empty response body for stream")
     }
 
+    let frameLost = false
     const frames = parseSse<GeminiSseFrame>(response.body, {
+      // Also after the finish reason: more parts can follow it.
+      onMalformed: () => {
+        frameLost = true
+      },
       contentEncoding: response.headers.get("content-encoding"),
       signal: req.signal,
       stopAfter: geminiReplyComplete,
@@ -311,6 +316,7 @@ export const antigravityAdapter: ProviderAdapterView &
     const translated = translateAntigravityStream(frames, {
       modelId: model.id,
       signatureSink: rememberToolSignature,
+      frameLost: () => frameLost,
     })
     // A JSON schema call: core parses the text as JSON, so drop a fence.
     const events =

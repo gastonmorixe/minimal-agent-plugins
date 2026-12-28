@@ -61,6 +61,58 @@ describe("005: a complete reply (openai)", () => {
     expect(late.response?.usage).toMatchObject({ input_tokens: 10, output_tokens: 5 })
   }, 15_000)
 
+  const responses = (...script: Step[]) =>
+    runTurn({
+      adapter: openaiAdapter,
+      model: modelOf("openai-responses"),
+      scripts: [script],
+    })
+  const failed = frame({
+    type: "response.failed",
+    response: { id: "r", status: "failed", error: { code: "insufficient_quota" } },
+  })
+
+  it("responses: stray frames cannot extend the grace or replace the reply", async () => {
+    // Keep sending faster than the parser's 10 ms late read window.
+    const stray = Array.from({ length: 110 }, () => [6, failed]).flat()
+    const r = await responses(...RESPONSES_REPLY, ...stray)
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({
+      text: "hi",
+      stopReason: "end_turn",
+      usage: { input_tokens: 10, output_tokens: 5 },
+    })
+    expect(r.tailMs).toBeGreaterThanOrEqual(200)
+    expect(r.tailMs).toBeLessThan(500)
+  }, 15_000)
+
+  it("responses: EOF ends the grace with the first incomplete reason and usage", async () => {
+    const incomplete = frame({
+      type: "response.incomplete",
+      response: {
+        id: "r",
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+      },
+    })
+    const r = await responses(...RESPONSES_REPLY.slice(0, -1), incomplete, failed, "END")
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({
+      text: "hi",
+      stopReason: "max_tokens",
+      usage: { input_tokens: 7, output_tokens: 3 },
+    })
+    expect(r.tailMs).toBeLessThan(200)
+  }, 15_000)
+
+  it("responses: a failure before completion is still an error", async () => {
+    const r = await responses(failed, ...RESPONSES_REPLY, "END")
+    expect(r.requests).toBe(1)
+    expect(r.response).toBeUndefined()
+    expect((r.error as Error).message).toContain("insufficient_quota")
+  }, 15_000)
+
   for (const [surfaceId, reply, resetMs, abortMs] of SURFACES) {
     it(`${surfaceId}: a reset in the grace keeps the reply`, async () => {
       const r = await runTurn({

@@ -14,6 +14,9 @@ through the manifest key `syntheticText`.
   `path.i` (`""` is the root), `rule.i` (`enum`, `type`, `required`, `additional`), `key.i` (required,
   additional), `expected.i` (type tokens joined with `,`) and `got.i` (type). Text: `<tool> error: <errors>`. The
   plugin renders each error and joins them with `. ` (15e.1b: byte-equal to the old core validator text).
+  Optional fact `malformed: true`: the arguments of a call of any tool were not a JSON object. The text then says
+  what they were (`got.0`), that the tool did not run, and to send the call again. `got.0` is `conflicting values`
+  when the arguments arrived two times and were not equal.
 
 An unknown `site`, an unknown `hook`, a missing `detail` or a kind this plugin
 does not own throws an Error. The core resolver catches it, uses its own text

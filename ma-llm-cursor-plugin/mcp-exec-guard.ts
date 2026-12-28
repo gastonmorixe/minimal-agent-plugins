@@ -4,7 +4,7 @@ import { argumentsForValidation, isArgumentObject, validateMcpArguments } from "
 // from the checkout and from a compiled binary alike.
 import toolCatalogMd from "./prompts/tool-catalog.md" with { type: "text" }
 import type { DecodedExecMcpArgs } from "./proto/exec-server-decode.ts"
-import { decodeAgentServerExec } from "./proto/exec-server-decode.ts"
+import { decodeAgentServerExec, execFaultText } from "./proto/exec-server-decode.ts"
 import type { CursorMcpToolWire } from "./proto/mcp-tools.ts"
 
 const BRIDGE_NAMES = new Set(["GetDynamicTools", "CallDynamicTool"])
@@ -35,6 +35,9 @@ export function resolveCursorMcpExec(
     exec: original,
     reply: { exec: original, ok: false, replyText: text },
   })
+  // The translator stops the reply when the fault permits no reply.
+  if (original.fault?.noReply) return undefined
+  if (original.fault) return reject(execFaultText(original.fault))
   if (!name) return reject("MCP tool name is required.")
   let target = tools.find(
     (t) => t.toolName === name && t.providerIdentifier === original.providerIdentifier,

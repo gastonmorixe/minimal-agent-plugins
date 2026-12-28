@@ -7,8 +7,13 @@
  */
 
 import { type CursorMcpExecRequest, decodeExecServerMcpRequest } from "./exec-mcp.ts"
+import {
+  decodeExecServerMessageBody,
+  describeServerExec,
+  type ServerExecKind,
+} from "./exec-server-decode.ts"
 import { type CursorMcpToolWire, encMcpTools } from "./mcp-tools.ts"
-import { decodeToolCallUpdate } from "./tool-call-decode.ts"
+import { type DecodedCursorMcpToolCall, decodeToolCallUpdate } from "./tool-call-decode.ts"
 import {
   concat,
   decodeFields,
@@ -21,6 +26,8 @@ import {
   fieldBytes,
   fieldString,
   fieldVarint,
+  readFields,
+  type WireDamage,
 } from "./wire.ts"
 
 /** Cursor agent mode enum (partial). */
@@ -204,8 +211,14 @@ export type CursorServerEvent = {
   kind: string
   text?: string
   rawField?: number
-  toolCall?: ReturnType<typeof decodeToolCallUpdate>
+  toolCall?: DecodedCursorMcpToolCall
   execMcp?: CursorMcpExecRequest
+  /** The kind of an exec_server_message, for each kind. */
+  exec?: ServerExecKind
+  /** Raw call id of a tool_call_* event, also when `toolCall` is not decoded. */
+  callId?: string
+  /** Why a tool call of this event cannot be decoded. No call of the event may run. */
+  fault?: string
   /** InteractionUpdate.token_delta.tokens (int32). */
   tokens?: number
   /** ConversationTokenDetails.used_tokens (uint32). */
@@ -310,6 +323,34 @@ export function decodeCheckpointTokenDetails(checkpointBody: Uint8Array): {
   return {}
 }
 
+/** A field that must be a message and is not. */
+const WRONG_TYPE: WireDamage = { reason: "a field with a wrong type" }
+
+/** A tool_call_started (2) or tool_call_completed (3) update. */
+function toolCallEvent(rawField: 2 | 3, body: Uint8Array | null): CursorServerEvent {
+  const kind = rawField === 2 ? "tool_call_started" : "tool_call_completed"
+  if (!body) return { kind, rawField, fault: WRONG_TYPE.reason }
+  const { fault, call } = decodeToolCallUpdate(body)
+  return {
+    kind,
+    rawField,
+    callId: msgTextField1(body),
+    toolCall: call,
+    ...(fault ? { fault } : {}),
+  }
+}
+
+/**
+ * An event for lost bytes that can be a tool call, or that come in a message
+ * with one (`hasCall`). Damage in a field that is known and has no tool call,
+ * for example text, gives none.
+ */
+function lostBytesEvents(damage: WireDamage | undefined, hasCall = false): CursorServerEvent[] {
+  if (!damage) return []
+  const canBeCall = damage.no === undefined || damage.no === 2 || damage.no === 3
+  return hasCall || canBeCall ? [{ kind: "damaged_message", fault: damage.reason }] : []
+}
+
 /**
  * Extract events from AgentServerMessage payloads.
  * Path: field1 interaction_update → field1 text_delta → field1 text
@@ -322,11 +363,22 @@ export function decodeCheckpointTokenDetails(checkpointBody: Uint8Array): {
  */
 export function extractServerTextEvents(payload: Uint8Array): CursorServerEvent[] {
   const events: CursorServerEvent[] = []
-  for (const f of decodeFields(payload)) {
+  const message = readFields(payload)
+  const { damage } = message
+  // With no field number, the lost bytes can be of each kind.
+  if (damage && (damage.no === undefined || message.fields.some((f) => f.no === 2))) {
+    events.push(...lostBytesEvents(damage, true))
+  }
+  for (const f of message.fields) {
     if (f.no === 1 && f.wire === 2) {
       const iu = fieldBytes(f)
       if (!iu) continue
-      for (const u of decodeFields(iu)) {
+      const updates = readFields(iu)
+      const hasCall = updates.fields.some((u) => u.no === 2 || u.no === 3)
+      const isCut = damage?.no === 1 && f === message.fields.at(-1)
+      const lost = updates.damage ?? (isCut ? { reason: damage.reason } : damage)
+      events.push(...lostBytesEvents(lost, hasCall))
+      for (const u of updates.fields) {
         const body = fieldBytes(u)
         if (u.no === 1 && body) {
           events.push({ kind: "text_delta", text: msgTextField1(body), rawField: 1 })
@@ -358,18 +410,8 @@ export function extractServerTextEvents(payload: Uint8Array): CursorServerEvent[
           events.push({ kind: "model_call_completed", rawField: 31, ...usage })
         } else if (u.no === 13) {
           events.push({ kind: "heartbeat", rawField: 13 })
-        } else if (u.no === 2 && body) {
-          events.push({
-            kind: "tool_call_started",
-            rawField: 2,
-            toolCall: decodeToolCallUpdate(body),
-          })
-        } else if (u.no === 3 && body) {
-          events.push({
-            kind: "tool_call_completed",
-            rawField: 3,
-            toolCall: decodeToolCallUpdate(body),
-          })
+        } else if (u.no === 2 || u.no === 3) {
+          events.push(toolCallEvent(u.no, body))
         } else if (u.no === 6) {
           events.push({ kind: "user_message_appended", rawField: 6 })
         } else {
@@ -379,10 +421,15 @@ export function extractServerTextEvents(payload: Uint8Array): CursorServerEvent[
     } else if (f.no === 2 && f.wire === 2) {
       const execBody = fieldBytes(f)
       if (execBody) {
+        const decoded = decodeExecServerMessageBody(execBody)
+        // This path runs no native exec, so its arguments do not matter.
+        const fault = decoded?.nativeExecFieldNo === undefined ? decoded?.fault : undefined
         events.push({
           kind: "exec_server_message",
           rawField: 2,
           execMcp: decodeExecServerMcpRequest(execBody),
+          exec: describeServerExec(execBody),
+          ...(fault ? { fault: fault.reason } : {}),
         })
       } else {
         events.push({ kind: "exec_server_message", rawField: 2 })
@@ -405,6 +452,7 @@ export function extractServerTextEvents(payload: Uint8Array): CursorServerEvent[
       // PreCompact is ExecuteHookRequest.pre_compact, not this field.
       events.push({ kind: "interaction_query", rawField: 7 })
     } else {
+      if (f.no === 1 || f.no === 2) events.push(...lostBytesEvents(WRONG_TYPE))
       events.push({ kind: `server_field_${f.no}`, rawField: f.no })
     }
   }

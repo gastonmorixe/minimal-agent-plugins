@@ -108,6 +108,8 @@ export type ConnectStreamPostOptions = {
   headers: Record<string, string>
   body: Uint8Array
   signal?: AbortSignal
+  /** Close the response, also while a read is pending. It is not an abort by the user. */
+  stop?: AbortSignal
   networkClient?: NetworkClient
 }
 
@@ -190,7 +192,7 @@ async function* connectStreamViaNetworkClient(
     await cancelResponseBody(response, `cursor AgentService/Run returned HTTP ${response.status}`)
     throw cursorHttpError(response.status, response.headers)
   }
-  yield* readResponseBody(response.body)
+  yield* readResponseBody(response.body, opts.stop)
 }
 
 /**
@@ -200,8 +202,14 @@ async function* connectStreamViaNetworkClient(
  * Always cancel in `finally` so an early `turn_ended` return from the Cursor
  * translator does not leave the h2 stream and net-dbg handle open.
  */
-async function* readResponseBody(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+async function* readResponseBody(
+  body: ReadableStream<Uint8Array>,
+  stop?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
   const reader = body.getReader()
+  // `cancel` settles a pending read as done, so the `finally` block then runs.
+  const onStop = () => void reader.cancel().catch(() => {})
+  stop?.addEventListener("abort", onStop, { once: true })
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -209,6 +217,7 @@ async function* readResponseBody(body: ReadableStream<Uint8Array>): AsyncGenerat
       if (value && value.byteLength > 0) yield value
     }
   } finally {
+    stop?.removeEventListener("abort", onStop)
     try {
       await reader.cancel()
     } catch {
@@ -237,6 +246,7 @@ async function* connectStreamViaHttp2(opts: {
   headers: Record<string, string>
   body: Uint8Array
   signal?: AbortSignal
+  stop?: AbortSignal
 }): AsyncGenerator<Uint8Array> {
   const http2 = await import("node:http2")
   const url = new URL(opts.url)
@@ -301,6 +311,10 @@ async function* connectStreamViaHttp2(opts: {
       err = e
       ended = true
       wake()
+    })
+
+    opts.stop?.addEventListener("abort", () => stream.close(http2.constants.NGHTTP2_CANCEL), {
+      once: true,
     })
 
     stream.end(Buffer.from(opts.body))

@@ -102,7 +102,11 @@ import type {
 import type { NetworkRequestInput, NetworkResponse } from "@minimal-agent/core/plugin-api/net/types"
 import type { ModelView } from "@minimal-agent/core/plugin-api/types/host-capabilities"
 import { abortableSleep } from "@minimal-agent/core/plugin-api/utils/retry"
-import { SSE_DONE } from "@minimal-agent/core/plugin-api/utils/sse-parser"
+import {
+  SSE_DONE,
+  SSE_FRAME_LOST,
+  type SseEnd,
+} from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { readGenericEndpointConfig } from "./config.ts"
 import { PRICING_GENERIC_ENDPOINT } from "./pricing.ts"
@@ -393,7 +397,7 @@ export async function* translateDeltaStream(
   )
 
   /** All chunks of the reply, also those that come after REPLY_END. */
-  async function* replyChunks(): AsyncGenerator<OpenAIChatChunk, typeof SSE_DONE | undefined> {
+  async function* replyChunks(): AsyncGenerator<OpenAIChatChunk, SseEnd> {
     let step = await frames.next()
     for (; !step.done; step = await frames.next()) {
       if (step.value === REPLY_END) {
@@ -422,7 +426,8 @@ export async function* translateDeltaStream(
     if (close) yield close
     // `delta.done` is the end mark here, as `[DONE]` is on a plain Chat stream.
     // A malformed frame can hold a part of a call, so the mark does not count.
-    return deltaDone && !malformed ? SSE_DONE : undefined
+    if (malformed) return SSE_FRAME_LOST
+    return deltaDone ? SSE_DONE : undefined
   }
 
   try {
@@ -455,7 +460,9 @@ export async function* translateDeltaStream(
         }
         // After `message_stop`, send it again only when late chunks changed it,
         // or when the calls stopped at `delta.done` with no `finish_reason`.
-        if (early && !tail.changed && event.stopReason === early.stopReason) continue
+        // A lost frame also counts: no call of the reply may run then.
+        const same = !tail.changed && event.stopReason === early?.stopReason
+        if (early && same && !event.lostToolData) continue
       }
       if (event.type === "message_stop" && early) continue
       yield event

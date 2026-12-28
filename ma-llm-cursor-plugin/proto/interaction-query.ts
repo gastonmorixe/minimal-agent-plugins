@@ -26,14 +26,15 @@
  * @module llm/providers/cursor/proto/interaction-query
  */
 
+import { readRequestId } from "./request-id.ts"
 import {
   concat,
-  decodeFields,
   encMsg,
   encString,
   encVarintField,
   fieldBytes,
-  fieldVarint,
+  readEnvelope,
+  readFields,
 } from "./wire.ts"
 
 /** AgentServerMessage.interaction_query field number. */
@@ -56,17 +57,16 @@ export type DecodedInteractionQuery = {
 
 /**
  * Decode `AgentServerMessage.interaction_query` from one Connect payload.
- * Returns undefined when the payload has no interaction_query.
+ * Returns undefined when the payload has no interaction_query, or a damaged id.
  */
 export function decodeInteractionQuery(payload: Uint8Array): DecodedInteractionQuery | undefined {
-  const outer = decodeFields(payload).find((f) => f.no === AGENT_SERVER_INTERACTION_QUERY_FIELD)
+  const outer = readEnvelope(payload, AGENT_SERVER_INTERACTION_QUERY_FIELD)
   if (!outer) return undefined
   const body = fieldBytes(outer)
   if (!body) return undefined
-  const fields = decodeFields(body)
-  const idField = fields.find((f) => f.no === 1)
-  const id = idField ? (fieldVarint(idField) ?? 0) : 0
-  const queryField = fields.find((f) => KNOWN_QUERY_FIELDS.has(f.no))?.no ?? 0
+  const id = readRequestId(body)
+  if (id === undefined) return undefined
+  const queryField = readFields(body).fields.find((f) => KNOWN_QUERY_FIELDS.has(f.no))?.no ?? 0
   return { id, queryField }
 }
 

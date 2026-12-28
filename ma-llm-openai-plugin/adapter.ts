@@ -74,6 +74,45 @@ import {
 } from "./wire-constants.ts"
 
 /**
+ * The translator stops at the first terminal event. Hold that event until
+ * parseSse sees EOF, [DONE], an abort or the end of its bounded grace.
+ * Discard later events, even errors. A failure before the terminal goes
+ * straight to the translator.
+ */
+async function* parseResponses(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  markFrameLost: () => void,
+): AsyncIterable<OpenAIResponsesEvent> {
+  let terminal: OpenAIResponsesEvent | undefined
+  let deadline = 0
+  for await (const event of parseSse<OpenAIResponsesEvent>(body, {
+    signal,
+    stopAfter: responsesReplyComplete,
+    stopGraceMs: CHAT_REPLY_GRACE_MS,
+    onMalformed({ afterStop }) {
+      if (!afterStop) markFrameLost()
+    },
+  })) {
+    if (terminal) {
+      // The parser allows late reads for usage. Responses already has it.
+      if (signal?.aborted || performance.now() >= deadline) break
+      continue
+    }
+    if (event.type === "response.completed" || event.type === "response.incomplete") {
+      terminal = event
+      deadline = performance.now() + CHAT_REPLY_GRACE_MS
+    } else {
+      yield event
+    }
+  }
+  if (terminal) {
+    signal?.throwIfAborted()
+    yield terminal
+  }
+}
+
+/**
  * OpenAI adapter (Chat Completions + Responses). Singleton; register
  * once at module load via {@link bootstrapOpenAI}.
  */
@@ -223,17 +262,14 @@ export const openaiAdapter: ProviderAdapter &
       if (!response.body) {
         throw new Error("OpenAI Responses API: empty response body for stream")
       }
+      let frameLost = false
+      const events = parseResponses(response.body, req.signal, () => {
+        frameLost = true
+      })
       // The strip runs on canonical events, after the network client handed
       // the raw bytes to its observers. The net-dbg capture keeps the markers.
       yield* stripCitationMarkers(
-        translateOpenAIResponsesStream(
-          parseSse<OpenAIResponsesEvent>(response.body, {
-            signal: req.signal,
-            stopAfter: responsesReplyComplete,
-            stopGraceMs: CHAT_REPLY_GRACE_MS,
-          }),
-          strictToolSchemas(req.tools ?? []),
-        ),
+        translateOpenAIResponsesStream(events, strictToolSchemas(req.tools ?? []), () => frameLost),
       )
       return
     }

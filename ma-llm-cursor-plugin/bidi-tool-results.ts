@@ -71,6 +71,19 @@ export function extractTrailingFollowUpUserText(messages: CanonicalMessage[]): s
   return joined.length > 0 ? joined : null
 }
 
+/**
+ * True when the user stopped the turn that made the trailing tool results.
+ * Core then puts a marked text after them (`MARKER_KIND.turnAborted`). A queued
+ * follow-up of a turn that still runs has no mark.
+ */
+export function trailingToolTurnWasAborted(messages: CanonicalMessage[]): boolean {
+  const last = messages.at(-1)
+  return (
+    last?.role === "user" &&
+    last.content.some((block) => block.type === "text" && block.sideband?.kind === "turn-aborted")
+  )
+}
+
 /** The kind of the Task board node. The strip step keeps its data as an OK line. */
 const TASKS_KIND = "tasks"
 

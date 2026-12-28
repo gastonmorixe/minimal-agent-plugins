@@ -1,0 +1,141 @@
+{
+  "path": "unary (MA_CURSOR_BIDI=0)",
+  "note": "t = ms after the request. ids are placeholders that keep equality.",
+  "requests": [
+    {
+      "request": 1,
+      "bytes": 1193,
+      "timeline": [
+        {
+          "t": 0,
+          "ev": "request"
+        },
+        {
+          "t": 827,
+          "ev": "headers",
+          "status": 200
+        },
+        {
+          "t": 2261,
+          "ev": "end",
+          "bytes": 1193
+        }
+      ],
+      "events": [
+        {
+          "t": 829,
+          "event": "heartbeat"
+        },
+        {
+          "t": 1778,
+          "event": "thinking_delta",
+          "chars": 3
+        },
+        {
+          "t": 1778,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1778,
+          "event": "server_field_8"
+        },
+        {
+          "t": 1823,
+          "event": "thinking_delta",
+          "chars": 5
+        },
+        {
+          "t": 1823,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1823,
+          "event": "token_delta"
+        },
+        {
+          "t": 1911,
+          "event": "thinking_delta",
+          "chars": 6
+        },
+        {
+          "t": 1911,
+          "event": "interaction_25"
+        },
+        {
+          "t": 1912,
+          "event": "token_delta"
+        },
+        {
+          "t": 2231,
+          "event": "thinking_delta",
+          "chars": 140
+        },
+        {
+          "t": 2231,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2233,
+          "event": "token_delta"
+        },
+        {
+          "t": 2233,
+          "event": "interaction_5"
+        },
+        {
+          "t": 2233,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2233,
+          "event": "interaction_7"
+        },
+        {
+          "t": 2233,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2233,
+          "event": "token_delta"
+        },
+        {
+          "t": 2233,
+          "event": "tool_call_started",
+          "id": "call_1",
+          "tool": null,
+          "oneof": null,
+          "input": null,
+          "unknownOneofFields": [44, 57, 59],
+          "pluginDecodes": false
+        },
+        {
+          "t": 2233,
+          "event": "interaction_25"
+        },
+        {
+          "t": 2233,
+          "event": "exec_server_message",
+          "execFields": [19, 36, 55],
+          "name": "mcp_state_exec_args",
+          "execNumericId": 0
+        },
+        {
+          "t": 2237,
+          "event": "interaction_27"
+        },
+        {
+          "t": 2258,
+          "event": "interaction_17"
+        },
+        {
+          "t": 2258,
+          "event": "end_stream",
+          "error": {
+            "code": "canceled",
+            "message": "cursor connect end-stream: canceled: KV stream closed"
+          }
+        }
+      ]
+    }
+  ]
+}

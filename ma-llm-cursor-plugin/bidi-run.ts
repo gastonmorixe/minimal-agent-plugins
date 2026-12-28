@@ -17,7 +17,16 @@ import {
   extractTrailingToolResults,
   requestHasToolResultContinuation,
   toolResultToWireText,
+  trailingToolTurnWasAborted,
 } from "./bidi-tool-results.ts"
+import {
+  type CursorTurn,
+  cursorTurnFor,
+  type ExecResult,
+  endCursorTurn,
+  newCursorTurn,
+  watchCursorTurn,
+} from "./bidi-turn.ts"
 import { openCursorBidiWire } from "./connect/bidi-wire.ts"
 import {
   clearCursorCarryState,
@@ -27,8 +36,10 @@ import {
 import {
   type CursorBidiSession,
   clearCursorBidiSession,
+  closeCursorBidiTurn,
   getCursorBidiSession,
   setCursorBidiSession,
+  turnAbortError,
 } from "./cursor-bidi-session.ts"
 import { buildCursorToolWirePolicy, cursorToolsEnabledOnWire } from "./cursor-tool-policy.ts"
 import type { ModelView } from "./lib/host-types.ts"
@@ -50,6 +61,8 @@ import {
   encodeAgentClientMcpStateResult,
 } from "./proto/exec-mcp-state.ts"
 import {
+  type DecodedExecMcpArgs,
+  decodeAgentServerExec,
   decodeAgentServerExecId,
   decodeAgentServerMessage,
   findUnsupportedExec,
@@ -60,14 +73,20 @@ import {
   decodeKvServerMessage,
   encodeAgentClientMessageKvReply,
 } from "./proto/kv.ts"
+import { hasCutRequest, hasDamagedRequestId } from "./proto/request-id.ts"
 import { resolveCursorWireAgentMode } from "./request-body.ts"
-import { CursorBidiEnvelopeTranslator } from "./response-stream-bidi.ts"
+import { CursorBidiEnvelopeTranslator, damagedRequestError } from "./response-stream-bidi.ts"
 
 export type CursorBidiRunOpts = {
   url: string
   headers: Record<string, string>
   initialRunBody: Uint8Array
   signal?: AbortSignal
+  /**
+   * The signal of the whole turn (`RunContext.turnSignal`). `signal` is for one
+   * attempt and does not abort while a tool runs. Absent with an older core.
+   */
+  turnSignal?: AbortSignal
   sessionId: string
   modelId: string
   networkClient: NetworkClient
@@ -134,6 +153,54 @@ function writeAck(session: CursorBidiSession, payload: Uint8Array): void {
   session.wire.writeProto(payload)
 }
 
+/** The frames that answer an exec: its result, then `stream_close`. */
+function execResultFrames(
+  exec: Pick<DecodedExecMcpArgs, "id" | "nativeExecFieldNo">,
+  result: ExecResult,
+): Uint8Array[] {
+  const resultOpts = {
+    id: exec.id,
+    // Cursor's own client only sets ExecClientMessage.id + result oneof
+    // (not exec_id field 15). Sending exec_id can break correlation.
+    execId: "",
+    resultText: result.text,
+    isError: result.isError,
+    nativeExecFieldNo: exec.nativeExecFieldNo,
+  }
+  // shell_stream_args → multiple ShellStream events; everything else → one result.
+  const payloads =
+    exec.nativeExecFieldNo === 14
+      ? encodeShellStreamExecFrames(resultOpts)
+      : [encodeAgentClientMessageExecResult(resultOpts)]
+  return [...payloads, encodeAgentClientMessageExecStreamClose(exec.id)]
+}
+
+/**
+ * Why the open wire cannot take the tool results of `req`, or `undefined` when
+ * it can. A new Run then gets the full history, and calls that still wait on
+ * the old wire do not run.
+ */
+function staleSessionReason(session: CursorBidiSession, hasResult: boolean): string | undefined {
+  if (!session.pendingExec) return "no-pending-exec"
+  if (session.wire.isClosed()) return "wire-closed"
+  if (!hasResult) return "result-of-other-call"
+  return undefined
+}
+
+/** The result that the host gave for the pending exec, or `undefined`. */
+function pendingResult(
+  req: CanonicalRequest,
+  session: CursorBidiSession,
+  sideband: SidebandApi | undefined,
+): ExecResult | undefined {
+  const pending = session.pendingExec
+  const match =
+    pending &&
+    extractTrailingToolResults(req.messages).find((r) => r.toolUseId === pending.toolCallId)
+  if (!match) return undefined
+  return { text: toolResultToWireText(match, sideband), isError: Boolean(match.isError) }
+}
+
 /**
  * Session key for a Run. Tool-less side calls (compaction, titles, summaries)
  * never pend an exec or continue, so each one gets a unique key: it never
@@ -144,8 +211,19 @@ function bidiSessionKeyFor(req: CanonicalRequest, sessionId: string): string {
   return cursorToolsEnabledOnWire(req) ? base : `${base}:notools:${crypto.randomUUID()}`
 }
 
+/** The class that an adapter put on an error, if it did. */
+const errorClassOf = (error: unknown): unknown =>
+  (error as { errorClass?: unknown } | null | undefined)?.errorClass
+
+/** True when the user stopped the turn, or the host stopped this attempt. */
+const isAborted = (opts: CursorBidiRunOpts, turn: CursorTurn): boolean =>
+  Boolean(opts.signal?.aborted || turn.signal?.aborted)
+
 /**
  * Run Cursor AgentService/Run with bidi tool-result write when tools are enabled.
+ *
+ * This function owns the state of the turn. The state stays while core can send
+ * the request again, and goes when the turn ends.
  */
 export async function* runCursorBidi(
   req: CanonicalRequest,
@@ -155,13 +233,86 @@ export async function* runCursorBidi(
   // Every later use (continue, read loop, clear) keys on opts.sessionId.
   const opts = { ...runOpts, sessionId: bidiSessionKeyFor(req, runOpts.sessionId) }
   const sessionKey = opts.sessionId
+  const { turnSignal } = opts
+  if (turnSignal?.aborted) throw turnAbortError()
+  const continues = requestHasToolResultContinuation(req)
+  const stopTurn = (stopped: CursorTurn) => {
+    endCursorTurn(sessionKey, stopped)
+    closeCursorBidiTurn(sessionKey, stopped)
+  }
+  let open = getCursorBidiSession(sessionKey)?.turn
+  // The turn signal closed the session already. Only a core with no signal
+  // needs the text mark.
+  if (open && !turnSignal && continues && trailingToolTurnWasAborted(req.messages)) {
+    cursorBidiLog("run.previous-turn-aborted", { sessionKey })
+    stopTurn(open)
+    open = undefined
+  }
+  const withTools = cursorToolsEnabledOnWire(req)
+  const turn = withTools
+    ? cursorTurnFor(sessionKey, turnSignal, continues, open)
+    : newCursorTurn(turnSignal)
+  if (open && open !== turn) endCursorTurn(sessionKey, open)
+  if (withTools) watchCursorTurn(turn, () => stopTurn(turn))
+  const attempt = ++turn.attempt
+
+  let sawText = false
+  let next: "ended" | "retry" | "unknown" = "unknown"
+  /** What core does after a fault: `errorClass` is the class on the error. */
+  const afterFault = (errorClass: unknown, retryable: boolean) => {
+    // Core recovers first, and can then retry or stop. It does not tell which.
+    if (errorClass === "recoverable") return "unknown"
+    return retryable ? "retry" : "ended"
+  }
+  try {
+    for await (const event of attemptCursorBidi(req, opts, turn, continues)) {
+      if (event.type === "text_delta" && event.text) sawText = true
+      if (event.type === "stream_error" && !isAborted(opts, turn)) {
+        next = afterFault(errorClassOf(event.cause), event.retryable)
+        // Core keeps partial text and goes on or stops, with no retry.
+        if (sawText && event.upstreamType === "stream_closed_without_terminal") next = "unknown"
+        yield event
+        return
+      }
+      yield event
+    }
+    if (!isAborted(opts, turn) && !getCursorBidiSession(sessionKey)) next = "ended"
+  } catch (err) {
+    const errorClass = errorClassOf(err)
+    if (!isAborted(opts, turn)) next = afterFault(errorClass, errorClass !== "permanent")
+    throw err
+  } finally {
+    // The host stopped the attempt, not the turn (its watchdog): it retries.
+    if (opts.signal?.aborted) next = "retry"
+    // The tool allowlist self-heal starts a new attempt before this one closes.
+    if (turn.attempt === attempt) {
+      if (next === "ended") endCursorTurn(sessionKey, turn)
+      // The listener stays while a tool runs, and while core waits for a retry.
+      else if (next === "unknown" && !getCursorBidiSession(sessionKey)) turn.unwatch?.()
+    }
+  }
+}
+
+/** One attempt: continue on the open wire, or open a new Run. */
+async function* attemptCursorBidi(
+  req: CanonicalRequest,
+  opts: CursorBidiRunOpts,
+  turn: CursorTurn,
+  continues: boolean,
+): AsyncGenerator<CanonicalEvent> {
+  const sessionKey = opts.sessionId
   const existing = getCursorBidiSession(sessionKey)
 
-  if (existing && requestHasToolResultContinuation(req)) {
-    if (existing.pendingExec && !existing.wire.isClosed()) {
+  if (existing && continues) {
+    const result = pendingResult(req, existing, opts.sideband)
+    // Also when the wire closed: the tool ran, so it must not run again.
+    if (result) existing.translator.recordResult(result)
+    const stale = staleSessionReason(existing, result !== undefined)
+    if (!stale && result) {
       cursorBidiLog("run.continue", { sessionKey })
       try {
-        yield* continueBidiSession(req, existing, opts)
+        existing.turn = turn
+        yield* continueBidiSession(req, existing, opts, result)
         return
       } catch (err) {
         // A terminal event can race this check. Do not leave a dead session
@@ -169,12 +320,12 @@ export async function* runCursorBidi(
         // the same closed wire until the process is restarted.
         clearCursorBidiSession(sessionKey, existing)
         throw err
+      } finally {
+        // As below: the host can stop reading at an error event.
+        if (!existing.pendingExec) clearCursorBidiSession(sessionKey, existing)
       }
     }
-    cursorBidiLog("run.continue-fresh-wire", {
-      sessionKey,
-      reason: existing.pendingExec ? "wire-closed" : "no-pending-exec",
-    })
+    cursorBidiLog("run.continue-fresh-wire", { sessionKey, reason: stale })
     clearCursorBidiSession(sessionKey, existing)
   } else if (existing) {
     clearCursorBidiSession(sessionKey)
@@ -188,6 +339,10 @@ export async function* runCursorBidi(
     signal: opts.signal,
     networkClient: opts.networkClient,
   })
+  if (turn.signal?.aborted) {
+    wire.close()
+    throw turnAbortError()
+  }
 
   const conversationId = crypto.randomUUID()
   const envelopeGen = wire.envelopes(opts.signal)
@@ -201,18 +356,20 @@ export async function* runCursorBidi(
       if (!resolved || resolved.reply) return undefined
       return resolved.exec
     },
+    turnCalls: turn.calls,
   })
   const session: CursorBidiSession = {
     wire,
     envelopeGen,
     translator,
     conversationId,
+    turn,
     pendingExec: null,
     blobStore: new Map(opts.carryBlobs ?? []),
     mcpTools,
     // Tool-less side calls (compaction, titles) never touch the carry state.
     carry: cursorToolsEnabledOnWire(req)
-      ? { hostSessionId: runOpts.sessionId || "default", messages: req.messages }
+      ? { hostSessionId: sessionKey || "default", messages: req.messages }
       : undefined,
   }
   setCursorBidiSession(sessionKey, session)
@@ -232,63 +389,23 @@ async function* continueBidiSession(
   req: CanonicalRequest,
   session: CursorBidiSession,
   opts: CursorBidiRunOpts,
+  result: ExecResult,
 ): AsyncGenerator<CanonicalEvent> {
   const pending = session.pendingExec
-  if (!pending) {
-    cursorBidiLog("continue.no-pending-exec", { sessionId: opts.sessionId })
-    clearCursorBidiSession(opts.sessionId)
-    yield {
-      type: "stream_error",
-      retryable: false,
-      category: "api",
-      cause: new Error("cursor bidi: tool results received but no pending exec"),
-    }
-    return
-  }
-
-  const results = extractTrailingToolResults(req.messages)
-  const match =
-    results.find((r) => r.toolUseId === pending.toolCallId) ?? results[results.length - 1]
+  // `staleSessionReason` checked this. No `await` is between the two.
+  if (!pending) throw new Error("cursor bidi: tool results received but no pending exec")
   cursorBidiLog("continue.pending", {
     execId: pending.execId,
     execNumericId: pending.id,
     toolCallId: pending.toolCallId,
     toolName: pending.toolName,
-    matchedToolUseId: match?.toolUseId,
   })
-  if (!match) {
-    clearCursorBidiSession(opts.sessionId)
-    yield {
-      type: "stream_error",
-      retryable: false,
-      category: "api",
-      cause: new Error("cursor bidi: no matching tool_result for pending exec"),
-    }
-    return
-  }
-
-  const resultText = toolResultToWireText(match, opts.sideband)
-  const resultOpts = {
-    id: pending.id,
-    // Cursor's own client only sets ExecClientMessage.id + result oneof
-    // (not exec_id field 15). Sending exec_id can break correlation.
-    execId: "",
-    resultText,
-    isError: Boolean(match.isError),
-    nativeExecFieldNo: pending.nativeExecFieldNo,
-  }
-  // shell_stream_args → multiple ShellStream events; everything else → one result.
-  const payloads =
-    pending.nativeExecFieldNo === 14
-      ? encodeShellStreamExecFrames(resultOpts)
-      : [encodeAgentClientMessageExecResult(resultOpts)]
-  const streamClose = encodeAgentClientMessageExecStreamClose(pending.id)
+  const frames = execResultFrames(pending, result)
   cursorBidiLog("continue.write-mcp-result", {
-    frameCount: payloads.length,
+    frameCount: frames.length,
     nativeExecFieldNo: pending.nativeExecFieldNo ?? null,
-    mcpResultBytes: payloads.reduce((n, p) => n + p.length, 0),
-    streamCloseBytes: streamClose.length,
-    resultPreview: resultText.slice(0, 120),
+    bytes: frames.reduce((n, p) => n + p.length, 0),
+    resultPreview: result.text.slice(0, 120),
   })
 
   // Host drained a mid-turn user prompt into this continuation (tool_results +
@@ -313,8 +430,7 @@ async function* continueBidiSession(
 
   // The wire now answers this longer transcript (tool result + any follow-up).
   if (session.carry) session.carry.messages = req.messages
-  for (const payload of payloads) session.wire.writeProto(payload)
-  session.wire.writeProto(streamClose)
+  for (const frame of frames) session.wire.writeProto(frame)
   session.pendingExec = null
   session.translator.clearAfterMcpReply()
 
@@ -338,6 +454,17 @@ export function cursorBidiContinueIdleMs(env: NodeJS.ProcessEnv = process.env): 
   const n = Number(raw)
   if (!Number.isFinite(n) || n < 0) return CURSOR_BIDI_CONTINUE_IDLE_DEFAULT_MS
   return n
+}
+
+/** End the reply with `error` and close the connection. */
+function* stopReply(
+  sessionKey: string,
+  session: CursorBidiSession,
+  error: CanonicalEvent,
+): Generator<CanonicalEvent> {
+  dropCarry(session)
+  clearCursorBidiSession(sessionKey, session)
+  yield error
 }
 
 const IDLE_TIMEOUT = Symbol("cursor-bidi-idle-timeout")
@@ -372,8 +499,9 @@ async function raceIdle<T>(
 async function* readBidiUntilPauseOrEnd(
   session: CursorBidiSession,
   opts: CursorBidiRunOpts,
-  idleGuardMs = 0,
+  initialIdleGuardMs = 0,
 ): AsyncGenerator<CanonicalEvent> {
+  let idleGuardMs = initialIdleGuardMs
   let lastProgressAt = Date.now()
   const sessionKey = opts.sessionId || "default"
 
@@ -421,7 +549,7 @@ async function* readBidiUntilPauseOrEnd(
           // host would surface this error instead of retrying with a fresh Run.
           upstreamType: "stream_idle",
           cause: new Error(
-            `cursor bidi: no progress for ${Math.round(idleGuardMs / 1000)}s after the tool result was sent`,
+            `cursor bidi: no progress for ${Math.round(idleGuardMs / 1000)}s after the tool result was sent.`,
           ),
         }
         return
@@ -435,12 +563,14 @@ async function* readBidiUntilPauseOrEnd(
         payloadBytes: next.done ? 0 : next.value.payload.length,
         endStream: next.done ? false : next.value.endStream,
       })
-      if (next.done) {
-        cursorBidiLog("read.envelope-done")
+      // After an abort, frames can still be in the queue. Do not read them.
+      const aborted = isAborted(opts, session.turn)
+      if (next.done || aborted) {
+        cursorBidiLog("read.envelope-done", { aborted })
         // finishOnClose: zero-content stream is an error (usage cap), not silence.
         // A close without turn_ended is not a clean end: do not trust the state.
         dropCarry(session)
-        for (const event of session.translator.finishOnClose()) {
+        for (const event of session.translator.finishOnClose(aborted)) {
           cursorBidiLog("read.event", { type: event.type })
           yield event
         }
@@ -453,7 +583,20 @@ async function* readBidiUntilPauseOrEnd(
         if (checkpoint) session.carry.checkpoint = checkpoint
       }
 
-      const kv = decodeKvServerMessage(next.value.payload)
+      // The strict decode comes first. A request with a fault skips each fast
+      // path below, because those can read a wrong exec number from it. The
+      // translator then answers it or stops the reply.
+      const { payload } = next.value
+      const isDamaged = decodeAgentServerExec(payload)?.fault !== undefined
+
+      // A KV request and an interaction query are not execs: check their id here.
+      if (!isDamaged && hasDamagedRequestId(payload)) {
+        cursorBidiLog("read.damaged-request-id")
+        yield* stopReply(sessionKey, session, damagedRequestError("a request with a damaged id"))
+        return
+      }
+
+      const kv = isDamaged ? undefined : decodeKvServerMessage(payload)
       if (kv) {
         cursorBidiLog("read.kv", {
           kind: kv.kind,
@@ -466,7 +609,7 @@ async function* readBidiUntilPauseOrEnd(
 
       // interaction_query (#7): the server waits for interaction_response (#6).
       // MA has no approval UI for Cursor-native flows, so reject instead of hanging.
-      const query = decodeInteractionQuery(next.value.payload)
+      const query = isDamaged ? undefined : decodeInteractionQuery(payload)
       if (query) {
         cursorBidiLog("read.interaction-query", { id: query.id, queryField: query.queryField })
         writeAck(session, encodeInteractionRejection(query))
@@ -476,7 +619,7 @@ async function* readBidiUntilPauseOrEnd(
       // mcp_state_exec_args (exec #36): the server asks which MCP servers and
       // tools the client has before it exposes them to the model. Unanswered,
       // the turn hangs and the model never sees MA tools.
-      const mcpState = decodeAgentServerMcpState(next.value.payload)
+      const mcpState = isDamaged ? undefined : decodeAgentServerMcpState(payload)
       if (mcpState) {
         cursorBidiLog("read.mcp-state", {
           id: mcpState.id,
@@ -484,6 +627,11 @@ async function* readBidiUntilPauseOrEnd(
           kickOnly: mcpState.kickOnly,
           toolCount: session.mcpTools?.length ?? 0,
         })
+        const taken = session.translator.noteOtherExec(mcpState.id, payload)
+        if (taken) {
+          yield* stopReply(sessionKey, session, taken)
+          return
+        }
         writeAck(
           session,
           encodeAgentClientMcpStateResult(
@@ -499,14 +647,19 @@ async function* readBidiUntilPauseOrEnd(
       // Any other exec MA cannot answer: reply like the official CLI does with
       // no handler (throw, then stream_close). Unanswered, the server waits
       // forever and heartbeats keep the stream open.
-      const unsupported = findUnsupportedExec(next.value.payload)
+      const unsupported = isDamaged ? undefined : findUnsupportedExec(payload)
       if (unsupported) {
-        const execId = decodeAgentServerExecId(next.value.payload)
+        const execId = decodeAgentServerExecId(payload)
         cursorBidiLog("read.exec-unsupported", {
           id: execId,
           fieldNo: unsupported.fieldNo,
           name: unsupported.name,
         })
+        const taken = session.translator.noteOtherExec(execId, payload)
+        if (taken) {
+          yield* stopReply(sessionKey, session, taken)
+          return
+        }
         writeAck(
           session,
           encodeAgentClientMessageExecThrow(
@@ -521,7 +674,9 @@ async function* readBidiUntilPauseOrEnd(
       // MCP bridge / schema gate. GetDynamicTools and invalid CallDynamicTool
       // get a wire reply here. Valid CallDynamicTool unwraps for the translator
       // via resolveExecMcp. Assistant prose is never executed.
-      const mcpResolved = resolveCursorMcpExec(next.value.payload, session.mcpTools ?? [])
+      const mcpResolved = isDamaged
+        ? undefined
+        : resolveCursorMcpExec(payload, session.mcpTools ?? [])
       if (mcpResolved?.reply) {
         const { exec, replyText, ok } = mcpResolved.reply
         cursorBidiLog("read.exec-mcp-bridge", {
@@ -529,6 +684,11 @@ async function* readBidiUntilPauseOrEnd(
           toolName: exec.maToolName ?? exec.toolName,
           ok,
         })
+        const taken = session.translator.noteOtherExec(exec.id, payload)
+        if (taken) {
+          yield* stopReply(sessionKey, session, taken)
+          return
+        }
         writeAck(
           session,
           encodeAgentClientMessageExecResult({
@@ -542,7 +702,23 @@ async function* readBidiUntilPauseOrEnd(
         continue
       }
 
-      const { events, streamEnded, pauseForToolUse } = session.translator.push(next.value)
+      // Nobody answered this request, and it has lost bytes. The translator
+      // reports only a damaged tool call.
+      if (!isDamaged && hasCutRequest(payload)) {
+        cursorBidiLog("read.cut-request")
+        yield* stopReply(sessionKey, session, damagedRequestError("a request that is not complete"))
+        return
+      }
+
+      const { events, streamEnded, pauseForToolUse, reply } = session.translator.push(next.value)
+      if (reply) {
+        for (const frame of execResultFrames(reply.exec, reply.result)) writeAck(session, frame)
+        // The server must go on now, as after a result from the host.
+        session.translator.noteResultSent()
+        idleGuardMs = cursorBidiContinueIdleMs()
+        lastProgressAt = Date.now()
+        continue
+      }
       cursorBidiLog("read.translated", {
         eventCount: events.length,
         streamEnded,
@@ -552,6 +728,13 @@ async function* readBidiUntilPauseOrEnd(
       let sawStreamError = false
       let sawToolUseDelta = false
       for (const event of events) {
+        // One frame can have the end of the text and a tool call, and the user
+        // can stop between the two events.
+        if (isAborted(opts, session.turn)) {
+          dropCarry(session)
+          clearCursorBidiSession(sessionKey, session)
+          return
+        }
         cursorBidiLog("read.event", { type: event.type })
         if (event.type === "stream_error") {
           sawStreamError = true

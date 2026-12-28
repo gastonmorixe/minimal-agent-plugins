@@ -34,10 +34,13 @@
  * @module llm/providers/openai/responses/response-stream
  */
 
+import { createHash } from "node:crypto"
+
 import type {
   CanonicalEvent,
   CanonicalUsage,
   StopReason,
+  ToolInputSource,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import { classifyUpstreamError, tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
 import {
@@ -74,7 +77,7 @@ interface OutputItemAdded extends OpenAIResponsesEventBase {
   output_index: number
   item: {
     type: "message" | "function_call" | "reasoning"
-    status?: string
+    status?: string | null
     id?: string
     role?: string
     call_id?: string
@@ -85,7 +88,7 @@ interface OutputItemAdded extends OpenAIResponsesEventBase {
 
 interface OutputItemDone extends OpenAIResponsesEventBase {
   type: "response.output_item.done"
-  output_index: number
+  output_index?: number
   item: OutputItemAdded["item"]
 }
 
@@ -129,17 +132,18 @@ interface RefusalDelta extends OpenAIResponsesEventBase {
   delta: string
 }
 
-interface FunctionCallArgumentsDelta extends OpenAIResponsesEventBase {
+interface ArgumentTarget {
+  output_index?: number
+  item_id?: string
+}
+
+interface FunctionCallArgumentsDelta extends ArgumentTarget {
   type: "response.function_call_arguments.delta"
-  output_index: number
-  item_id: string
   delta: string
 }
 
-interface FunctionCallArgumentsDone extends OpenAIResponsesEventBase {
+interface FunctionCallArgumentsDone extends ArgumentTarget {
   type: "response.function_call_arguments.done"
-  output_index: number
-  item_id: string
   arguments: string
 }
 
@@ -222,6 +226,28 @@ interface OpenAIResponsesUsage {
 // Translator
 // ---------------------------------------------------------------------------
 
+interface FunctionCall {
+  index: number
+  output_index: number
+  item: OutputItemAdded["item"]
+  open: boolean
+  learnedId?: boolean
+  argumentAlias?: string
+  strict: boolean
+  args: string
+  emptyDeltas?: number
+  sawArgsDone?: boolean
+  finalArgs?: string
+  inputDigest?: string
+  implicitEmpty?: boolean
+  guard?: ToolArgScanner
+  discarded: { item?: ToolArgScanner; arguments?: ToolArgScanner }
+}
+
+// Empty deltas are normal at the start of each call in a large batch.
+const MAX_EMPTY_DELTAS_PER_CALL = 1024
+const MAX_DISCARDED_EVENTS = 1024
+
 /**
  * Yield canonical events from a stream of Responses API events.
  *
@@ -240,30 +266,30 @@ export async function* translateOpenAIResponsesStream(
    * call drops those nulls (see `strict-tools.ts`).
    */
   strictSchemas: ReadonlyMap<string, unknown> = new Map(),
+  /** True if the adapter lost a frame before the terminal event. */
+  frameLost?: () => boolean,
 ): AsyncIterable<CanonicalEvent> {
-  /** Tool name of each open function-call block, by its key. */
-  const functionNames = new Map<string, string>()
-  /**
-   * Argument text by call, for providers that omit it on `output_item.done`.
-   * Only strict calls hold back deltas until the optional nulls are removed.
-   */
-  const collectedArgs = new Map<string, string>()
-  /**
-   * One tool-argument guard per open STRICT call, by its key. The core
-   * assembler guards each delta it gets, but a strict call sends no delta
-   * until `output_item.done`. A runaway that never ends never reaches it.
-   * The guard takes the per-tool limits of core, so `Write` and `Edit` get
-   * the same byte cap here as in the assembler.
-   */
-  const strictGuards = new Map<string, ToolArgScanner>()
-  const strictGuard = (key: string): ToolArgScanner => {
-    let guard = strictGuards.get(key)
-    if (!guard) {
-      const tool = functionNames.get(key) ?? "unknown"
-      guard = createToolArgGuard({ tool, ...toolArgLimitsFor(tool) })
-      strictGuards.set(key, guard)
+  const calls: FunctionCall[] = []
+  // An argument or final item can be the only evidence of a lost opening item.
+  let sawCallEvent = false
+  const newGuard = (tool: string) => createToolArgGuard({ tool, ...toolArgLimitsFor(tool) })
+  let strayGuard: ToolArgScanner | undefined
+  let extraEvents = 0
+  // The assembler never sees these events. Count empty ones and scan each
+  // kind separately so a normal item echo does not double the argument size.
+  const discard = (kind: keyof FunctionCall["discarded"], owners: FunctionCall[], text = "") => {
+    if (++extraEvents > MAX_DISCARDED_EVENTS) return true
+    if (!text) return false
+    if (!owners.length) {
+      strayGuard ??= newGuard("unknown")
+      return !!strayGuard.push(text)
     }
-    return guard
+    // For several possible closed calls, use the largest tool limit.
+    const trips = owners.map((call) => {
+      const guard = (call.discarded[kind] ??= newGuard(call.item.name ?? "unknown"))
+      return guard.push(text)
+    })
+    return !trips.includes(null)
   }
   let messageStartEmitted = false
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
@@ -272,20 +298,17 @@ export async function* translateOpenAIResponsesStream(
   // If the upstream closes the SSE stream without one, we must NOT treat it as
   // a clean end_turn -- see the post-loop truncation guard below.
   let sawTerminal = false
-  // Latched when the first function_call item is added. We can't rely on
-  // `functionBlocks.size` at `response.completed` time because each call's
-  // `output_item.done` already deleted its entry, leaving size 0.
-  let sawToolCall = false
+
   // An invalid final item never closes its tool block. Wait for the terminal
   // event to distinguish an output limit from a malformed response.
   let invalidCall = false
+  let stoppedByGuard = false
   let nextBlockIndex = 0
   // (item_id + part-suffix) → canonical block index
   const textBlocks = new Map<string, number>()
   const reasoningBlocks = new Map<string, number>()
-  const functionBlocks = new Map<string, number>()
 
-  for await (const ev of events) {
+  stream: for await (const ev of events) {
     switch (ev.type) {
       case "response.created":
       case "response.in_progress": {
@@ -305,11 +328,30 @@ export async function* translateOpenAIResponsesStream(
       case "response.output_item.added": {
         const added = ev as OutputItemAdded
         if (added.item.type === "function_call") {
-          sawToolCall = true
-          const key = `${added.output_index}:${added.item.id ?? added.item.call_id ?? ""}`
+          sawCallEvent = true
           const idx = nextBlockIndex++
-          functionBlocks.set(key, idx)
-          functionNames.set(key, added.item.name ?? "")
+          const { id, call_id } = added.item
+          // Explicitly shared ids can be distinguished by index. A learned
+          // id, however, was routed on the assumption of a single owner.
+          if (
+            calls.some(
+              (c) =>
+                (id && (c.argumentAlias === id || (c.learnedId && c.item.id === id))) ||
+                (c.open &&
+                  c.output_index === added.output_index &&
+                  (c.item.id ?? c.item.call_id) === (id ?? call_id)),
+            )
+          )
+            invalidCall = true
+          calls.push({
+            index: idx,
+            open: true,
+            discarded: {},
+            output_index: added.output_index,
+            item: { ...added.item },
+            strict: strictSchemas.has(added.item.name ?? ""),
+            args: "",
+          })
           yield {
             type: "tool_use_start",
             index: idx,
@@ -327,44 +369,77 @@ export async function* translateOpenAIResponsesStream(
       case "response.output_item.done": {
         const done = ev as OutputItemDone
         if (done.item.type === "function_call") {
-          const key = `${done.output_index}:${done.item.id ?? done.item.call_id ?? ""}`
-          const blockIdx = functionBlocks.get(key)
-          if (blockIdx !== undefined) {
-            const name = functionNames.get(key) ?? done.item.name ?? ""
-            const strict = strictSchemas.has(name)
-            // A done event can carry an incomplete item, even with valid JSON.
-            const raw = done.item.arguments || collectedArgs.get(key) || ""
-            let input: unknown
-            try {
-              input = raw ? JSON.parse(raw) : {}
-            } catch {
-              input = undefined
+          sawCallEvent = true
+          const owners = findOwners(
+            calls,
+            { output_index: done.output_index, item_id: done.item.id },
+            done.item,
+          )
+          const call = owners?.[0]
+          // A repeated item can still report an incomplete call.
+          const incomplete = (done.item.status ?? "completed") !== "completed"
+          if (!owners || owners.length > 1 || incomplete) invalidCall = true
+          if (!call?.open) {
+            const text = done.item.arguments
+            if (discard("item", owners ?? [], text)) {
+              stoppedByGuard = true
+              break stream
             }
-            if (
-              (done.item.status !== undefined && done.item.status !== "completed") ||
-              !input ||
-              typeof input !== "object" ||
-              Array.isArray(input)
-            ) {
-              invalidCall = true
-              break
+            if (text && call && call.inputDigest !== inputDigest(text)) invalidCall = true
+            break
+          }
+          const finalArgs = done.item.arguments || call.finalArgs
+          const raw = finalArgs || call.args
+          let input: unknown
+          try {
+            input = raw ? JSON.parse(raw) : {}
+          } catch {
+            input = undefined
+          }
+          if (
+            incomplete ||
+            // Only explicit final item text can override nonempty opening text.
+            (!done.item.arguments && call.item.arguments && call.item.arguments !== raw) ||
+            !input ||
+            typeof input !== "object" ||
+            Array.isArray(input)
+          ) {
+            invalidCall = true
+            // Count a cut item without scanning it before a possible token cap.
+            if (discard("item", [call])) {
+              stoppedByGuard = true
+              break stream
             }
-            if (strict) {
-              // Strict tool: drop the nulls of unused optional properties, and
-              // send the cleaned input as the call's only delta. A consumer
-              // that builds the input from deltas then gets the same input.
-              input = dropOptionalNulls(input, strictSchemas.get(name))
-              if (raw) {
-                const json = JSON.stringify(input)
-                yield { type: "tool_use_input_delta", index: blockIdx, partialJson: json }
+            break
+          }
+          // Only calls that held back their deltas at open need a cleaned delta.
+          if (call.strict) {
+            input = dropOptionalNulls(input, strictSchemas.get(call.item.name ?? ""))
+            if (raw) {
+              yield {
+                type: "tool_use_input_delta",
+                index: call.index,
+                partialJson: JSON.stringify(input),
               }
             }
-            yield { type: "tool_use_stop", index: blockIdx, input }
-            functionBlocks.delete(key)
-            functionNames.delete(key)
-            collectedArgs.delete(key)
-            strictGuards.delete(key)
           }
+          let inputSource: ToolInputSource | undefined
+          if (finalArgs) inputSource = "final"
+          else if (!raw) inputSource = "default"
+          yield {
+            type: "tool_use_stop",
+            index: call.index,
+            input,
+            ...(inputSource ? { inputSource } : {}),
+          }
+          // Keep the identity for late events, but release the input and scanner.
+          call.open = false
+          call.implicitEmpty = !raw
+          call.inputDigest = inputDigest(raw || "{}")
+          call.args = ""
+          delete call.finalArgs
+          delete call.item.arguments
+          delete call.guard
         }
         break
       }
@@ -417,69 +492,52 @@ export async function* translateOpenAIResponsesStream(
         yield { type: "refusal_delta", text: r.delta }
         break
       }
-      case "response.function_call_arguments.delta": {
-        const d = ev as FunctionCallArgumentsDelta
-        // Match by item_id (output_index alone isn't always reliable when
-        // multiple function calls coexist).
-        for (const [k, idx] of functionBlocks.entries()) {
-          if (k.endsWith(`:${d.item_id}`)) {
-            // A strict tool's raw arguments carry `null` for each unused
-            // optional property. Its input goes out once, cleaned, at
-            // `output_item.done` (see there), so no raw delta here.
-            if (strictSchemas.has(functionNames.get(k) ?? "")) {
-              collectedArgs.set(k, (collectedArgs.get(k) ?? "") + d.delta)
-              const trip = strictGuard(k).push(d.delta)
-              if (trip) {
-                yield runawayStreamError(trip)
-                return
-              }
-              break
-            }
-            if (d.delta) collectedArgs.set(k, (collectedArgs.get(k) ?? "") + d.delta)
-            yield { type: "tool_use_input_delta", index: idx, partialJson: d.delta }
-            break
-          }
-        }
-        break
-      }
+      case "response.function_call_arguments.delta":
       case "response.function_call_arguments.done": {
-        // Final aggregated arguments. When deltas streamed, they already
-        // carry this text, so do nothing. The backend can also send NO
-        // delta and only this event (often for parallel calls). Then send
-        // the full arguments as one delta, so the consumer that builds the
-        // input from deltas does not get `{}`. The later `output_item.done`
-        // still reports the parsed input on `tool_use_stop`.
-        const d = ev as FunctionCallArgumentsDone
-        for (const [k, idx] of functionBlocks.entries()) {
-          if (k.endsWith(`:${d.item_id}`)) {
-            if (strictSchemas.has(functionNames.get(k) ?? "")) {
-              // The full text: it wins over the collected deltas. With no
-              // delta before it, the guard has not read this text yet. When
-              // it differs from the deltas, a fresh guard reads all of it.
-              // When it is equal, the guard already read it.
-              if (d.arguments) {
-                const guard = strictGuard(k)
-                let trip: GuardTrip | null = null
-                if (guard.bytes === 0) trip = guard.push(d.arguments)
-                else if (d.arguments !== collectedArgs.get(k)) {
-                  const tool = functionNames.get(k) ?? "unknown"
-                  trip = createToolArgGuard({ tool, ...toolArgLimitsFor(tool) }).push(d.arguments)
-                }
-                if (trip) {
-                  yield runawayStreamError(trip)
-                  return
-                }
-                collectedArgs.set(k, d.arguments)
-              }
-              break
-            }
-            if (!collectedArgs.has(k) && d.arguments) {
-              collectedArgs.set(k, d.arguments)
-              yield { type: "tool_use_input_delta", index: idx, partialJson: d.arguments }
-            }
-            break
+        sawCallEvent = true
+        const d = ev as FunctionCallArgumentsDelta | FunctionCallArgumentsDone
+        const owners = findOwners(calls, d)
+        const call = owners?.[0]
+        const final = d.type === "response.function_call_arguments.done"
+        const text = (final ? d.arguments : d.delta) ?? ""
+        if (!owners) invalidCall = true
+        if (call?.open && !call.finalArgs && !final && !text) {
+          call.emptyDeltas = (call.emptyDeltas ?? 0) + 1
+          if (call.emptyDeltas <= MAX_EMPTY_DELTAS_PER_CALL) break
+          stoppedByGuard = true
+          break stream
+        }
+        if (!call?.open || (final ? call.sawArgsDone : call.finalArgs)) {
+          if (discard("arguments", owners ?? [], text)) {
+            stoppedByGuard = true
+            break stream
+          }
+          // Late text contradicts an input inferred solely from missing arguments.
+          if (text && owners?.some((owner) => owner.implicitEmpty)) invalidCall = true
+          if (!call?.open || !final) break
+        }
+        const tool = call.item.name ?? "unknown"
+        const previous = call.finalArgs || call.args
+        if (final) {
+          call.sawArgsDone = true
+          if (!text) break
+          call.finalArgs = text
+          if (text === previous) break
+        }
+        // Preserve a replacement for stop.input, but never append it to the
+        // deltas already sent. Guard any text that the assembler will not see.
+        const emit = !call.strict && !(final && previous)
+        if (emit) {
+          yield { type: "tool_use_input_delta", index: call.index, partialJson: text }
+        } else {
+          if (final || !call.guard) call.guard = newGuard(tool)
+          const trip = call.guard.push(text)
+          if (trip) {
+            yield runawayStreamError(trip)
+            return
           }
         }
+        if (!final) call.args += text
         break
       }
       case "response.reasoning_summary_text.delta": {
@@ -508,12 +566,8 @@ export async function* translateOpenAIResponsesStream(
         sawTerminal = true
         const c = ev as ResponseCompleted
         if (c.response.usage) lastUsage = mergeUsageMax(lastUsage, mapUsage(c.response.usage))
-        // Default to end_turn unless we saw function_calls — but Responses
-        // doesn't fire a separate `finish_reason`; the items themselves
-        // tell us. Use the latched `sawToolCall` flag: by the time
-        // `response.completed` arrives, each call's `output_item.done` has
-        // already deleted its `functionBlocks` entry, so `.size` is 0 here.
-        stopReason = sawToolCall ? "tool_use" : "end_turn"
+        // Responses has no finish_reason. The list retains closed calls too.
+        stopReason = calls.length ? "tool_use" : "end_turn"
         break
       }
       case "response.failed": {
@@ -578,12 +632,27 @@ export async function* translateOpenAIResponsesStream(
       default:
         break
     }
+    if (sawTerminal) break
   }
 
-  // Never convert an invalid call into an empty executable input. At the
-  // token limit core discards the entire batch and requests a continuation.
-  // For any other end, report the failure before EOF salvage can run tools.
-  if ((invalidCall || (sawTerminal && functionBlocks.size > 0)) && stopReason !== "max_tokens") {
+  // Frame loss can make a call look invalid or complete. Block salvage first.
+  if (sawCallEvent && frameLost?.()) {
+    yield {
+      type: "message_delta",
+      stopReason,
+      lostToolData: true,
+      stopDetails: null,
+      usage: lastUsage,
+    }
+    if (sawTerminal) yield { type: "message_stop" }
+    // Only a transport EOF gets unlimited retries. A local guard stopped the read itself.
+    if (sawTerminal || stoppedByGuard) return
+  } else if (
+    (stoppedByGuard || invalidCall || (sawTerminal && calls.some((c) => c.open))) &&
+    stopReason !== "max_tokens"
+  ) {
+    // At the token limit core discards the batch and requests a continuation.
+    // Otherwise, reject invalid input before EOF salvage can run tools.
     yield {
       type: "stream_error",
       category: "unknown",
@@ -629,6 +698,69 @@ export async function* translateOpenAIResponsesStream(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** Compare repeated item text without keeping each closed call's arguments. */
+function inputDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+/**
+ * Only a unique open match may consume an event. Closed matches count too:
+ * an echo must not close another call. Undefined marks an invalid batch.
+ */
+function findOwners(
+  calls: readonly FunctionCall[],
+  event: ArgumentTarget,
+  final?: OutputItemDone["item"],
+): FunctionCall[] | undefined {
+  const agrees = (a?: string, b?: string) => !a || !b || a === b
+  const { output_index, item_id } = event
+  const matches = calls.filter(
+    (c) =>
+      (output_index == null ||
+        c.output_index === output_index ||
+        (!final && c.output_index == null)) &&
+      agrees(c.item.id, item_id) &&
+      agrees(c.item.call_id, final?.call_id) &&
+      agrees(c.item.name, final?.name),
+  )
+  const [call] = matches
+  if (!call) {
+    // An unmatched final item can contradict an open or closed call.
+    if (!final || (output_index == null && calls.length)) return undefined
+    const conflict = calls.some(
+      (c) =>
+        c.output_index === output_index ||
+        (item_id && item_id === c.item.id) ||
+        (final.call_id && final.call_id === c.item.call_id),
+    )
+    return conflict ? undefined : []
+  }
+  if (matches.length > 1) return matches.some((c) => c.open) ? undefined : matches
+  // After another call has opened, a first close without an index must
+  // confirm an existing id. A name or a newly supplied id is not enough.
+  if (final && output_index == null && call.open && calls.length > 1) {
+    const known =
+      (item_id && call.item.id === item_id) ||
+      (final.call_id && call.item.call_id === final.call_id)
+    if (!known) return undefined
+  }
+  if (item_id && !call.item.id) {
+    if (calls.some((c) => c !== call && (c.item.id === item_id || c.argumentAlias === item_id)))
+      return undefined
+    // Some argument events use the call id until the item id arrives.
+    if (!final && item_id === call.item.call_id) call.argumentAlias = item_id
+    else {
+      call.item.id = item_id
+      call.learnedId = true
+    }
+  }
+  if (final) {
+    if (!call.item.call_id && final.call_id) call.item.call_id = final.call_id
+    if (!call.item.name && final.name) call.item.name = final.name
+  }
+  return matches
+}
 
 /**
  * The stream error of a runaway strict tool argument. The cause is the core
