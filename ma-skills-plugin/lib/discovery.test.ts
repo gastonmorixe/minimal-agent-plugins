@@ -118,6 +118,15 @@ describe("resolveRoots", () => {
       expect(scopes(all, TMP, TMP)).toEqual(["homeShared", "userAgent"])
     })
 
+    test("the root keeps its place in the order, so the same skill wins as before", () => {
+      mkdirSync(join(TMP, ".agents", "skills"), { recursive: true })
+      expect(scopes({ ...all, projectClaudeCode: true }, TMP, TMP)).toEqual([
+        "homeShared",
+        "projectClaudeCode",
+        "userAgent",
+      ])
+    })
+
     test("a link to the user root counts as the user root", () => {
       mkdirSync(join(TMP, "home", ".agents", "skills"), { recursive: true })
       mkdirSync(join(TMP, "work", ".agents"), { recursive: true })

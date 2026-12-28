@@ -57,8 +57,9 @@ function realOf(path: string): string {
  * Resolve enabled roots into absolute paths in precedence order.
  *
  * When the agent starts in the home folder, `<cwd>/.agents/skills` is the
- * enabled user root `~/.agents/skills`. Then the project root is left out: the
- * skills are the ones of the user, not of a repo.
+ * enabled user root `~/.agents/skills`. Then that root has the scope of the user
+ * root, because the skills are the ones of the user, not of a repo. It keeps the
+ * place of the project root in the order, and the later duplicate is left out.
  *
  * `cwd` is split out so tests can drive discovery from a tmpdir without
  * mutating `process.cwd()`. `home` is split out for the same reason.
@@ -89,10 +90,17 @@ export function resolveRoots(
   for (const extra of config.extraRoots) {
     roots.push({ scope: "extra", path: extra })
   }
-  const isUser = (r: ResolvedRoot) => r.scope === "homeShared" || r.scope === "userAgent"
-  const isProject = (r: ResolvedRoot) => r.scope === "project" || r.scope === "projectClaudeCode"
-  const userPaths = new Set(roots.filter(isUser).map((r) => realOf(r.path)))
-  return roots.filter((r) => !isProject(r) || !userPaths.has(realOf(r.path)))
+  const userRoots = new Map<string, ResolvedRoot>()
+  for (const r of roots) {
+    if (r.scope === "homeShared" || r.scope === "userAgent") userRoots.set(realOf(r.path), r)
+  }
+  const out: ResolvedRoot[] = []
+  for (const r of roots) {
+    const project = r.scope === "project" || r.scope === "projectClaudeCode"
+    const root = (project ? userRoots.get(realOf(r.path)) : undefined) ?? r
+    if (!out.includes(root)) out.push(root)
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
