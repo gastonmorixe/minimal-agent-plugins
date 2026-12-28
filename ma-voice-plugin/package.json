@@ -1,6 +1,6 @@
 {
   "name": "ma-voice-plugin",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "The pure rules for voice input: stop, accept, hold, tool policy and text for the model. It has no manifest yet, so no host loads it.",
   "type": "module",

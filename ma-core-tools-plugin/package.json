@@ -1,6 +1,6 @@
 {
   "name": "ma-core-tools-plugin",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "scripts": {
     "typecheck": "bun run ../scripts/typecheck.ts",

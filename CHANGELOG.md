@@ -6,6 +6,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-28
+
 ### Added
 
 - `23:05:54 -0500` **ASK mode refuses the skill tools that change data**
@@ -23,6 +25,9 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 - **Skills of the home folder are user skills when the agent starts there**
   (`ma-skills-plugin`). Before, `~/.agents/skills` was then a project folder, so the
   tools of each `scripts/register.ts` in it did not load.
+- **Memory starts its turn work after the hooks of the user**
+  (`ma-memory-plugin`). ESC can now stop a turn while these hooks run, and the
+  memory plugin then does not record a turn that never started.
 
 ## [0.1.3] - 2026-12-27
 
