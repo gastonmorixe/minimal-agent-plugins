@@ -1,18 +1,11 @@
 # ask-mode plugin
 
-Mode for reading and planning in the REPL. While active:
+Mode for reading and planning. While active:
 
-- The prompt prefix becomes a blue `ASK ❯`.
-- The status spinner reads `Asking...`.
 - The harness REFUSES `Edit` and `Write` tool calls, and each skill tool
   that declares `readOnly: false`. The model is told
-  via `PROMPT.md` (2 sentences) and the `refusalHint` to give changes
+  via `PROMPT.md` and the `refusalHint` to give changes
   as diffs instead, and not to use `Bash` to make them.
-
-Cycle modes from the REPL with **Shift+Tab** (forward) or
-**Ctrl+Shift+Tab** (back). Press **Alt+M** mid-turn to apply a
-pending mode change immediately (otherwise the change rides the next
-safe boundary).
 
 ## What it contributes
 
@@ -57,7 +50,8 @@ and runs. An exact name wins over the group, and the group wins over `"*"`.
 This is a guard against accidents, not a sandbox: `Bash` still runs.
 
 A mode is a policy. It does not know which host runs it, so its texts name
-no key and no CLI flag. How to change the mode is in the docs of each host.
+no key and no CLI flag. Each host decides who can change the mode, and how.
+For the terminal host, see "In the terminal" below.
 
 ## How the harness enforces the refusal
 
@@ -90,6 +84,16 @@ Three channels (the `Mode` tool description tells the model about them):
 The activation block is intentionally tiny. The policy text lives
 in `PROMPT.md` (which sits behind the cached `pluginBlock`
 breakpoint), so toggles cost zero prompt-cache invalidation.
+
+## In the terminal
+
+This part is about the interactive terminal host, not about the mode.
+
+- The prompt prefix becomes a blue `ASK ❯`, and the status spinner reads
+  `Asking...`.
+- **Shift+Tab** goes to the next mode, **Ctrl+Shift+Tab** to the previous one.
+- **Alt+M** during a turn applies a pending mode change immediately. If not,
+  the change applies at the next safe boundary.
 
 ## Overriding via user config
 

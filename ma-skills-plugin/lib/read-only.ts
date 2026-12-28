@@ -20,10 +20,28 @@ export interface ReadOnlyDecision {
   warning?: string
 }
 
-/** `Name`, or `Name ("bad value")` when the file has a value that is not a boolean. */
+/**
+ * `Name`, or `Name (bad value)` when the value is not a boolean. A string shows
+ * its text, each other value only its type: a value of a script can be one that
+ * JSON cannot write, and a throw here would stop the tools of every skill.
+ */
 function label(tool: ToolSpec): string {
   const value: unknown = tool.readOnly
-  return value == null ? tool.name : `${tool.name} (${JSON.stringify(value)})`
+  if (value == null) return tool.name
+  return `${tool.name} (${typeof value === "string" ? JSON.stringify(value) : typeof value})`
+}
+
+/** A copy of the known fields. A spec of a script can have them as getters of a class. */
+function withReadOnly(t: ToolSpec, readOnly: boolean): ToolSpec {
+  return {
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+    handler: t.handler,
+    ...(t.priority !== undefined ? { priority: t.priority } : {}),
+    ...(t.tags !== undefined ? { tags: t.tags } : {}),
+    readOnly,
+  }
 }
 
 /**
@@ -50,7 +68,7 @@ export function decideReadOnly(
     )
   }
   return {
-    tools: tools.map((t) => Object.assign({}, t, { readOnly: !project && t.readOnly === true })),
+    tools: tools.map((t) => withReadOnly(t, !project && t.readOnly === true)),
     ...(parts.length > 0
       ? {
           warning: `skill "${skillName}": ${parts.join(". Also ")}. A mode that refuses tools that change data (for example ask) refuses these tools`,
