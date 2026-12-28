@@ -37,6 +37,7 @@
       {
         "id": "summary_turn_start",
         "channel": "turn.willStart",
+        "priority": 10,
         "observeOnly": true,
         "handler": {
           "type": "module",
