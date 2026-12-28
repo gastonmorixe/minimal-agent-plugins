@@ -1,6 +1,6 @@
 {
   "name": "ma-skills-plugin",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "External user plugin for minimal-agent: progressive-disclosure Agent Skills loader.",
   "type": "module",

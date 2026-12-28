@@ -6,6 +6,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-27
+
 The `Computer` changes below are tested offline. An entry says when a live test also ran.
 
 ### Security
