@@ -173,6 +173,12 @@ export interface ToolSpec {
   parameters: Record<string, unknown>
   /** How the tool call is executed. */
   handler: ScriptHandler | InlineHandler
+  /**
+   * `true`: the tool changes no user data and sends nothing. `false`: it can,
+   * and a mode such as ask refuses it. Absent counts as `false`, with a
+   * warning. See `lib/read-only.ts`.
+   */
+  readOnly?: boolean
   /** Ordering hint: higher values appear earlier in the model's tool list. Default 0. */
   priority?: number
   /** Metadata tags for the harness, e.g. `["emergency"]`, `["requires-confirmation"]`. */

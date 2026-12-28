@@ -58,7 +58,7 @@ function manager(active: string | null, overrides: Record<string, ModeUserOverri
 /** Core's own answer: does mode `id` (null = no mode) allow `tool`? */
 function coreAllows(mm: ModeManager, id: string | null, tool: string): boolean {
   const perms = mm.effectivePermissions(id)
-  return perms === null ? true : isToolAllowedByPermissions(tool, perms)
+  return perms === null ? true : isToolAllowedByPermissions(tool, perms, {}, undefined)
 }
 
 /** When the clamp keeps the role mode, core must not let the role do more than the lead. */
@@ -71,16 +71,20 @@ function expectConsistent(mm: ModeManager, role: string, kept: string | null): v
 }
 
 describe("mode clamp on a real core policySnapshot (R7)", () => {
-  it("shipped ask manifest flattens to allow * / deny Edit, Write", () => {
+  it("shipped ask manifest flattens to allow * / deny Edit, Write, @writes", () => {
     const ask = manager("ask")
-      .policySnapshot()
+      .policySnapshot([])
       .modes.find((m) => m.id === "ask")
-    expect(ask?.permissions).toEqual({ allow: ["*"], deny: ["Edit", "Write"], match: [] })
+    expect(ask?.permissions).toEqual({
+      allow: ["*"],
+      deny: ["Edit", "Write", "@writes"],
+      match: [],
+    })
   })
 
   it("lead in ask + role none: worker is clamped to ask", () => {
     const mm = manager("ask")
-    const snap = mm.policySnapshot()
+    const snap = mm.policySnapshot([])
     expect(snap.activeModeId).toBe("ask")
     const c = clampMode("none", snap)
     expect(c).toEqual({ mode: "ask", lowered: true })
@@ -89,7 +93,7 @@ describe("mode clamp on a real core policySnapshot (R7)", () => {
 
   it("lead none + role ask: worker keeps ask", () => {
     const mm = manager(null)
-    const snap = mm.policySnapshot()
+    const snap = mm.policySnapshot([])
     expect(snap.activeModeId).toBeNull()
     const c = clampMode("ask", snap)
     expect(c).toEqual({ mode: "ask", lowered: false })
@@ -103,21 +107,21 @@ describe("mode clamp on a real core policySnapshot (R7)", () => {
       const mm = manager("ask", overrides)
       expect(coreAllows(mm, "ask", "Edit")).toBe(true)
       expect(coreAllows(mm, "ask", "Write")).toBe(false)
-      const ask = mm.policySnapshot().modes.find((m) => m.id === "ask")
+      const ask = mm.policySnapshot([]).modes.find((m) => m.id === "ask")
       expect(ask?.permissions.allow).toContain("Edit")
       expect(ask?.permissions.deny).not.toContain("Edit")
     })
 
     it("lead = overridden ask, role allows Edit: role kept, matching core", () => {
       const mm = manager("ask", overrides)
-      const c = clampMode("read-edit", mm.policySnapshot())
+      const c = clampMode("read-edit", mm.policySnapshot([]))
       expect(c).toEqual({ mode: "read-edit", lowered: false })
       expectConsistent(mm, "read-edit", c.mode)
     })
 
     it("lead = ro, role = overridden ask (can Edit): lowered to ro (was the blocker)", () => {
       const mm = manager("ro", overrides)
-      const c = clampMode("ask", mm.policySnapshot())
+      const c = clampMode("ask", mm.policySnapshot([]))
       expect(c).toEqual({ mode: "ro", lowered: true })
       expectConsistent(mm, "ask", c.mode)
     })
@@ -125,8 +129,69 @@ describe("mode clamp on a real core policySnapshot (R7)", () => {
 
   it("unknown lead mode id fails closed to ask, and the clamp follows it", () => {
     const mm = manager("no-such-mode")
-    const snap = mm.policySnapshot()
+    const snap = mm.policySnapshot([])
     expect(snap.activeModeId).toBe("ask")
     expect(clampMode("none", snap)).toEqual({ mode: "ask", lowered: true })
+  })
+})
+
+describe("mode clamp with the group @writes, on a real core snapshot", () => {
+  const WRITES = ["NotesAdd"]
+  const NAMES = [...TOOLS, "NotesList", "NotesAdd"]
+  /** Opens a changing tool by its exact name. */
+  const BY_NAME: ManifestMode = {
+    id: "by-name",
+    permissions: legacy({ allow: ["Read", "NotesAdd"] }),
+  }
+  /** Opens the group. */
+  const BY_GROUP: ManifestMode = {
+    id: "by-group",
+    permissions: legacy({ allow: ["Read", "@writes"] }),
+  }
+  /** Refuses one member of the group by its name, and no group. */
+  const ONE_SHUT: ManifestMode = {
+    id: "one-shut",
+    permissions: legacy({ allow: ["*"], deny: ["NotesAdd"] }),
+  }
+  const MODES = [SHIPPED_ASK, RO, BY_NAME, BY_GROUP, ONE_SHUT]
+
+  const coreLets = (mm: ModeManager, id: string, tool: string): boolean => {
+    const perms = mm.effectivePermissions(id)
+    const readOnly = WRITES.includes(tool) ? false : undefined
+    return perms === null || isToolAllowedByPermissions(tool, perms, {}, readOnly)
+  }
+
+  it("keeps no role mode that core lets do more than the lead", () => {
+    for (const lead of MODES) {
+      const mm = new ModeManager(MODES, lead.id, "dark")
+      for (const role of MODES) {
+        const c = clampMode(role.id, mm.policySnapshot(WRITES))
+        if (c.mode !== role.id) continue
+        const widens = NAMES.filter((t) => coreLets(mm, role.id, t) && !coreLets(mm, lead.id, t))
+        expect([lead.id, role.id, widens]).toEqual([lead.id, role.id, []])
+      }
+    }
+  })
+
+  const clamp = (role: string, lead: string, writes = WRITES) =>
+    clampMode(role, new ModeManager(MODES, lead, "dark").policySnapshot(writes)).mode
+
+  it("lowers a role that opens a changing tool by name under ASK", () => {
+    expect(clamp("by-name", "ask")).toBe("ask")
+  })
+
+  it("lowers a role that opens the group, also when the lead has no member loaded", () => {
+    expect(clamp("by-group", "one-shut")).toBe("one-shut")
+    expect(clamp("by-group", "ask", [])).toBe("ask")
+  })
+
+  it("keeps the narrow whitelist role under ASK", () => {
+    expect(clamp("ro", "ask")).toBe("ro")
+  })
+
+  it("ignores group names of a snapshot with no writes field (older core)", () => {
+    const { writes: _writes, ...old } = new ModeManager(MODES, "ask", "dark").policySnapshot(WRITES)
+    expect(clampMode("ro", old).mode).toBe("ro")
+    expect(clampMode("by-group", old).mode).toBe("by-group")
   })
 })

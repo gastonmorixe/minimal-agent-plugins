@@ -328,6 +328,13 @@ export const PROSE_LEAVES: readonly ProseLeaf[] = [
     path: "$.requests[0].messages[2].content[0].content",
     source: "ma-ask-mode-plugin refusalHint",
   },
+  // The result of the Mode tool prints the rules of the ask mode. The mode has
+  // one more rule, for the group `@writes`, with its own refusalHint.
+  {
+    golden: "mode-tool-ask.json",
+    path: "$.requests[0].messages[2].content[0].content",
+    source: "ma-ask-mode-plugin permissions",
+  },
 ]
 
 /**

@@ -162,11 +162,13 @@ describe("a project skill with scripts/register.ts under the 001 gate", () => {
 
       // One warning, from the plugin, naming the skill and the script.
       const warnings = events.filter(
-        (e) => e.severity === Severity.Warning && e.source === "ma-skills.skill-tools",
+        (e) =>
+          e.severity === Severity.Warning &&
+          e.source === "ma-skills.skill-tools" &&
+          e.message.includes("scripts/register.ts"),
       )
       expect(warnings).toHaveLength(1)
       expect(warnings[0]?.message).toContain("helper")
-      expect(warnings[0]?.message).toContain("scripts/register.ts")
     } finally {
       process.chdir(savedCwd)
       loader.hooks().dispose()

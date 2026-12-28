@@ -23,6 +23,7 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 
+import { decideReadOnly } from "./read-only.ts"
 import { loadScriptedTools, toolSpecToHandler } from "./tool-registry.ts"
 import type { PromptFragmentContext, Skill, SkillScope, ToolizedSkill, ToolSpec } from "./types.ts"
 
@@ -106,8 +107,17 @@ export async function toolizeSkills(
       continue
     }
 
-    toolized.push({ ...skill, tools })
-    for (const spec of tools) {
+    const decided = decideReadOnly(skill.front.name, tools, project)
+    if (decided.warning !== undefined) {
+      try {
+        ctx.log.warn("skill-tools", decided.warning)
+      } catch {
+        // Logging must never break boot.
+      }
+    }
+
+    toolized.push({ ...skill, tools: decided.tools })
+    for (const spec of decided.tools) {
       handlers.push(toolSpecToHandler(spec, skill.dir))
     }
   }

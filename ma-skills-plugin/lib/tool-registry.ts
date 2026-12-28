@@ -330,6 +330,8 @@ export function toolSpecToHandler(
         name: spec.name,
         description: spec.description,
         input_schema: spec.parameters as Record<string, unknown>,
+        // For the mode gate of the host. It never reaches the model.
+        ...(typeof spec.readOnly === "boolean" ? { readOnly: spec.readOnly } : {}),
       },
     },
     handler: {

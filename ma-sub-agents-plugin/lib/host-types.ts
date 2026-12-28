@@ -100,6 +100,8 @@ export interface HostPolicySnapshot {
   readonly modes: readonly ModePolicyEntry[]
   /** Lead tool name policy (--tools/--no-tools). */
   readonly tools: StartupProfileTools
+  /** Members of the mode group `@writes`. Absent on a core that does not enforce groups. */
+  readonly writes?: readonly string[]
 }
 
 /** Boot-time agent identity. Mirror of the host's `AgentContext`. */

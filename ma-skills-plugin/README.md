@@ -323,6 +323,31 @@ Skills in `~/.agents/skills/` and `~/.minimal-agent/skills/` (scopes
 A `metadata.tools` entry of type `script` runs a project script, but only
 when the model calls that tool, not at session start.
 
+### `readOnly`: which tools change data
+
+Give each tool the field `readOnly`, in `metadata.tools` and in
+`scripts/register.ts`:
+
+```jsonc
+{ "name": "NotesList", "readOnly": true,  "...": "..." }
+{ "name": "NotesAdd",  "readOnly": false, "...": "..." }
+```
+
+`true` means that the tool changes no user data and sends nothing. A mode can
+refuse all the other tools. The `ask` mode does this.
+
+| Skill root                  | `readOnly` in the file       | Value       | Log                        |
+| --------------------------- | ---------------------------- | ----------- | -------------------------- |
+| User folder or `extraRoots` | `true` or `false`            | as declared | none                       |
+| User folder or `extraRoots` | missing, or not a boolean    | `false`     | one warning for each skill |
+| Project folder              | `false`                      | `false`     | none                       |
+| Project folder              | each other value, or missing | `false`     | one warning for each skill |
+
+A project skill comes from the folder where the agent starts, for example a
+cloned repo. It cannot vouch for itself. The value is a statement of the skill
+author. It is a guard against accidents, not a sandbox: `Bash` can still run
+the script of a skill.
+
 ## Development
 
 ```bash

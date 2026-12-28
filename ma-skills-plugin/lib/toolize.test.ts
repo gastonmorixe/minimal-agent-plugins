@@ -51,6 +51,7 @@ export default function (register: (spec: unknown) => void) {
   register({
     name: "${skill.front.name.charAt(0).toUpperCase()}${skill.front.name.slice(1)}ScriptTool",
     description: "from register.ts",
+    readOnly: false,
     parameters: { type: "object", properties: {} },
     handler: { type: "inline", promptTemplate: "hi" },
   })
@@ -263,6 +264,7 @@ describe("toolizeSkills", () => {
     s.front.tools = [
       {
         name: "ProjFront",
+        readOnly: false,
         description: "front",
         parameters: { type: "object", properties: {} },
         handler: { type: "inline", promptTemplate: "hi" },

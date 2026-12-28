@@ -4,7 +4,8 @@ Mode for reading and planning in the REPL. While active:
 
 - The prompt prefix becomes a blue `ASK ❯`.
 - The status spinner reads `Asking...`.
-- The harness REFUSES `Edit` and `Write` tool calls. The model is told
+- The harness REFUSES `Edit` and `Write` tool calls, and each skill tool
+  that declares `readOnly: false`. The model is told
   via `PROMPT.md` (2 sentences) and the `refusalHint` to give changes
   as diffs instead, and not to use `Bash` to make them.
 
@@ -29,8 +30,8 @@ spinner).
 
 - `manifest.json`: mode definition (label, color, statusLabel,
   permissions).
-- `PROMPT.md`: model-facing policy, 2 sentences. Edit and Write are
-  refused, give changes as a diff, do not use Bash to make them.
+- `PROMPT.md`: model-facing policy. Edit, Write and changing skill tools
+  are refused, give changes as a diff, do not use Bash to make them.
   The stamp, the advertisement and the `Mode` tool are described by
   their own text (the `Mode` tool description), not here.
 
@@ -39,15 +40,24 @@ spinner).
 ASK ships with:
 
 ```jsonc
-"permissions": {
-  "allow": ["*"],
-  "deny":  ["Edit", "Write"]
-}
+"permissions": [
+  { "tool": "*", "allow": true },
+  { "tool": "Edit", "allow": false },
+  { "tool": "Write", "allow": false },
+  { "tool": "@writes", "allow": false, "refusalHint": "..." }
+]
 ```
 
-Meaning: every tool except `Edit` and `Write` may run. Deny wins on
-overlap; `"*"` in `allow` means "everything except deny". The user
-can override either list in their config (see "Overriding" below).
+Meaning: every tool may run, except `Edit`, `Write` and the group
+`@writes`. The group holds each tool that declares `readOnly: false`. A
+skill tool always has a value (see the `ma-skills-plugin` README). A
+built-in or plugin tool with no value, for example `Bash`, is in no group
+and runs. An exact name wins over the group, and the group wins over `"*"`.
+
+This is a guard against accidents, not a sandbox: `Bash` still runs.
+
+A mode is a policy. It does not know which host runs it, so its texts name
+no key and no CLI flag. How to change the mode is in the docs of each host.
 
 ## How the harness enforces the refusal
 
@@ -59,7 +69,7 @@ synthesizes a structured `is_error: true` `tool_result` with a
 refusal message:
 
 ```
-Tool "Edit" is denied in ASK mode. Present the proposed change as a unified diff in a fenced code block (or via the ShowDiff tool); the user will apply it manually.
+Tool "Edit" is not permitted in ASK mode. Do not use Edit or Write in this mode. The user applies changes. ...
 ```
 
 The model receives that exactly like any other tool failure and
@@ -120,10 +130,19 @@ Or to relax (allow Edit but keep Write blocked):
 }
 ```
 
-User config REPLACES the manifest array at the per-list granularity
-(allow and deny are independent). Setting `allow` does not affect
-the manifest's `deny`; setting `deny` does not affect `allow`. To
-revert to manifest behavior, drop the key entirely.
+To allow one changing skill tool and keep the rest refused, name it next
+to `"*"`:
+
+```jsonc
+"permissions": { "allow": ["*", "NotesAdd"] }
+```
+
+The two lists are independent: `allow` does not change the shipped `deny`,
+and `deny` does not change the shipped `allow`. Each list replaces the
+shipped tool names. The rule for `@writes` stays with a user `deny` list, so
+a list that adds one name cannot open the changing skill tools by accident.
+To open the group, use `"allow": ["*", "@writes"]`. An empty `"deny": []`
+refuses nothing. A name in the two lists is refused.
 
 ## Disabling
 

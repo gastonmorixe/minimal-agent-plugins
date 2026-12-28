@@ -22,7 +22,7 @@ import { pluginSideband } from "../tests/support/sideband.ts"
 const SB = await pluginSideband()
 const read = (rel: string): string => readFileSync(join(import.meta.dir, rel), "utf8")
 
-const MAX_PROMPT_BYTES = 400
+const MAX_PROMPT_BYTES = 460
 const MAX_HINT_CHARS = 500
 
 describe("prompt of ma-ask-mode-plugin", () => {
@@ -56,6 +56,7 @@ describe("prompt of ma-ask-mode-plugin", () => {
 
   it("PROMPT.md keeps the mode rules", () => {
     expect(prompt).toContain("`Edit` and `Write`")
+    expect(prompt).toContain("each skill tool that can change or send data")
     expect(prompt).toContain("unified diff")
     expect(prompt).toContain("fenced block")
     expect(prompt).toContain("not with `Bash` or a different tool")

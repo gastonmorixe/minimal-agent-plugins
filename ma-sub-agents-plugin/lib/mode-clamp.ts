@@ -15,6 +15,12 @@ export const NO_MODE_ID = "none"
 /** A synthetic tool name that no mode names. It stands for every unknown tool. */
 const UNKNOWN_TOOL = "\u0000unknown-tool"
 
+/** The mode group of the tools that declare `readOnly: false`. */
+const WRITES_GROUP = "@writes"
+
+/** A synthetic member of {@link WRITES_GROUP}: a changing tool that only the worker has. */
+const UNKNOWN_WRITE = "\u0000unknown-write"
+
 /** Result of {@link clampMode}. */
 export interface ModeClamp {
   /** The mode id to pass to `--mode`, or null when the caller has no role mode. */
@@ -27,15 +33,21 @@ type Perms = ModePolicyEntry["permissions"]
 
 /**
  * True when a mode with `perms` allows `tool`. `null` = no mode (all allowed).
- * Order mirrors core `ModeManager` first-match rules: exact deny, exact allow,
- * exact match, wildcard deny, wildcard allow, wildcard match, else denied. A
+ * Order mirrors core `ModeManager` first-match rules: deny, allow, match for
+ * the exact name, then for the group of the tool, then for `"*"`, else denied.
+ * `inWrites` says that the tool is in the group `@writes`. A
  * "match" (predicate) rule allows some inputs only, so its answer is `matchAs`:
  * `true` judges a mode by its widest reach, `false` by its narrowest.
  */
-export function allows(perms: Perms | null, tool: string, matchAs = false): boolean {
+export function allows(
+  perms: Perms | null,
+  tool: string,
+  matchAs = false,
+  inWrites = false,
+): boolean {
   if (perms === null) return true
   const match = perms.match ?? []
-  for (const name of [tool, "*"]) {
+  for (const name of inWrites ? [tool, WRITES_GROUP, "*"] : [tool, "*"]) {
     if (perms.deny.includes(name)) return false
     if (perms.allow.includes(name)) return true
     if (match.includes(name)) return matchAs
@@ -49,7 +61,11 @@ function modeKey(id: string | null | undefined): string | null {
   return t.length === 0 || t === NO_MODE_ID ? null : t
 }
 
-/** Every tool name the comparison must check. */
+/**
+ * Every tool name the comparison must check. A group name is not a tool: its
+ * members are here instead. With no `snap.writes` the core is older and does
+ * not enforce the group, so it has no members.
+ */
 function universe(a: Perms | null, b: Perms | null, snap: HostPolicySnapshot): Set<string> {
   const names = new Set<string>([UNKNOWN_TOOL])
   for (const p of [a, b]) {
@@ -59,6 +75,8 @@ function universe(a: Perms | null, b: Perms | null, snap: HostPolicySnapshot): S
     for (const n of p.match ?? []) if (n !== "*") names.add(n)
   }
   if (snap.tools.kind === "list") for (const n of snap.tools.names) names.add(n)
+  names.delete(WRITES_GROUP)
+  if (snap.writes) for (const n of [UNKNOWN_WRITE, ...snap.writes]) names.add(n)
   return names
 }
 
@@ -71,8 +89,10 @@ function atMostAsPermissive(
   lead: Perms | null,
   snap: HostPolicySnapshot,
 ): boolean {
+  const writes = new Set(snap.writes ? [UNKNOWN_WRITE, ...snap.writes] : [])
   for (const t of universe(role, lead, snap)) {
-    if (allows(role, t, true) && !allows(lead, t, false)) return false
+    const inWrites = writes.has(t)
+    if (allows(role, t, true, inWrites) && !allows(lead, t, false, inWrites)) return false
   }
   return true
 }

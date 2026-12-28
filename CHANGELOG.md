@@ -6,6 +6,18 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Added
+
+- `23:05:54 -0500` **ASK mode refuses the skill tools that change data**
+  (`ma-skills-plugin`, `ma-ask-mode-plugin`, `ma-sub-agents-plugin`). A skill tool has a new field, `readOnly`. ASK refuses each
+  skill tool with `readOnly: false` through the mode group `@writes`, and the refusal has
+  its own text. **A skill tool with no `readOnly` counts as `false`, and so does each tool
+  of a project skill**: ASK refuses them, and the log has one warning for each skill. A
+  one-shot run (`-p`) starts in ASK, so a script that uses a changing skill tool must set
+  the mode or allow that tool in the config. The `Mode` tool names the tools of the
+  group. The mode clamp of sub-agents compares the real members of the group. It needs a
+  core with the group `@writes`. With an older core, skill tools run in ASK as before.
+
 ## [0.1.3] - 2026-12-27
 
 The `Computer` changes below are tested offline. An entry says when a live test also ran.
