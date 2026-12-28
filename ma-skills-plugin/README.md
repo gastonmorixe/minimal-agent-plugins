@@ -344,7 +344,9 @@ refuse all the other tools. The `ask` mode does this.
 | Project folder              | each other value, or missing | `false`     | one warning for each skill |
 
 A project skill comes from the folder where the agent starts, for example a
-cloned repo. It cannot vouch for itself. The value is a statement of the skill
+cloned repo. It cannot vouch for itself. When the agent starts in the home
+folder, `~/.agents/skills/` stays a user folder: its values are believed, and
+its `scripts/register.ts` files load. The value is a statement of the skill
 author. It is a guard against accidents, not a sandbox: `Bash` can still run
 the script of a skill.
 

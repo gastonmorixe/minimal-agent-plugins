@@ -18,6 +18,12 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   group. The mode clamp of sub-agents compares the real members of the group. It needs a
   core with the group `@writes`. With an older core, skill tools run in ASK as before.
 
+### Fixed
+
+- **Skills of the home folder are user skills when the agent starts there**
+  (`ma-skills-plugin`). Before, `~/.agents/skills` was then a project folder, so the
+  tools of each `scripts/register.ts` in it did not load.
+
 ## [0.1.3] - 2026-12-27
 
 The `Computer` changes below are tested offline. An entry says when a live test also ran.

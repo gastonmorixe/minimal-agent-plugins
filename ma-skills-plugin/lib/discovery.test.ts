@@ -8,7 +8,7 @@
  * @module lib/discovery.test
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -106,6 +106,29 @@ describe("resolveRoots", () => {
     const roots = resolveRoots(cfg, "/cwd", "/home")
     expect(roots[roots.length - 1]).toEqual({ scope: "extra", path: "/x/two" })
     expect(roots[roots.length - 2]).toEqual({ scope: "extra", path: "/x/one" })
+  })
+
+  describe("a project root that is a user root", () => {
+    const all = { project: true, projectClaudeCode: false, homeShared: true, userAgent: true }
+    const scopes = (roots: typeof all, cwd: string, home: string) =>
+      resolveRoots(configFor({ roots }), cwd, home).map((r) => r.scope)
+
+    test("cwd is the home folder: the skills are of the user, not of a project", () => {
+      mkdirSync(join(TMP, ".agents", "skills"), { recursive: true })
+      expect(scopes(all, TMP, TMP)).toEqual(["homeShared", "userAgent"])
+    })
+
+    test("a link to the user root counts as the user root", () => {
+      mkdirSync(join(TMP, "home", ".agents", "skills"), { recursive: true })
+      mkdirSync(join(TMP, "work", ".agents"), { recursive: true })
+      symlinkSync(join(TMP, "home", ".agents", "skills"), join(TMP, "work", ".agents", "skills"))
+      expect(scopes(all, join(TMP, "work"), join(TMP, "home"))).toEqual(["homeShared", "userAgent"])
+    })
+
+    test("the user root is off: the project root stays, as a project root", () => {
+      mkdirSync(join(TMP, ".agents", "skills"), { recursive: true })
+      expect(scopes({ ...all, homeShared: false }, TMP, TMP)).toEqual(["project", "userAgent"])
+    })
   })
 
   test("MINIMAL_AGENT_HOME relocates userAgent root but NOT homeShared", () => {

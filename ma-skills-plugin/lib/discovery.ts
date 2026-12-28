@@ -24,7 +24,7 @@
  * @module lib/discovery
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 
@@ -44,8 +44,21 @@ export interface ResolvedRoot {
   path: string
 }
 
+/** The real path, or the path itself when it does not exist. */
+function realOf(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
 /**
  * Resolve enabled roots into absolute paths in precedence order.
+ *
+ * When the agent starts in the home folder, `<cwd>/.agents/skills` is the
+ * enabled user root `~/.agents/skills`. Then the project root is left out: the
+ * skills are the ones of the user, not of a repo.
  *
  * `cwd` is split out so tests can drive discovery from a tmpdir without
  * mutating `process.cwd()`. `home` is split out for the same reason.
@@ -76,7 +89,10 @@ export function resolveRoots(
   for (const extra of config.extraRoots) {
     roots.push({ scope: "extra", path: extra })
   }
-  return roots
+  const isUser = (r: ResolvedRoot) => r.scope === "homeShared" || r.scope === "userAgent"
+  const isProject = (r: ResolvedRoot) => r.scope === "project" || r.scope === "projectClaudeCode"
+  const userPaths = new Set(roots.filter(isUser).map((r) => realOf(r.path)))
+  return roots.filter((r) => !isProject(r) || !userPaths.has(realOf(r.path)))
 }
 
 // ---------------------------------------------------------------------------
