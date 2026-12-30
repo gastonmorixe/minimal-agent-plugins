@@ -594,14 +594,13 @@ export const CAPS_GEMINI_4_ARGON: Capabilities = {
 }
 
 /**
- * Iceman Contributor Free — 262_144 ctx, 131_072 output, text-only.
- * Caps: models.dev opencode-go (2026-10-24). Surface: Chat (provider api
- * `.../openai/v1`). models.dev lists reasoning with empty options; single
- * medium level.
+ * Iceman Contributor Free: text only. The live Go list gives no effort options.
+ * Keep the existing medium level.
  */
 export const CAPS_ICEMAN_CONTRIBUTOR_FREE: Capabilities = {
-  ...chatBase(262_144, 131_072, M_TEXT),
+  ...chatBase(1_048_576, 131_072, M_TEXT),
   ...thinkExtended(["medium"], "medium"),
+  midConversationSystem: false,
 }
 
 /**

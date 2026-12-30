@@ -14,17 +14,23 @@ import type { Capabilities } from "@minimal-agent/core/plugin-api/llm/capabiliti
 import { estimatorForModelId } from "../ma-token-estimate-kit/src/index.ts"
 
 import {
+  CAPS_DEEPSEEK_V4_1_FLASH_1017,
   CAPS_DEEPSEEK_V4_FLASH,
   CAPS_DEEPSEEK_V4_PRO,
   CAPS_GLM_5_2,
+  CAPS_GLM_5_3,
+  CAPS_GLM_5_3_FLASH,
   CAPS_KIMI_K2_6,
   CAPS_KIMI_K2_7_CODE,
   CAPS_KIMI_K3,
+  CAPS_KIMI_K3_1_PRO,
   CAPS_MIMO_V2_5,
   CAPS_MIMO_V2_5_PRO,
   CAPS_MINIMAX_M3,
+  CAPS_MINIMAX_M3_1_FLASH,
   CAPS_QWEN3_7_MAX,
   CAPS_QWEN3_7_PLUS,
+  CAPS_QWEN3_8_MAX,
 } from "./capabilities.ts"
 import type { MTokRate } from "./lib/host-types.ts"
 import type { ModelRegistrar } from "./lib/provider-plugin.ts"
@@ -65,7 +71,8 @@ interface BuiltinModel {
 }
 
 /**
- * Full ClinePass catalog (11 models) as of 2026-07-30.
+ * Keep the original order for tag selection. Append models only when the
+ * Pass docs and SDK agree on the slug.
  * Sources: docs.cline.bot/getting-started/clinepass + Cline SDK
  * `catalog.generated.ts` `"cline-pass"` (caps). IDs must be sent exactly as listed.
  * Non-`cline-pass/*` rows sometimes appear under that provider section in the
@@ -156,6 +163,48 @@ const BUILTIN_MODELS: BuiltinModel[] = [
     tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision", "balanced"],
     capabilities: CAPS_QWEN3_7_PLUS,
     pricing: PRICING_QWEN3_7_PLUS,
+  },
+  {
+    id: "cline-pass/glm-5.3",
+    displayName: "GLM 5.3 (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context"],
+    capabilities: CAPS_GLM_5_3,
+    pricing: PRICING_CLINEPASS_GENERIC,
+  },
+  {
+    id: "cline-pass/glm-5.3-flash",
+    displayName: "GLM 5.3 Flash (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision"],
+    capabilities: CAPS_GLM_5_3_FLASH,
+    pricing: PRICING_CLINEPASS_GENERIC,
+  },
+  {
+    id: "cline-pass/kimi-k3.1-pro",
+    displayName: "Kimi K3.1 Pro (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision"],
+    capabilities: CAPS_KIMI_K3_1_PRO,
+    pricing: PRICING_CLINEPASS_GENERIC,
+  },
+  {
+    id: "cline-pass/deepseek-v4.1-flash-1017",
+    displayName: "DeepSeek V4.1 Flash 1017 (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision"],
+    capabilities: CAPS_DEEPSEEK_V4_1_FLASH_1017,
+    pricing: PRICING_CLINEPASS_GENERIC,
+  },
+  {
+    id: "cline-pass/minimax-m3.1-flash",
+    displayName: "MiniMax M3.1 Flash (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision"],
+    capabilities: CAPS_MINIMAX_M3_1_FLASH,
+    pricing: PRICING_CLINEPASS_GENERIC,
+  },
+  {
+    id: "cline-pass/qwen3.8-max",
+    displayName: "Qwen3.8 Max (ClinePass)",
+    tags: ["clinepass", "openai-compatible", "reasoning", "1m-context", "vision"],
+    capabilities: CAPS_QWEN3_8_MAX,
+    pricing: PRICING_CLINEPASS_GENERIC,
   },
 ]
 

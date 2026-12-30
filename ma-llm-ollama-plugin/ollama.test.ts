@@ -547,9 +547,16 @@ describe("ollama registration seam", () => {
   it("registers the full catalog + adapter through the setup ctx", () => {
     const { ctx, models, adapters, defaultId } = fakeCtx()
     ollamaProviderPlugin.register(ctx)
-    // Models contributed only through ctx.models — live /api/tags snapshot
-    // 2026-12-12 (27 live, 27 registered).
-    expect(models.length).toBe(27)
+    // Public cloud tags from https://ollama.com/api/tags.
+    expect(models).toHaveLength(30)
+    expect(new Set(models.map((model) => model.id)).size).toBe(models.length)
+    for (const id of ["deepseek-v4.1-flash:1214", "nemotron-3.5-super"]) {
+      const model = models.find((entry) => entry.id === id)
+      expect(model?.tags).toContain("tools")
+      expect(model?.capabilities.thinking.adaptive).toBe(true)
+      expect(model?.capabilities.modalities.image).toBe(true)
+    }
+    expect(models.find((model) => model.id === "clef-2:35b-a3b")?.tags).toContain("caps-unknown")
     expect(models.every((m) => m.providerId === "ollama")).toBe(true)
     expect(models.every((m) => m.surfaceId === "custom")).toBe(true)
     // A representative spread of families is present (ids match live tags).

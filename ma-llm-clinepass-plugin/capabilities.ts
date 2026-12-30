@@ -4,7 +4,7 @@
  * Sourced from Cline's generated catalog
  * (`sdk/packages/llms/src/catalog/catalog.generated.ts` under `"cline-pass"`)
  * plus product docs (docs.cline.bot/getting-started/clinepass). All models speak
- * OpenAI Chat Completions. Refreshed 2026-07-30.
+ * OpenAI Chat Completions. The adapter accepts images but cannot encode video.
  *
  * @module llm/providers/clinepass/capabilities
  */
@@ -112,8 +112,50 @@ export const CAPS_KIMI_K2_6: Capabilities = baseReasoning({
 /** DeepSeek V4 Pro — 1M context, flagship reasoning. */
 export const CAPS_DEEPSEEK_V4_PRO: Capabilities = baseReasoning({
   contextWindow: 1_048_576,
-  maxOutputTokens: 384_000,
+  maxOutputTokens: 393_216,
 })
+
+// Use the plugin default of medium where possible. Otherwise select high,
+// the common reasoning level of the Pass models without medium.
+const EFFORT_GLM_5_3 = { levels: ["low", "high", "max"], default: "high" } as const
+const EFFORT_NONE_TO_MAX = { levels: ["none", "low", "high", "max"], default: "high" } as const
+
+/** GLM 5.3 accepts text. Only the Flash variant accepts images. */
+export const CAPS_GLM_5_3: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_048_576, maxOutputTokens: 131_072 }),
+  effort: EFFORT_GLM_5_3,
+}
+
+/** GLM 5.3 Flash. */
+export const CAPS_GLM_5_3_FLASH: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_048_576, maxOutputTokens: 131_072, vision: true }),
+  effort: EFFORT_GLM_5_3,
+}
+
+/** Kimi K3.1 Pro. */
+export const CAPS_KIMI_K3_1_PRO: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_048_576, maxOutputTokens: 770_000, vision: true }),
+  effort: EFFORT_NONE_TO_MAX,
+}
+
+/** DeepSeek V4.1 Flash, dated Pass slug only. */
+export const CAPS_DEEPSEEK_V4_1_FLASH_1017: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_048_576, maxOutputTokens: 384_000, vision: true }),
+  effort: EFFORT_NONE_TO_MAX,
+}
+
+/** MiniMax M3.1 Flash. */
+export const CAPS_MINIMAX_M3_1_FLASH: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_048_576, maxOutputTokens: 524_288, vision: true }),
+  effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
+}
+
+/** Qwen3.8 Max does not list structured output in the Pass catalog. */
+export const CAPS_QWEN3_8_MAX: Capabilities = {
+  ...baseReasoning({ contextWindow: 1_000_000, maxOutputTokens: 128_000, vision: true }),
+  effort: { levels: ["low", "medium", "xhigh"], default: "medium" },
+  structuredOutputs: false,
+}
 
 /** DeepSeek V4 Flash — 1M context, cheap scout. */
 export const CAPS_DEEPSEEK_V4_FLASH: Capabilities = {

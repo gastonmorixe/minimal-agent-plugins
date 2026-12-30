@@ -237,6 +237,19 @@ export const CAPS_MUSE_EMBER_1_0_CHAT: Capabilities = {
   maxOutputTokens: MAX_OUT_EMBER,
 }
 
+/** https://dev.meta.ai/docs/muse-ember lists the same limits for both versions. */
+const EMBER_1_1 = { vision: true, effort: { ...EFFORT_MUSE_FULL, default: "max" } }
+
+export const CAPS_MUSE_EMBER_1_1_RESPONSES: Capabilities = {
+  ...responsesCaps(EMBER_1_1),
+  maxOutputTokens: MAX_OUT_EMBER,
+}
+
+export const CAPS_MUSE_EMBER_1_1_CHAT: Capabilities = {
+  ...chatCaps(EMBER_1_1),
+  maxOutputTokens: MAX_OUT_EMBER,
+}
+
 /** @deprecated use CAPS_MUSE_SPARK_1_3_RESPONSES */
 export const CAPS_MUSE_SPARK_1_3 = CAPS_MUSE_SPARK_1_3_RESPONSES
 

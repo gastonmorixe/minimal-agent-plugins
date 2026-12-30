@@ -76,8 +76,29 @@ describe("OpenCode Zen per-model input formats", () => {
     ])
   })
 
-  it("a Responses model (grok-4.7, gpt luna) takes its live images and PDF", () => {
-    expect(types("grok-4.7")).toEqual(["image/jpeg", "image/png", "application/pdf"])
+  it("reports Astra images and PDF but not audio on Responses", () => {
+    for (const id of ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"]) {
+      const m = reg.resolveModel(id)
+      expect(m.surfaceId).toBe("openai-responses")
+      expect(m.capabilities.modalities).toEqual({
+        image: true,
+        pdf: true,
+        audio: false,
+        video: false,
+      })
+      expect(types(id)).toEqual([
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+        "application/pdf",
+      ])
+      expect([...opencodeZenAdapter.mediaLimits!(m).acceptedMimeTypes]).toEqual([...types(id)])
+    }
+  })
+
+  it("uses the current Grok and Luna input lists", () => {
+    expect(types("grok-4.7")).toEqual(["image/jpeg", "image/png", "image/webp"])
     expect(types("gpt-6-luna")).toEqual([
       "image/jpeg",
       "image/png",

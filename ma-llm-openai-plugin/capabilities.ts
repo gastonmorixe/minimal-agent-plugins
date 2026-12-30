@@ -361,8 +361,9 @@ export const CAPS_GPT_6_2_ASTRA_CHAT: Capabilities = {
 }
 
 /**
- * GPT-6.3 Astra (live `GET /v1/models` 2026-12-12, no shutdown date).
- * No model card source yet: mirrors 6.2 Astra (ladder, window, Fast).
+ * https://developers.openai.com/api/docs/models/gpt-6.3-astra
+ * Fixed efforts and context limits match GPT-6.2 Astra. Fast, not Ultrafast.
+ * The Responses encoder does not send audio or persistent reasoning.
  */
 export const CAPS_GPT_6_3_ASTRA_RESPONSES: Capabilities = {
   ...CAPS_GPT_6_2_ASTRA_RESPONSES,

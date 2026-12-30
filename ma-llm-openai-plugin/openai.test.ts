@@ -94,6 +94,33 @@ describe("registerOpenAIModels", () => {
     expect(chat.capabilities.thinking.visible).toBe(false)
   })
 
+  it("keeps GPT-6.3 Astra limits and fixed effort on both surfaces", () => {
+    const reg = makeTestRegistry()
+    registerOpenAIModels(reg.models)
+    for (const alias of ["astra-6.3", "astra-6.3-chat"]) {
+      const model = reg.resolveModel(alias)
+      const chat = alias.endsWith("-chat")
+      expect(model.vendorIds?.firstParty).toBe("gpt-6.3-astra")
+      expect(model.surfaceId).toBe(chat ? "openai-chat-completions" : "openai-responses")
+      expect(model.knowledgeCutoff).toBe("2026-05-18")
+      expect(model.capabilities).toMatchObject({
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "low" },
+        speedFast: true,
+        thinking: { visible: !chat },
+        modalities: { image: true, audio: false, video: false },
+        structuredOutputs: true,
+      })
+      expect(model.pricing).toMatchObject({
+        inputUSD: 8,
+        outputUSD: 40,
+        cacheReadUSD: 0.4,
+        cacheWriteUSD: 10,
+      })
+    }
+  })
+
   it("registers gpt-6.2 Astra + Sol alongside the 6.1 generation", () => {
     const reg = makeTestRegistry()
     const ids = registerOpenAIModels(reg.models)

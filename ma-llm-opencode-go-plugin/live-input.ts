@@ -1,7 +1,7 @@
 /**
  * Snapshot of `modalities.input` per model from the live catalog
- * (https://opencode.ai/inference/go/openai/v1/models, 2026-12-15, 31 chat
- * models). Each list names the input types that the gateway takes for the
+ * (https://opencode.ai/inference/go/openai/v1/models, 2026-12-30).
+ * Each list names the input types that the gateway takes for the
  * model. Update it from the live catalog when the gateway adds a model.
  *
  * @module llm/providers/opencode-go/live-input
@@ -166,7 +166,14 @@ export const LIVE_INPUT_MODALITIES: Readonly<Record<string, readonly string[]>> 
   "gemini-4-argon": L3,
   "glm-5.3-flash": L4,
   "glm-5.4": L5,
-  "grok-4.7": L5,
+  "grok-4.7": ["text", "image/jpeg", "image/png", "image/webp"],
+  "deepseek-v4.1-flash-fast": L2,
+  "glm-5.3-fast": L0,
+  "kimi-k3.1-pro-fast": L7,
+  "kimi-k3.2-flash": L7,
+  "muse-ember-1.1": L15,
+  "subq-savant-1.4": L14,
+  "subq-savant-1.5": L14,
   hy4: L6,
   "hy4-flash": L6,
   "kimi-k3": L7,

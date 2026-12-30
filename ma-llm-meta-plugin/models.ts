@@ -23,6 +23,8 @@ import { estimatorForFamily } from "../ma-token-estimate-kit/src/index.ts"
 import {
   CAPS_MUSE_EMBER_1_0_CHAT,
   CAPS_MUSE_EMBER_1_0_RESPONSES,
+  CAPS_MUSE_EMBER_1_1_CHAT,
+  CAPS_MUSE_EMBER_1_1_RESPONSES,
   CAPS_MUSE_SPARK_1_1_CHAT,
   CAPS_MUSE_SPARK_1_1_RESPONSES,
   CAPS_MUSE_SPARK_1_2_CHAT,
@@ -41,6 +43,7 @@ import type { ModelRegistrar, ProviderModelSpec } from "./lib/provider-plugin.ts
 import {
   PRICING_META_GENERIC,
   PRICING_MUSE_EMBER_1_0,
+  PRICING_MUSE_EMBER_1_1,
   PRICING_MUSE_SPARK_1_1,
   PRICING_MUSE_SPARK_1_2,
   PRICING_MUSE_SPARK_1_2_CONTRIBUTOR,
@@ -89,6 +92,8 @@ const BUILTIN_IDS = [
   "muse-wonder-1.0-chat",
   "muse-ember-1.0",
   "muse-ember-1.0-chat",
+  "muse-ember-1.1",
+  "muse-ember-1.1-chat",
 ] as const
 
 function reg(
@@ -443,11 +448,45 @@ export function registerMetaModels(registrar: ModelRegistrar): string[] {
     pricing: PRICING_MUSE_EMBER_1_0,
   })
 
+  // https://dev.meta.ai/docs/muse-ember. Keep existing aliases and tag picks first.
+  const emberTags = [
+    "meta",
+    "muse",
+    "openai-compatible",
+    "reasoning",
+    "1m-context",
+    "code",
+    "vision",
+    "multimodal",
+    "video",
+  ]
+  reg(registrar, {
+    id: "muse-ember-1.1",
+    surfaceId: "openai-responses",
+    displayName: "Muse Ember 1.1",
+    wireId: "muse-ember-1.1",
+    tags: [...emberTags, "cheap", "scout", "responses"],
+    capabilities: CAPS_MUSE_EMBER_1_1_RESPONSES,
+    pricing: PRICING_MUSE_EMBER_1_1,
+  })
+  reg(registrar, {
+    id: "muse-ember-1.1-chat",
+    surfaceId: "openai-chat-completions",
+    displayName: "Muse Ember 1.1 (Chat)",
+    wireId: "muse-ember-1.1",
+    tags: [...emberTags, "chat"],
+    capabilities: CAPS_MUSE_EMBER_1_1_CHAT,
+    pricing: PRICING_MUSE_EMBER_1_1,
+  })
+
   registrar.setDefault(META_DEFAULT_MODEL_ID)
   return [...localCatalog.keys()]
 }
 
 function capsForAdHoc(id: string, isChat: boolean): Capabilities {
+  if (/^muse-ember-1\.1(-chat)?$/i.test(id)) {
+    return isChat ? CAPS_MUSE_EMBER_1_1_CHAT : CAPS_MUSE_EMBER_1_1_RESPONSES
+  }
   if (/1\.3-contributor/i.test(id)) {
     return isChat ? CAPS_MUSE_SPARK_1_3_CONTRIBUTOR_CHAT : CAPS_MUSE_SPARK_1_3_CONTRIBUTOR_RESPONSES
   }
@@ -464,6 +503,7 @@ function capsForAdHoc(id: string, isChat: boolean): Capabilities {
 }
 
 function pricingForAdHoc(id: string): MTokRate {
+  if (/^muse-ember-1\.1(-chat)?$/i.test(id)) return PRICING_MUSE_EMBER_1_1
   if (/contributor/i.test(id)) {
     return /1\.3/i.test(id)
       ? PRICING_MUSE_SPARK_1_3_CONTRIBUTOR

@@ -125,7 +125,7 @@ describe("meta plugin shape", () => {
   it("registers Muse Spark Responses + Chat companions", () => {
     const r = makeTestRegistry()
     const ids = registerMetaModels(r.models)
-    expect(ids).toHaveLength(14)
+    expect(ids).toHaveLength(16)
     expect(ids).toEqual(listMetaBuiltinModelIds())
     expect(ids).toContain("muse-wonder-1.0")
     expect(ids).toContain("muse-wonder-1.0-chat")
@@ -141,8 +141,25 @@ describe("meta plugin shape", () => {
     expect(ids).toContain("muse-spark-1.1-chat")
     expect(ids).toContain("muse-spark-1.2-contributor")
     expect(ids).toContain("muse-spark-1.2-contributor-chat")
-    expect(listMetaBuiltinModelIds()).toHaveLength(14)
+    expect(listMetaBuiltinModelIds()).toHaveLength(16)
     expect(META_DEFAULT_MODEL_ID).toBe("muse-spark-1.3")
+  })
+
+  it("registers Muse Ember 1.1 on both surfaces without moving the Ember alias", () => {
+    const r = setup()
+    for (const id of ["muse-ember-1.1", "muse-ember-1.1-chat"]) {
+      const model = r.resolveModel(id)
+      expect(model.vendorIds?.firstParty).toBe("muse-ember-1.1")
+      expect(model.surfaceId).toBe(
+        id.endsWith("-chat") ? "openai-chat-completions" : "openai-responses",
+      )
+      expect(model.capabilities.contextWindow).toBe(1_048_576)
+      expect(model.capabilities.maxOutputTokens).toBe(524_288)
+      expect(model.capabilities.effort.default).toBe("max")
+      expect(model.capabilities.inputMimeTypes).toContain("video/mp4")
+      expect(model.pricing).toMatchObject({ inputUSD: 0.07, outputUSD: 0.35, cacheReadUSD: 0.002 })
+    }
+    expect(r.resolveModel("muse-ember-1.0").aliases).toContain("ember")
   })
 
   it("bootstrap registers adapter + models", () => {

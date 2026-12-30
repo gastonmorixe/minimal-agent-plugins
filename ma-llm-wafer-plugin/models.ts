@@ -10,15 +10,8 @@
  * `"GLM-5.3"`, `"DeepSeek-V4-Flash-0731-Fast"`). The catalog is registered at plugin
  * activation time via `registerWaferModels()`.
  *
- * Catalog snapshot: live `GET https://pass.wafer.ai/v1/models` as of
- * 2026-12-12 (13 entries, all with a `wafer` metadata block, all
- * registered). Only entries with a `wafer` metadata block are registered.
- * Wafer serves dated checkpoints (`-0423`, `-1017`) as distinct SKUs with
- * their own rates, so they register as separate models. Ids that left the
- * live list (`GLM-5.1`, `Kimi-K2.6`, `MiniMax-M3`, `MiniMax-M3.1-Flash`,
- * `glm5.2-fast`, `kimi-k3-fast`) are removed: this plugin has no former-id
- * mechanism, and an unknown id still works on the wire through
- * {@link registerWaferModel}.
+ * Source: https://pass.wafer.ai/v1/models and https://www.wafer.ai/pricing.md.
+ * Keep dated checkpoints separate, including the prior Flash 0423 entry.
  *
  * @module llm/providers/wafer/models
  */
@@ -29,6 +22,7 @@ import { estimatorForModelId } from "../ma-token-estimate-kit/src/index.ts"
 
 import {
   CAPS_DEEPSEEK_V4_1_FLASH,
+  CAPS_DEEPSEEK_V4_1_FLASH_1214,
   CAPS_DEEPSEEK_V4_FLASH_0423,
   CAPS_DEEPSEEK_V4_FLASH_0731_FAST,
   CAPS_DEEPSEEK_V4_PRO,
@@ -36,6 +30,7 @@ import {
   CAPS_GLM_5_2,
   CAPS_GLM_5_3,
   CAPS_GLM_5_3_FLASH,
+  CAPS_GLM_5_4,
   CAPS_KIMI_K3,
   CAPS_KIMI_K3_1_PRO,
   CAPS_QWEN3_8_27B,
@@ -50,6 +45,7 @@ import {
   PRICING_GLM_5_2,
   PRICING_GLM_5_3,
   PRICING_GLM_5_3_FLASH,
+  PRICING_GLM_5_4,
   PRICING_KIMI_K3,
   PRICING_KIMI_K3_1_PRO,
   PRICING_KIMI_K3_1_PRO_US,
@@ -82,9 +78,7 @@ export interface WaferPricing {
 }
 
 /**
- * Built-in model catalog (13 entries). Each entry is a model advertised by the
- * live `GET /v1/models` endpoint (with a `wafer` block) as of 2026-12-12.
- * `MiniMax-M3.1-Flash` was retired and removed from the live list.
+ * Built-in catalog of public Wafer models and prior checkpoints.
  * The first entry is the default. Role tags: scout = `cheap` + `scout`
  * (GLM-5.3-Flash), balanced = `balanced` (GLM-5.2), deep = `flagship` +
  * `deep` (GLM-5.3).
@@ -121,14 +115,14 @@ const BUILTIN_MODELS = [
   {
     id: "Kimi-K3.1-Pro",
     displayName: "Kimi-K3.1-Pro (Wafer)",
-    tags: ["wafer", "openai-compatible", "reasoning", "vision"],
+    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context"],
     capabilities: CAPS_KIMI_K3_1_PRO,
     pricing: PRICING_KIMI_K3_1_PRO,
   },
   {
     id: "Kimi-K3.1-Pro-US",
     displayName: "Kimi-K3.1-Pro (US) (Wafer)",
-    tags: ["wafer", "openai-compatible", "reasoning", "vision"],
+    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context"],
     capabilities: CAPS_KIMI_K3_1_PRO,
     pricing: PRICING_KIMI_K3_1_PRO_US,
   },
@@ -180,6 +174,21 @@ const BUILTIN_MODELS = [
     tags: ["wafer", "openai-compatible", "reasoning", "1m-context"],
     capabilities: CAPS_ERGO,
     pricing: PRICING_ERGO,
+  },
+  {
+    id: "GLM-5.4",
+    displayName: "GLM-5.4 (Wafer)",
+    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context"],
+    capabilities: CAPS_GLM_5_4,
+    pricing: PRICING_GLM_5_4,
+  },
+  {
+    id: "DeepSeek-V4.1-Flash-1214",
+    displayName: "DeepSeek-V4.1-Flash-1214 (Wafer)",
+    tags: ["wafer", "openai-compatible", "reasoning", "vision", "1m-context", "cheap"],
+    capabilities: CAPS_DEEPSEEK_V4_1_FLASH_1214,
+    // The 1214 and 1017 checkpoints have the same rates.
+    pricing: PRICING_DEEPSEEK_V4_1_FLASH_1017,
   },
 ]
 

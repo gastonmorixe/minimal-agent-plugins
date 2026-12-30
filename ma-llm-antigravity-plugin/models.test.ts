@@ -282,6 +282,35 @@ describe("live catalog", () => {
     expect(registered.map((s) => s.id)).toEqual(["gemini-5-krypton"])
   })
 
+  it("keeps provider limits for new single models and the default family row", () => {
+    const limits = { maxTokens: 98_304, maxOutputTokens: 12_288 }
+    rememberAntigravityLiveCatalog({
+      models: {
+        "gemini-test-single": limits,
+        "gemini-test-group-low": { maxTokens: 32_768, maxOutputTokens: 8192 },
+        "gemini-test-group-high": limits,
+      },
+      defaultAgentModelId: "gemini-test-group-high",
+      groupedModels: {
+        "gemini-test-group": {
+          supportedThinkingLevels: [{ thinkingSuffix: "low" }, { thinkingSuffix: "high" }],
+        },
+      },
+    })
+    const registered: ProviderModelSpec[] = []
+    for (const id of ["gemini-test-single", "gemini-test-group-low"]) {
+      registerAntigravityAdHocModelInto(
+        { register: (s) => registered.push(s), setDefault: () => {} },
+        id,
+      )
+    }
+    expect(registered.map((s) => s.id)).toEqual(["gemini-test-single", "gemini-test-group"])
+    for (const spec of registered) {
+      expect(spec.capabilities.contextWindow).toBe(limits.maxTokens)
+      expect(spec.capabilities.maxOutputTokens).toBe(limits.maxOutputTokens)
+    }
+  })
+
   it("drops a family level that has no backend row", () => {
     const rows = antigravitySpecsFromCatalog({
       models: { "gemini-x-low": { maxOutputTokens: 65_536 } },

@@ -282,6 +282,23 @@ describe("fetchGenericEndpointModelLimits & probeGenericEndpointModel", () => {
       40_000,
     )
 
+    // A new startup probe must replace the previous limit, not the explicit override.
+    globalThis.fetch = (async () => {
+      fetched++
+      return Response.json({
+        data: [{ id: "Swift-Qwen4-35B-A3B-MLX-4bit", context_length: 65_536 }],
+      })
+    }) as unknown as typeof fetch
+    genericEndpointProviderPlugin.onStartupProbe?.({
+      auth: { kind: "custom", headers: {} },
+      modelId: "Swift-Qwen4-35B-A3B-MLX-4bit",
+    })
+    await Bun.sleep(0)
+    const refreshed = registered.get("Swift-Qwen4-35B-A3B-MLX-4bit")?.capabilities
+    expect(refreshed?.contextWindow).toBe(65_536)
+    expect(refreshed?.maxOutputTokens).toBe(40_000)
+    expect(fetched).toBe(2)
+
     // When both limits are explicitly set, probe skips network I/O entirely.
     setEnv({
       MINIMAL_AGENT_ENDPOINT: "http://127.0.0.1:8000/v1/chat/completions",
@@ -294,6 +311,6 @@ describe("fetchGenericEndpointModelLimits & probeGenericEndpointModel", () => {
       modelId: "Swift-Qwen4-35B-A3B-MLX-4bit",
     })
     await Bun.sleep(20)
-    expect(fetched).toBe(1)
+    expect(fetched).toBe(2)
   })
 })

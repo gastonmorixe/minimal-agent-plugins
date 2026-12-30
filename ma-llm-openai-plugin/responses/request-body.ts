@@ -112,20 +112,16 @@ export const OPENAI_SERVICE_TIERS = new Set([
   "ultrafast",
 ])
 
-/**
- * Ultrafast is Responses-API only (developers.openai.com/api/docs/guides/ultrafast-mode,
- * 2026-09-29: `gpt-6-astra` with `service_tier: "ultrafast"`, preview for
- * gpt-5.6-sol). The Codex catalog lists no Ultrafast tier, so it is never
- * implied by `speed:"fast"`. Callers opt in with `serviceTier: "ultrafast"`.
- */
+/** Responses only. Callers must select Ultrafast explicitly, not with `speed: "fast"`. */
 export const OPENAI_ULTRAFAST_SERVICE_TIER = "ultrafast"
 
-/**
- * Wire model ids that accept `service_tier: "ultrafast"`. Verified live on
- * 2026-09-29 with an API key: `gpt-6-astra` returns 200 (tier=ultrafast),
- * `gpt-6.1-sol` and `gpt-6-luna` return 400 "Invalid service_tier argument".
- */
-export const OPENAI_ULTRAFAST_MODELS: ReadonlySet<string> = new Set(["gpt-6-astra"])
+/** Wire model IDs from https://developers.openai.com/api/docs/guides/ultrafast-mode */
+export const OPENAI_ULTRAFAST_MODELS: ReadonlySet<string> = new Set([
+  "gpt-6-astra",
+  "gpt-6.1-sol",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+])
 
 /** Wire value for Codex / ChatGPT Fast mode (`speed:"fast"` / `/fast`). */
 export const OPENAI_FAST_SERVICE_TIER = "priority"

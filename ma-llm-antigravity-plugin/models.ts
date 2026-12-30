@@ -223,10 +223,21 @@ interface NormalRow {
   id: string
   name: string
   max?: number
-  out: number
+  out?: number
   img: boolean
   recommended?: boolean
   vertexModelId?: string
+}
+
+/** Keep the family defaults only for limits the catalog does not supply. */
+function catalogCapabilities(row: NormalRow): Capabilities {
+  const { id, max, out } = row
+  const caps = antigravityCapabilitiesFor({ id, max, out: out ?? 65_536 })
+  return {
+    ...caps,
+    contextWindow: max && Number.isSafeInteger(max) && max > 0 ? max : caps.contextWindow,
+    maxOutputTokens: out && Number.isSafeInteger(out) && out > 0 ? out : caps.maxOutputTokens,
+  }
 }
 
 function tagsFor(capabilities: Capabilities, img: boolean, recommended?: boolean): string[] {
@@ -242,7 +253,7 @@ function tagsFor(capabilities: Capabilities, img: boolean, recommended?: boolean
 function singleSpec(r: NormalRow): ProviderModelSpec {
   const levels = singleEffortLevels(r.id)
   const capabilities = withStructuredOutputs(
-    withEffort(antigravityCapabilitiesFor(r), levels, levels[0]),
+    withEffort(catalogCapabilities(r), levels, levels[0]),
     r.id,
   )
   return {
@@ -261,7 +272,7 @@ function singleSpec(r: NormalRow): ProviderModelSpec {
 /** Spec of one family. `rep` is the backend row of the default effort. */
 function groupSpec(group: AntigravityModelGroup, rep: NormalRow): ProviderModelSpec {
   const capabilities = withStructuredOutputs(
-    withEffort(antigravityCapabilitiesFor(rep), group.levels, group.defaultEffort),
+    withEffort(catalogCapabilities(rep), group.levels, group.defaultEffort),
     group.base,
   )
   return {
@@ -338,7 +349,7 @@ function normalFromCatalog(id: string, r: CatalogModelRow): NormalRow {
     id,
     name: r.displayName ?? id,
     max: r.maxTokens,
-    out: r.maxOutputTokens ?? 65_536,
+    out: r.maxOutputTokens,
     img: r.supportsImages ?? true,
     recommended: r.recommended,
     vertexModelId: r.vertexModelId,
@@ -389,24 +400,20 @@ export const ANTIGRAVITY_MODEL_GROUPS: ReadonlyArray<AntigravityModelGroup> = ST
 /** A local view of a registered model, for label helpers. Keyed by id and alias. */
 const localCatalog = new Map<string, { name: string; contextWindow: number; tags: string[] }>()
 
-/** Family specs of the last live catalog, keyed by base id and by alias. */
-const liveFamilies = new Map<string, ProviderModelSpec>()
+/** Live specs by model id and family alias. */
+const liveSpecs = new Map<string, ProviderModelSpec>()
 
-/**
- * Keep the families of a live catalog, so a later ad hoc registration of a
- * new family (or of one of its suffixed ids) gets the family row.
- */
+/** Keep the provider limits for later ad hoc registration. */
 export function rememberAntigravityLiveCatalog(response: CatalogResponse): void {
   for (const spec of buildFromCatalog(response).specs) {
-    if (!spec.vendorIds?.[EFFORT_BASE_VENDOR_KEY]) continue
-    liveFamilies.set(spec.id, spec)
-    for (const alias of spec.aliases ?? []) liveFamilies.set(alias, spec)
+    liveSpecs.set(spec.id, spec)
+    for (const alias of spec.aliases ?? []) liveSpecs.set(alias, spec)
   }
 }
 
-/** Drop the remembered live families. Tests call this between cases. */
+/** Drop the remembered live rows. Tests call this between cases. */
 export function clearAntigravityLiveFamilies(): void {
-  liveFamilies.clear()
+  liveSpecs.clear()
 }
 
 function remember(spec: ProviderModelSpec): void {
@@ -440,10 +447,10 @@ export function registerAntigravityAdHocModelInto(
   row?: CatalogModelRow,
 ): void {
   if (localCatalog.has(modelId)) return
-  const family = liveFamilies.get(modelId)
-  if (family && !localCatalog.has(family.id)) {
-    registrar.register(family)
-    remember(family)
+  const live = liveSpecs.get(modelId)
+  if (live && (!row || live.vendorIds?.[EFFORT_BASE_VENDOR_KEY]) && !localCatalog.has(live.id)) {
+    registrar.register(live)
+    remember(live)
     return
   }
   const spec = antigravityModelSpecFromCatalog(modelId, row ?? {})

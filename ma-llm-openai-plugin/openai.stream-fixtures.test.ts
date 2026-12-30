@@ -494,24 +494,24 @@ describe("OpenAI — service_tier (provider-neutral serviceTier mapping)", () =>
     expect(body.service_tier).toBeUndefined()
   })
 
-  it("Responses: sends ultrafast for gpt-6-astra, Chat drops it, speed:fast stays priority", () => {
+  it("Responses: sends ultrafast only for supported models, Chat drops it, fast stays priority", () => {
     bootstrap()
-    const astra = { modelId: "gpt-6-astra", messages: [userText("hi")] }
-    expect(
-      buildOpenAIResponsesBody({ ...astra, serviceTier: "ultrafast" }, resolveModel("gpt-6-astra"))
-        .service_tier,
-    ).toBe("ultrafast")
-    expect(
-      buildOpenAIResponsesBody({ ...astra, speed: "fast" }, resolveModel("gpt-6-astra"))
-        .service_tier,
-    ).toBe("priority")
-    const chat = buildOpenAIChatBody(
-      { modelId: "gpt-6-astra-chat", messages: [userText("hi")], serviceTier: "ultrafast" },
-      resolveModel("gpt-6-astra-chat"),
-    )
-    expect(chat.service_tier).toBeUndefined()
-    // Not accepted by the API on these models (live 400): dropped, not sent.
-    for (const id of ["gpt-6.1-sol", "gpt-6-luna", "gpt-5.5"]) {
+    for (const id of ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]) {
+      const model = resolveModel(id)
+      const input = { modelId: id, messages: [userText("hi")] }
+      expect(
+        buildOpenAIResponsesBody({ ...input, serviceTier: "ultrafast" }, model).service_tier,
+      ).toBe("ultrafast")
+      expect(buildOpenAIResponsesBody({ ...input, speed: "fast" }, model).service_tier).toBe(
+        "priority",
+      )
+      const chat = buildOpenAIChatBody(
+        { ...input, modelId: `${id}-chat`, serviceTier: "ultrafast" },
+        resolveModel(`${id}-chat`),
+      )
+      expect(chat.service_tier).toBeUndefined()
+    }
+    for (const id of ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.5"]) {
       const b = buildOpenAIResponsesBody(
         { modelId: id, messages: [userText("hi")], serviceTier: "ultrafast" },
         resolveModel(id),

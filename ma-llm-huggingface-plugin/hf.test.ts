@@ -101,7 +101,7 @@ describe("llm-huggingface (OpenAI-compatible gateway, reuses llm-openai's wire l
     expect(adapter.displayName).toBe("HuggingFace")
   })
 
-  it("pins the curated 2026-11-18 catalog (ids, caps, pricing)", () => {
+  it("pins the curated catalog (ids, caps, pricing)", () => {
     const ids = registerHuggingFaceModels(makeTestRegistry().models)
     expect(ids).toEqual([
       "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -128,7 +128,12 @@ describe("llm-huggingface (OpenAI-compatible gateway, reuses llm-openai's wire l
     expect(glm.capabilities.modalities.image).toBe(false)
     expect(glm.pricing?.outputUSD).toBe(4.4)
     expect(glm.pricing?.inputUSD).toBe(1.4)
-    expect(resolveModel("MiniMaxAI/MiniMax-M3").capabilities.contextWindow).toBe(1_000_000)
+    // The largest window and structured output come from different backends.
+    const minimax = resolveModel("MiniMaxAI/MiniMax-M3").capabilities
+    expect(minimax.contextWindow).toBe(1_048_576)
+    expect(minimax.structuredOutputs).toBe(true)
+    expect(minimax.tools.userDefined).toBe(true)
+    expect(minimax.modalities.image).toBe(true)
   })
 
   it("registers ad-hoc slugs on demand", () => {

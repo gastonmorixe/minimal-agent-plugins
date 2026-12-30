@@ -215,8 +215,8 @@ export const PRICING_GPT_6_2_ASTRA: MTokRate = {
 }
 
 /**
- * gpt-6.3-astra pricing (unverified: no pricing page row yet 2026-12-12).
- * Mirrors gpt-6.2-astra short-context Standard until listed.
+ * Short-context Standard rates with 30-minute cache writes.
+ * https://developers.openai.com/api/docs/models/gpt-6.3-astra
  */
 export const PRICING_GPT_6_3_ASTRA: MTokRate = {
   inputUSD: 8,

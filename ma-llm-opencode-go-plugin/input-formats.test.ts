@@ -76,8 +76,8 @@ describe("OpenCode Go per-model input formats", () => {
     ])
   })
 
-  it("a Responses model (grok-4.7, gpt luna) takes its live images and PDF", () => {
-    expect(types("grok-4.7")).toEqual(["image/jpeg", "image/png", "application/pdf"])
+  it("uses the current Grok and Luna input lists", () => {
+    expect(types("grok-4.7")).toEqual(["image/jpeg", "image/png", "image/webp"])
     expect(types("gpt-6-luna")).toEqual([
       "image/jpeg",
       "image/png",

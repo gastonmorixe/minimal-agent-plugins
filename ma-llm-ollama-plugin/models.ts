@@ -3,17 +3,14 @@
  *
  * Ollama Cloud (ollama.com) serves frontier open-weight models over its native
  * `/api/chat` protocol. The catalog below is a snapshot of the live cloud
- * `/api/tags` listing (https://ollama.com/api/tags) as of **2026-12-12** (27
- * live slugs, 27 registered). The cloud API accepts the BARE model id
- * (`deepseek-v4.1-flash`, `gpt-oss:120b`); the `:cloud` tag is only needed for
- * the local `ollama run` path, not the direct ollama.com API.
+ * `/api/tags` listing (https://ollama.com/api/tags) as of 2026-12-30.
+ * The cloud API accepts the bare model id (`deepseek-v4.1-flash`, `gpt-oss:120b`).
+ * Only the local `ollama run` path needs the `:cloud` tag.
  *
- * **Sources (2026-12-12):** ids come from the live `/api/tags` listing. Context
- * windows and capability flags (reasoning, tool_call, image input) come from
- * the models.dev `ollama-cloud` provider (https://models.dev/api.json), because
- * `/api/tags` carries neither. Five live-only slugs (`hy4`, `ergo`, `clef:27b`,
- * `glm-5.4`, `deepseek-v4.1-flash:1017`) had no prior show or models.dev data
- * and use conservative defaults with the `caps-unknown` tag.
+ * The original context windows and capability flags came from the models.dev
+ * `ollama-cloud` provider (https://models.dev/api.json). New entries cite the
+ * Ollama library below. Entries without verified data use conservative defaults
+ * and the `caps-unknown` tag.
  * Do not invent context windows from tags alone.
  *
  * Only these live cloud slugs are registered here; any other cloud slug still
@@ -92,7 +89,7 @@ interface OllamaModelSpec {
 }
 
 /**
- * The built-in Ollama Cloud catalog — ids from live `/api/tags` (2026-12-12).
+ * The built-in Ollama Cloud catalog uses the public `/api/tags` ids.
  * This is the OFFLINE fallback + the source of capability gating when prior
  * `/api/show` data exists; `ProviderPlugin.listLiveModels` supplements it with
  * whatever the server currently serves.
@@ -210,6 +207,21 @@ const CATALOG_SPECS: OllamaModelSpec[] = [
   { id: "clef:27b", name: "Clef 27B", capsUnknown: true },
   { id: "glm-5.4", name: "GLM-5.4", capsUnknown: true },
   { id: "deepseek-v4.1-flash:1017", name: "DeepSeek V4.1 Flash 1017", capsUnknown: true },
+  // https://ollama.com/library/deepseek-v4.1-flash:1214-cloud lists 1M tokens.
+  {
+    id: "deepseek-v4.1-flash:1214",
+    name: "DeepSeek V4.1 Flash 1214",
+    ctx: 1 * M,
+    caps: ["thinking", "tools", "vision"],
+  },
+  // https://ollama.com/library/nemotron-3.5-super lists 1 million tokens.
+  {
+    id: "nemotron-3.5-super",
+    name: "Nemotron 3.5 Super",
+    ctx: 1 * M,
+    caps: ["thinking", "tools", "vision"],
+  },
+  { id: "clef-2:35b-a3b", name: "Clef 2 35B A3B", capsUnknown: true },
 ]
 
 /** Derive a full catalog entry (canonical capabilities + tags) from a spec. */

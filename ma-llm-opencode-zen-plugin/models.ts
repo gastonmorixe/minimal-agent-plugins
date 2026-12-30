@@ -1,8 +1,6 @@
 /**
- * OpenCode Zen's live model registry. Live check 2026-12-15: 129 ids on
- * `/inference/openai/v1/models`; this list has 119 (the 6 speech and 4
- * transcription ids have no chat surface and are left out; the live
- * decision, image, video, realtime and embedding ids stay, as before).
+ * OpenCode Zen registry. Source: https://opencode.ai/inference/openai/v1/models
+ * (2026-12-30). Keep earlier entries. Add chat models only on supported surfaces.
  */
 
 import type { Capabilities } from "@minimal-agent/core/plugin-api/llm/capabilities"
@@ -20,6 +18,7 @@ import {
   CAPS_MESSAGES,
   CAPS_MUSE,
   CAPS_OPENCODE_ZEN_CHAT_FALLBACK,
+  zenCapabilities,
 } from "./capabilities.ts"
 import { withOpencodeInputMimeTypes } from "./input-formats.ts"
 import type { SurfaceId } from "./lib/host-types.ts"
@@ -59,6 +58,7 @@ const familyFor = (id: string): Family => {
   if (id.startsWith("muse-")) return "muse"
   if (id.endsWith("-free") || id === "big-pickle") return "free"
   if (id.startsWith("deepseek-v4.1-flash")) return "deepseek"
+  if (id === "qwen3.8-max" || id === "qwen3.8-omni-flash") return "chat"
   if (id.startsWith("qwen")) return "messages"
   return "chat"
 }
@@ -200,6 +200,15 @@ const LIVE_MODEL_IDS = [
   "text-embedding-3-small",
   "voyage-4",
   "voyage-code-4",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
+  "muse-ember-1.1",
+  "glm-5.3-fast",
+  "kimi-k3.1-pro-fast",
+  "minimax-m3.1-flash",
+  "hy4",
+  "nemotron-3.5-super-vl",
+  "crux-alpha-free",
 ] as const
 
 function makeSpec(id: string): ZenModelSpec {
@@ -229,7 +238,7 @@ function makeSpec(id: string): ZenModelSpec {
       ...(unknownPaid ? [ZEN_UNKNOWN_PAID_TAG] : []),
     ],
     // Per-model input formats: the live list, else the static flags.
-    capabilities: withOpencodeInputMimeTypes(capsFor(family), id, surfaceId),
+    capabilities: withOpencodeInputMimeTypes(zenCapabilities(id, capsFor(family)), id, surfaceId),
     estimateTokens: estimatorForModelId(id, ZEN_FALLBACK_FAMILY),
     pricing: known ?? (isFree ? PRICING_OX_ALPHA_FREE : PRICING_OPENCODE_ZEN_GENERIC),
     vendorIds: { firstParty: id },

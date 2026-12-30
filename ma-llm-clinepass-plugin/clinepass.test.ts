@@ -113,14 +113,43 @@ describe("clinepass plugin shape", () => {
     expect(clinepassProviderPlugin.oauthLogin?.deviceCode).toBeDefined()
   })
 
-  it("registers all 11 Pass models", () => {
+  it("keeps existing Pass models first and registers only distinct Pass slugs", () => {
     const r = makeTestRegistry()
     const ids = registerClinepassModels(r.models)
-    expect(ids).toHaveLength(11)
-    expect(ids).toContain("cline-pass/glm-5.2")
+    expect(ids[0]).toBe("cline-pass/glm-5.2")
     expect(ids).toContain("cline-pass/kimi-k3")
     expect(ids).toContain("cline-pass/qwen3.7-max")
-    expect(listClinepassBuiltinModelIds()).toHaveLength(11)
+    expect(ids).toEqual(listClinepassBuiltinModelIds())
+    expect(ids.every((id) => id.startsWith("cline-pass/"))).toBe(true)
+    expect(new Set(ids).size).toBe(17)
+    expect(ids).toHaveLength(17)
+  })
+
+  it("matches the Pass SDK limits, image input, JSON schema and reasoning levels", () => {
+    const r = setup()
+    const pro = r.resolveModel("cline-pass/deepseek-v4-pro").capabilities
+    expect(pro.maxOutputTokens).toBe(393_216)
+    expect(pro.effort.default).toBe("medium")
+    const cases = [
+      ["glm-5.3", 1_048_576, 131_072, false, true, "low,high,max"],
+      ["glm-5.3-flash", 1_048_576, 131_072, true, true, "low,high,max"],
+      ["kimi-k3.1-pro", 1_048_576, 770_000, true, true, "none,low,high,max"],
+      ["deepseek-v4.1-flash-1017", 1_048_576, 384_000, true, true, "none,low,high,max"],
+      ["minimax-m3.1-flash", 1_048_576, 524_288, true, true, "low,medium,high,xhigh,max"],
+      ["qwen3.8-max", 1_000_000, 128_000, true, false, "low,medium,xhigh"],
+    ] as const
+    for (const [slug, context, output, images, schema, levels] of cases) {
+      const { capabilities: caps } = r.resolveModel(`cline-pass/${slug}`)
+      expect(caps.contextWindow).toBe(context)
+      expect(caps.maxOutputTokens).toBe(output)
+      expect(caps.modalities.image).toBe(images)
+      expect(caps.inputMimeTypes?.includes("image/png")).toBe(images)
+      expect(caps.modalities.video).toBe(false)
+      expect(caps.structuredOutputs).toBe(schema)
+      expect(caps.effort.levels.join(",")).toBe(levels)
+      expect(caps.effort.levels).toContain(caps.effort.default)
+      expect(caps.tools.userDefined).toBe(true)
+    }
   })
 
   it("bootstrap registers adapter + models", () => {

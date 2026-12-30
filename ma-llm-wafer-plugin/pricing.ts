@@ -49,6 +49,15 @@ export const PRICING_GLM_5_3: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
+/** GLM-5.4: https://pass.wafer.ai/v1/models and https://www.wafer.ai/pricing.md */
+export const PRICING_GLM_5_4: MTokRate = {
+  inputUSD: usd(120),
+  outputUSD: usd(400),
+  cacheWriteUSD: usd(120),
+  cacheReadUSD: usd(22),
+  webSearchPerCallUSD: 0,
+}
+
 /** GLM-5.3-Flash — input 5 / output 20 / cache_read 3 cents-per-million. */
 export const PRICING_GLM_5_3_FLASH: MTokRate = {
   inputUSD: usd(5),

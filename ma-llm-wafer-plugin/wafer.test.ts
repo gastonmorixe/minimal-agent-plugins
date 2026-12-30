@@ -140,9 +140,11 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(adapter.displayName).toBe("Wafer")
   })
 
-  it("registers all 13 built-in models (live 2026-12-12)", () => {
+  it("registers the built-in models and keeps prior checkpoints", () => {
     setup()
     const ids = [
+      "GLM-5.4",
+      "DeepSeek-V4.1-Flash-1214",
       "GLM-5.2",
       "GLM-5.3",
       "GLM-5.3-Flash",
@@ -208,9 +210,10 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(glm52.pricing.inputUSD).toBe(0.19) // 19 cents/mil
     expect(glm52.pricing.outputUSD).toBe(4.4)
 
-    // All 13 models pricing (live API 2026-12-12). Uses microcents fields
-    // when present (e.g. GLM-5.3 input 17.9 / cache_read 17.8 cents).
+    // Use microcents when present (GLM-5.3 input 17.9 / cache read 17.8 cents).
     const pricingTable: Record<string, { input: number; output: number; cacheRead: number }> = {
+      "GLM-5.4": { input: 1.2, output: 4, cacheRead: 0.22 },
+      "DeepSeek-V4.1-Flash-1214": { input: 0.066, output: 0.5, cacheRead: 0.0065 },
       "GLM-5.2": { input: 0.19, output: 4.4, cacheRead: 0.18 },
       "GLM-5.3": { input: 0.179, output: 1.4, cacheRead: 0.178 },
       "GLM-5.3-Flash": { input: 0.05, output: 0.2, cacheRead: 0.03 },
@@ -465,8 +468,33 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
   })
 
   // ---------------------------------------------------------------------------
-  // Capability validation (live API 2026-12-12)
+  // Capability validation (https://pass.wafer.ai/v1/models)
   // ---------------------------------------------------------------------------
+
+  it("uses published output limits and model-specific reasoning levels", () => {
+    setup()
+    const glm = resolveModel("GLM-5.4")
+    expect(glm.capabilities.effort).toEqual({ levels: ["low", "high", "max"], default: "max" })
+    expect(glm.capabilities.modalities.image).toBe(true)
+    expect(glm.pricing.inputUSD).toBe(1.2)
+    const flash = resolveModel("DeepSeek-V4.1-Flash-1214")
+    expect(flash.capabilities.effort.levels).toEqual(["none", "low", "high", "max"])
+    expect(flash.capabilities.modalities.image).toBe(true)
+    expect(flash.pricing.cacheReadUSD).toBeCloseTo(0.0065, 10)
+    const limits = {
+      "GLM-5.4": 262_144,
+      "GLM-5.3": 1_048_576,
+      "GLM-5.3-Flash": 196_608,
+      "Kimi-K3": 131_072,
+      "Kimi-K3.1-Pro": 131_072,
+      "Kimi-K3.1-Pro-US": 131_072,
+      "Qwen3.8-27B": 120_000,
+      Ergo: 131_072,
+    }
+    for (const [id, limit] of Object.entries(limits)) {
+      expect(resolveModel(id).capabilities.maxOutputTokens, id).toBe(limit)
+    }
+  })
 
   it("each model has correct capabilities", () => {
     setup()
@@ -474,7 +502,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     const glm52 = resolveModel("GLM-5.2")
     expect(glm52.capabilities.contextWindow).toBe(1_048_576)
     expect(glm52.capabilities.thinking.adaptive).toBe(true)
-    expect(glm52.capabilities.effort.levels).toEqual(["low", "medium", "high"])
+    expect(glm52.capabilities.effort.levels).toEqual(["none", "low", "high", "max"])
     expect(glm52.capabilities.modalities.image).toBe(false)
     expect(glm52.capabilities.speedFast).toBe(false)
     expect(glm52.tags).toContain("balanced")
@@ -496,10 +524,12 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
     expect(resolveModel("Kimi-K3").capabilities.modalities.image).toBe(true)
     expect(resolveModel("Kimi-K3").capabilities.contextWindow).toBe(1_048_576)
 
-    // Kimi-K3.1-Pro (+ US): vision, 770K context
-    expect(resolveModel("Kimi-K3.1-Pro").capabilities.modalities.image).toBe(true)
-    expect(resolveModel("Kimi-K3.1-Pro").capabilities.contextWindow).toBe(770_000)
-    expect(resolveModel("Kimi-K3.1-Pro-US").capabilities.contextWindow).toBe(770_000)
+    for (const id of ["Kimi-K3.1-Pro", "Kimi-K3.1-Pro-US"]) {
+      const model = resolveModel(id)
+      expect(model.capabilities.modalities.image).toBe(true)
+      expect(model.capabilities.contextWindow).toBe(1_048_576)
+      expect(model.capabilities.effort.levels).toEqual(["none", "high", "max"])
+    }
 
     // DeepSeek V4 Pro: text-only. V4.1 Flash: vision.
     expect(resolveModel("DeepSeek-V4-Pro").capabilities.modalities.image).toBe(false)
@@ -594,7 +624,7 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
       },
     }
     registerWaferModels(spyModels)
-    expect(captured.length).toBe(13)
+    expect(captured.length).toBe(15)
     expect(captured[0]!.id).toBe("GLM-5.2")
     expect(captured[0]!.providerId).toBe("wafer")
     expect(captured[0]!.surfaceId).toBe("openai-chat-completions")
@@ -644,8 +674,8 @@ describe("llm-wafer (OpenAI-compatible gateway, reuses llm-openai's wire layer)"
         expect(m.tags, `${id} should have tag ${tag}`).toContain(tag)
       }
     }
-    expect(resolveModel("Kimi-K3.1-Pro").tags).not.toContain("1m-context")
-    expect(resolveModel("Kimi-K3.1-Pro-US").tags).not.toContain("1m-context")
+    expect(resolveModel("Kimi-K3.1-Pro").tags).toContain("1m-context")
+    expect(resolveModel("Kimi-K3.1-Pro-US").tags).toContain("1m-context")
   })
 
   // ---------------------------------------------------------------------------

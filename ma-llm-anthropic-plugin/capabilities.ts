@@ -55,6 +55,7 @@ const NO_THINKING = {
 const PRIOR_THINKING_KEEP_ALL = "keep-all" as const
 const PRIOR_THINKING_LAST_TURN = "last-turn-only" as const
 
+// Minimum prefix lengths: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 const CACHING_FULL = {
   explicit: true,
   automatic: false,
@@ -191,6 +192,7 @@ export const CAPS_OPUS_48: Capabilities = {
 /** Opus 4.7 — identical request surface to 4.8 (the announcement). */
 export const CAPS_OPUS_47: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 2048 },
   thinkingHistoryKeep: false,
 }
 
@@ -204,6 +206,7 @@ export const CAPS_OPUS_47: Capabilities = {
  */
 export const CAPS_OPUS_5: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   thinkingHistoryKeep: true,
 }
 
@@ -220,6 +223,7 @@ export const CAPS_OPUS_5: Capabilities = {
  */
 export const CAPS_OPUS_55: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
   thinkingHistoryKeep: true,
 }
@@ -271,7 +275,7 @@ export const CAPS_OPUS_45: Capabilities = {
     explicit: true,
     automatic: false,
     ttls: ["5m"],
-    minPrefixTokens: 1024,
+    minPrefixTokens: 4096,
     reportsCacheHits: true,
   },
   tools: { ...TOOLS_BASIC },
@@ -312,6 +316,7 @@ export const CAPS_OPUS_45: Capabilities = {
  */
 export const CAPS_FABLE_5: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   speedFast: false,
   // The thinking docs name only Fable 5.2 as keep-all; stay on today's strip.
   priorThinking: PRIOR_THINKING_LAST_TURN,
@@ -326,6 +331,7 @@ export const CAPS_FABLE_5: Capabilities = {
  */
 export const CAPS_FABLE_5_1: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   speedFast: false,
   priorThinking: PRIOR_THINKING_LAST_TURN,
   thinkingHistoryKeep: false,
@@ -358,6 +364,7 @@ export const CAPS_FABLE_5_1: Capabilities = {
  */
 export const CAPS_FABLE_5_2: Capabilities = {
   ...CAPS_OPUS_48,
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   maxOutputTokens: 128_000,
   effort: { levels: ["low", "medium", "high", "xhigh", "max"], default: "medium" },
   speedFast: true,
@@ -381,7 +388,7 @@ export const CAPS_OPUS_46: Capabilities = {
   acceptsSeed: false,
   acceptsStopSequences: true,
   speedFast: true,
-  caching: { ...CACHING_FULL },
+  caching: { ...CACHING_FULL, minPrefixTokens: 4096 },
   tools: { ...TOOLS_FULL },
   midConversationSystem: true,
   structuredOutputs: true,
@@ -409,7 +416,7 @@ export const CAPS_HAIKU_55: Capabilities = {
   acceptsSeed: false,
   acceptsStopSequences: true,
   speedFast: false,
-  caching: { ...CACHING_FULL },
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   tools: { ...TOOLS_FULL },
   midConversationSystem: true,
   structuredOutputs: true,
@@ -444,7 +451,7 @@ export const CAPS_SONNET_55: Capabilities = {
   acceptsSeed: false,
   acceptsStopSequences: true,
   speedFast: false,
-  caching: { ...CACHING_FULL },
+  caching: { ...CACHING_FULL, minPrefixTokens: 512 },
   tools: { ...TOOLS_FULL },
   midConversationSystem: true,
   structuredOutputs: true,
@@ -610,11 +617,7 @@ export const CAPS_HAIKU_45: Capabilities = {
     explicit: true,
     automatic: false,
     ttls: ["5m"],
-    // Haiku-family cache-eligibility floor is 2048 tokens (vs 1024 on
-    // sonnet/opus) per the documented API minimums; was wrongly 1024
-    // here while src/cache.ts hardcoded the correct 2048 by id regex.
-    // The capability is now the single source (cache.ts reads it).
-    minPrefixTokens: 2048,
+    minPrefixTokens: 4096,
     reportsCacheHits: true,
   },
   tools: { ...TOOLS_BASIC },

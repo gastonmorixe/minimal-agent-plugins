@@ -7,8 +7,8 @@
  * the `openai-chat-completions` surface — HuggingFace normalizes every
  * upstream model to the OpenAI Chat Completions wire format.
  *
- * A curated representative set is registered (snapshot as of **2026-11-18**
- * from live `/v1/models`); pricing + capabilities are taken from that fetch
+ * The curated snapshot keeps the 2026-11-18 pricing. Capabilities were
+ * checked against https://router.huggingface.co/v1/models on 2026-12-30
  * (provider pricing USD/1M, OR-ed tools/structured across live backends,
  * context = max live `context_length`, image from
  * `architecture.input_modalities`). Any other HuggingFace model id still
@@ -59,7 +59,7 @@ const localCatalog = new Map<string, readonly string[]>()
  * Live `/v1/models` capability slices captured 2026-11-15 for the curated
  * set. Only fields {@link deriveHuggingFaceCapabilities} reads are kept.
  */
-const LIVE_CAPS_2026_11_15 = {
+const CURATED_CAPS = {
   "deepseek-ai/DeepSeek-V4.1-Flash": {
     architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
     providers: [
@@ -254,30 +254,37 @@ const LIVE_CAPS_2026_11_15 = {
       },
     ],
   },
+  // Updated from https://router.huggingface.co/v1/models on 2026-12-30.
   "MiniMaxAI/MiniMax-M3": {
     architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
     providers: [
+      {
+        provider: "coreweave",
+        status: "live",
+        context_length: 262_144,
+        supports_tools: true,
+        supports_structured_output: true,
+      },
       {
         provider: "deepinfra",
         status: "live",
         context_length: 524_288,
         supports_tools: true,
-        supports_structured_output: true,
+        supports_structured_output: false,
       },
       {
-        provider: "novita",
+        provider: "parasail",
         status: "live",
-        context_length: 1_000_000,
+        context_length: 1_048_576,
         supports_tools: true,
         supports_structured_output: false,
       },
-      { provider: "featherless-ai", status: "live" },
     ],
   },
 } as const satisfies Record<string, HuggingFaceModelCapabilityInfo>
 
-function capsFor(id: keyof typeof LIVE_CAPS_2026_11_15): Capabilities {
-  return deriveHuggingFaceCapabilities(LIVE_CAPS_2026_11_15[id])
+function capsFor(id: keyof typeof CURATED_CAPS): Capabilities {
+  return deriveHuggingFaceCapabilities(CURATED_CAPS[id])
 }
 
 /**

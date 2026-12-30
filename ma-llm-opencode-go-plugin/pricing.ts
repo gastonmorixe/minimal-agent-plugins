@@ -34,6 +34,25 @@ export const PRICING_OPENCODE_GENERIC: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
+/** Base text rates from https://opencode.ai/inference/go/openai/v1/models (2026-12-30). */
+function rate(
+  inputUSD: number,
+  outputUSD: number,
+  cacheReadUSD: number,
+  cacheWriteUSD = 0,
+): MTokRate {
+  return { inputUSD, outputUSD, cacheReadUSD, cacheWriteUSD, webSearchPerCallUSD: 0 }
+}
+
+// DeepSeek uses the off-peak base rate, before the time-of-day multiplier.
+export const PRICING_DEEPSEEK_V4_1_FLASH_FAST = rate(0.3, 1.2, 0.006)
+export const PRICING_GLM_5_3_FAST = rate(2.8, 8.8, 0.52)
+export const PRICING_KIMI_K3_1_PRO_FAST = rate(4, 20, 0.4, 4)
+export const PRICING_KIMI_K3_2_FLASH = rate(0.3, 1.2, 0.006, 0.3)
+export const PRICING_MUSE_EMBER_1_1 = rate(0.07, 0.35, 0.002)
+export const PRICING_SUBQ_SAVANT_1_4 = rate(0.1, 0.5, 0.01)
+export const PRICING_SUBQ_SAVANT_1_5 = rate(0.1, 0.5, 0.01)
+
 // OpenAI Chat Completions surface
 
 /**

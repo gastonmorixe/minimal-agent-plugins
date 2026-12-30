@@ -54,13 +54,40 @@ describe("llm-opencode-zen", () => {
     )
   })
 
-  it("registers every live Zen model with the documented surface", () => {
+  it("registers the new public chat models with their live limits and rates", () => {
     const reg = setup()
-    expect(LIVE_MODEL_IDS).toHaveLength(119)
+    for (const [id, output, price] of [
+      ["claude-opus-5-6", 128_000, 4],
+      ["claude-sonnet-5-6", 128_000, 2],
+      ["muse-ember-1.1", 270_000, 0.07],
+      ["glm-5.3-fast", 131_072, 2.8],
+      ["kimi-k3.1-pro-fast", 1_048_576, 4],
+      ["minimax-m3.1-flash", 524_288, 0.15],
+      ["hy4", 65_536, 0.834],
+      ["nemotron-3.5-super-vl", 262_144, 0.15],
+      ["crux-alpha-free", 131_072, 0],
+    ] as const) {
+      const model = reg.resolveModel(id)
+      expect(model.capabilities.maxOutputTokens).toBe(output)
+      expect(model.pricing?.inputUSD).toBe(price)
+      expect(model.tags?.includes("free")).toBe(price === 0)
+    }
+    expect(reg.resolveModel("gpt-6.3-astra").pricing?.cacheWriteUSD).toBe(10)
+    expect(reg.resolveModel("gpt-5.3-codex-spark").capabilities.contextWindow).toBe(128_000)
+    expect(reg.resolveModel("kimi-k3.1-pro-fast").capabilities.modalities.video).toBe(true)
+    expect(reg.resolveModel("qwen3.8-omni-flash").capabilities.modalities.audio).toBe(true)
+    expect(reg.resolveModel("claude-opus-5-6").capabilities.acceptsTemperature).toBe(false)
+  })
+
+  it("registers every Zen model with the documented surface", () => {
+    const reg = setup()
+    expect(new Set(LIVE_MODEL_IDS).size).toBe(128)
     for (const id of LIVE_MODEL_IDS) {
       const model = reg.resolveModel(id)
       expect(model.providerId).toBe("opencode-zen")
-      if (id.startsWith("claude-") || id.startsWith("qwen"))
+      if (id === "qwen3.8-max" || id === "qwen3.8-omni-flash")
+        expect(model.surfaceId).toBe("openai-chat-completions")
+      else if (id.startsWith("claude-") || id.startsWith("qwen"))
         expect(model.surfaceId).toBe("anthropic-messages")
       else if (id.startsWith("gpt-") || id.startsWith("grok-") || id.startsWith("muse-"))
         expect(model.surfaceId).toBe("openai-responses")

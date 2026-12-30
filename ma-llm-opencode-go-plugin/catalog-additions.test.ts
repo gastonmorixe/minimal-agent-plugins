@@ -9,6 +9,39 @@ function setup() {
   return reg
 }
 
+describe("OpenCode Go public chat additions", () => {
+  it("registers the fast chat models with their own rates and inputs", () => {
+    const reg = setup()
+    for (const [id, price, output, image] of [
+      ["deepseek-v4.1-flash-fast", 0.3, 384_000, true],
+      ["glm-5.3-fast", 2.8, 131_072, false],
+      ["kimi-k3.1-pro-fast", 4, 1_048_576, true],
+      ["kimi-k3.2-flash", 0.3, 1_048_576, true],
+    ] as const) {
+      const m = reg.resolveModel(id)
+      expect(m.surfaceId).toBe("openai-chat-completions")
+      expect(m.capabilities.maxOutputTokens).toBe(output)
+      expect(m.capabilities.modalities.image).toBe(image)
+      expect(m.pricing?.inputUSD).toBe(price)
+    }
+    expect(reg.resolveModel("kimi-k3.1-pro-fast").capabilities.effort.default).toBe("max")
+    expect(reg.resolveModel("kimi-k3.2-flash").capabilities.effort.default).toBe("high")
+    expect(reg.resolveModel("iceman-contributor-free").capabilities.contextWindow).toBe(1_048_576)
+  })
+
+  it("keeps the paid Responses models separate from the free entries", () => {
+    const reg = setup()
+    for (const id of ["muse-ember-1.1", "subq-savant-1.4", "subq-savant-1.5"]) {
+      const m = reg.resolveModel(id)
+      expect(m.surfaceId).toBe("openai-responses")
+      expect(m.tags).not.toContain("free")
+      expect(m.pricing?.outputUSD).toBe(id.startsWith("muse") ? 0.35 : 0.5)
+      expect(m.capabilities.modalities.pdf).toBe(true)
+      expect(m.capabilities.modalities.video).toBe(false)
+    }
+  })
+})
+
 // Live /v1/models additions on 2026-12-15 (31 chat ids). Caps and pricing: the same live list.
 describe("opencode-go catalog additions (2026-12-15)", () => {
   it("registers hy4 with live caps and pricing", () => {

@@ -210,9 +210,8 @@ export function registerOpenAIModels(registrar: ModelRegistrar): string[] {
     ids.push(spec.id)
   }
 
-  // GPT-6.3 Astra (live `GET /v1/models` 2026-12-12, no shutdown date).
-  // No model card yet: caps mirror 6.2 Astra, pricing is an unverified
-  // mirror of 6.2 Astra short-context Standard until listed.
+  // GPT-6.3 Astra: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  // Both surfaces send the same model ID from the Platform model list.
   register({
     id: "gpt-6.3-astra",
     aliases: ["astra-6.3"],

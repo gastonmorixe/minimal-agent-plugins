@@ -22,6 +22,21 @@ export const PRICING_OX_ALPHA_FREE = rate(0, 0)
 export const PRICING_OPENCODE_ZEN_GENERIC = PRICING_OX_ALPHA_FREE
 
 export const ZEN_PRICING: Record<string, MTokRate> = {
+  // Base text rates from https://opencode.ai/inference/openai/v1/models (2026-12-30).
+  // Astra uses the 30 minute cache write tier, like the other Astra entries.
+  "gpt-6.3-astra": rate(8, 40, 0.4, 10),
+  "claude-opus-5-6": rate(4, 20, 0.2, 5),
+  "claude-sonnet-5-6": rate(2, 10, 0.1, 2.5),
+  "muse-ember-1.1": rate(0.07, 0.35, 0.002),
+  "glm-5.3-fast": rate(2.8, 8.8, 0.52),
+  "kimi-k3.1-pro-fast": rate(4, 20, 0.4, 4),
+  "kimi-k3.1-pro": rate(2, 10, 0.2, 2),
+  "minimax-m3.1-flash": rate(0.15, 0.6, 0.015, 0.15),
+  hy4: rate(0.834, 2.501, 0.042),
+  "nemotron-3.5-super-vl": rate(0.15, 0.5, 0.02),
+  "amazon-ergo-1.0": rate(1.1, 3.3, 0.033, 1.375),
+  "qwen3.8-omni-flash": rate(0.113, 0.382, 0.014, 0.113),
+  "gemini-4-neon": rate(3, 15, 0.15),
   "claude-fable-5": rate(10, 50, 1, 12.5),
   "claude-fable-5-1": rate(10, 50, 0.25, 12.5),
   "claude-fable-5-2": rate(8, 40, 0.2, 10),

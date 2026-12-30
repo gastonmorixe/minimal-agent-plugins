@@ -6,7 +6,8 @@
  * `adapter.ts`). Curated slugs each get their own `Capabilities` record
  * derived from live GET https://openrouter.ai/api/v1/models fields
  * (context_length, top_provider.max_completion_tokens,
- * architecture.input_modalities, supported_parameters) as of 2026-11-18.
+ * architecture.input_modalities, supported_parameters and reasoning).
+ * Keep the prior Ling snapshot because the public list omitted it.
  * Ad-hoc / unknown slugs fall back to {@link CAPS_OPENROUTER_CHAT}.
  *
  * Convention: OpenRouter `file` input modality → `modalities.pdf` (documents),
@@ -113,21 +114,19 @@ const M_TIP = { image: true, audio: false, pdf: true, video: false } as const
 /** Text only (+ PDF: OpenRouter parses a PDF `file` part on any model). */
 const M_T = { image: false, audio: false, pdf: true, video: false } as const
 
-/**
- * Common OpenRouter `reasoning_effort` values when the live row lists the
- * parameter but not the enum. Upstream may accept a wider set.
- */
-const OR_EFFORT = ["low", "medium", "high"] as const
+/** OpenRouter `reasoning.supported_efforts` in ascending order. */
+const FULL_EFFORT = ["low", "medium", "high", "xhigh", "max"] as const
+const OPTIONAL_EFFORT = ["none", "low", "high", "max"] as const
 
-function thinkReasoning(visible: boolean) {
+function thinkReasoning(levels: readonly string[], defaultEffort: string) {
   return {
     thinking: {
       adaptive: true,
       extended: false,
-      visible,
+      visible: true,
       interleaved: false,
     } as const,
-    effort: { levels: [...OR_EFFORT], default: "medium" as const },
+    effort: { levels, default: defaultEffort },
   }
 }
 
@@ -196,16 +195,12 @@ export const CAPS_OPENROUTER_CHAT: Capabilities = {
 }
 
 // ---------------------------------------------------------------------------
-// Curated per-model capabilities (live OpenRouter 2026-11-15)
+// Curated per-model capabilities (OpenRouter 2026-12-30 unless noted)
 // ---------------------------------------------------------------------------
 
-/**
- * moonshotai/kimi-k3.1-pro: ctx 1_048_576, max out 693_000 (live 2026-12-12),
- * input text+image+video, tools + structured + reasoning (+ include_reasoning),
- * temperature/top_p/top_k/seed/stop.
- */
+/** moonshotai/kimi-k3.1-pro */
 export const CAPS_OR_KIMI_K31_PRO: Capabilities = {
-  ...orChatBase(1_048_576, 693_000, M_TIV, {
+  ...orChatBase(1_048_576, 943_718, M_TIV, {
     temperature: true,
     topP: true,
     topK: true,
@@ -214,16 +209,12 @@ export const CAPS_OR_KIMI_K31_PRO: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(OPTIONAL_EFFORT, "max"),
 }
 
-/**
- * deepseek/deepseek-v4.1-flash: ctx 1_048_576, max out 393_216, text+image,
- * tools + structured + reasoning (+ include_reasoning),
- * temperature/top_p/top_k/seed/stop.
- */
+/** deepseek/deepseek-v4.1-flash */
 export const CAPS_OR_DEEPSEEK_V41_FLASH: Capabilities = {
-  ...orChatBase(1_048_576, 393_216, M_TI, {
+  ...orChatBase(1_048_576, 943_718, M_TI, {
     temperature: true,
     topP: true,
     topK: true,
@@ -232,15 +223,11 @@ export const CAPS_OR_DEEPSEEK_V41_FLASH: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(OPTIONAL_EFFORT, "high"),
   speedFast: true,
 }
 
-/**
- * anthropic/claude-sonnet-5.5: ctx 1_000_000, max out 128_000,
- * text+image+file, tools + structured + reasoning (+ include_reasoning),
- * stop only (no temperature/top_p/seed/top_k on the live row).
- */
+/** anthropic/claude-sonnet-5.5 */
 export const CAPS_OR_CLAUDE_SONNET_55: Capabilities = {
   ...orChatBase(1_000_000, 128_000, M_TIP, {
     temperature: false,
@@ -251,14 +238,10 @@ export const CAPS_OR_CLAUDE_SONNET_55: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(FULL_EFFORT, "high"),
 }
 
-/**
- * anthropic/claude-opus-5.5: ctx 1_000_000, max out 128_000,
- * text+image+file, tools + structured + reasoning (+ include_reasoning),
- * stop only (no temperature/top_p/seed/top_k on the live row).
- */
+/** anthropic/claude-opus-5.5 */
 export const CAPS_OR_CLAUDE_OPUS_55: Capabilities = {
   ...orChatBase(1_000_000, 128_000, M_TIP, {
     temperature: false,
@@ -269,14 +252,10 @@ export const CAPS_OR_CLAUDE_OPUS_55: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(FULL_EFFORT, "high"),
 }
 
-/**
- * openai/gpt-6.1-sol: ctx 1_050_000, max out 128_000, text+image+file,
- * tools + structured + reasoning (+ include_reasoning),
- * seed only among sampling knobs (no temperature/top_p/stop/top_k).
- */
+/** openai/gpt-6.1-sol: legacy export, not registered (2026-11-15). */
 export const CAPS_OR_GPT_61_SOL: Capabilities = {
   ...orChatBase(1_050_000, 128_000, M_TIP, {
     temperature: false,
@@ -287,18 +266,10 @@ export const CAPS_OR_GPT_61_SOL: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(["low", "medium", "high"], "medium"),
 }
 
-/**
- * openai/gpt-6.2-sol: ctx 1_050_000, max out 128_000, text+image+file,
- * tools + structured + reasoning (+ include_reasoning),
- * seed only among sampling knobs (no temperature/top_p/stop/top_k).
- * Live 2026-11-18 (created 2026-11-17, canonical_slug
- * openai/gpt-6.2-sol-20261117); same wire shape as the 6.1-sol row.
- * Base tier: prompts over 272K tokens bill 4/15 (cache 5/0.2) per the live
- * `overrides` row (unchanged from 6.1-sol).
- */
+/** openai/gpt-6.2-sol lists tools and tool_choice but not parallel_tool_calls. */
 export const CAPS_OR_GPT_62_SOL: Capabilities = {
   ...orChatBase(1_050_000, 128_000, M_TIP, {
     temperature: false,
@@ -309,14 +280,11 @@ export const CAPS_OR_GPT_62_SOL: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  tools: { ...TOOLS_FULL, parallel: false },
+  ...thinkReasoning(FULL_EFFORT, "medium"),
 }
 
-/**
- * x-ai/grok-4.7: ctx 500_000, max out 450_000, text+image+file,
- * tools + structured + reasoning (+ include_reasoning),
- * temperature/top_p/top_k/seed/stop.
- */
+/** x-ai/grok-4.7 */
 export const CAPS_OR_GROK_47: Capabilities = {
   ...orChatBase(500_000, 450_000, M_TIP, {
     temperature: true,
@@ -327,7 +295,7 @@ export const CAPS_OR_GROK_47: Capabilities = {
     tools: true,
     structured: true,
   }),
-  ...thinkReasoning(true),
+  ...thinkReasoning(["low", "medium", "high", "xhigh"], "high"),
 }
 
 /**

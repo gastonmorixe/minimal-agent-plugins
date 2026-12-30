@@ -6,7 +6,7 @@
  * maps to `webSearchPerCallUSD` unchanged. Cache read/write are set only when
  * the live row includes them (otherwise 0 — do not invent).
  *
- * Snapshot from GET https://openrouter.ai/api/v1/models as of 2026-11-18.
+ * Base prices from GET https://openrouter.ai/api/v1/models. See each row for its date.
  * Models not registered here still work on the wire (the CLI doesn't gate on
  * the registry) but won't have a local cost estimate.
  *
@@ -33,12 +33,12 @@ export const PRICING_OR_GPT_4O_MINI: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** moonshotai/kimi-k3.1-pro via OpenRouter (live 2026-12-12). */
+/** moonshotai/kimi-k3.1-pro via OpenRouter (live 2026-12-30). */
 export const PRICING_OR_KIMI_K31_PRO: MTokRate = {
-  inputUSD: 0.253,
-  outputUSD: 8.1,
+  inputUSD: 0.3,
+  outputUSD: 8,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.18,
+  cacheReadUSD: 0.15,
   webSearchPerCallUSD: 0,
 }
 
@@ -51,12 +51,12 @@ export const PRICING_OR_KIMI_K27_CODE: MTokRate = {
   webSearchPerCallUSD: 0,
 }
 
-/** deepseek/deepseek-v4.1-flash via OpenRouter (live 2026-12-12). */
+/** deepseek/deepseek-v4.1-flash via OpenRouter (live 2026-12-30). */
 export const PRICING_OR_DEEPSEEK_V41_FLASH: MTokRate = {
-  inputUSD: 0.14,
-  outputUSD: 0.42,
+  inputUSD: 0.05,
+  outputUSD: 0.24,
   cacheWriteUSD: 0,
-  cacheReadUSD: 0.0042,
+  cacheReadUSD: 0.018,
   webSearchPerCallUSD: 0,
 }
 

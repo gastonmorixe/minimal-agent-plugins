@@ -8,10 +8,8 @@
  * respective wire translators.
  *
  * Each model has its own `Capabilities` record and `MTokRate` — no buckets.
- * IDs: live `https://opencode.ai/inference/go/openai/v1/models` (2026-12-15,
- * 31 chat ids; the 3 decision and 3 embedding ids have no surface here).
- * Caps and pricing: the same live list, which carries both. DeepSeek V4.1
- * Flash is the 1214 build.
+ * IDs, limits and base prices: https://opencode.ai/inference/go/openai/v1/models
+ * (2026-12-30). Keep earlier entries. Skip new non-chat models.
  *
  * @module llm/providers/opencode/models
  */
@@ -60,9 +58,11 @@ import {
   PRICING_BEAM_CONTRIBUTOR,
   PRICING_CLAUDE_HAIKU_5_5,
   PRICING_DEEPSEEK_V4_1_FLASH,
+  PRICING_DEEPSEEK_V4_1_FLASH_FAST,
   PRICING_DEEPSEEK_V4_PRO,
   PRICING_GEMINI_4_ARGON,
   PRICING_GLM_5_3,
+  PRICING_GLM_5_3_FAST,
   PRICING_GLM_5_3_FLASH,
   PRICING_GLM_5_4,
   PRICING_GPT_5_6_LUNA,
@@ -73,12 +73,15 @@ import {
   PRICING_ICEMAN_CONTRIBUTOR_FREE,
   PRICING_KIMI_K3,
   PRICING_KIMI_K3_1_PRO,
+  PRICING_KIMI_K3_1_PRO_FAST,
+  PRICING_KIMI_K3_2_FLASH,
   PRICING_LONGCAT_2_5,
   PRICING_MIMO_V2_6_FLASH,
   PRICING_MIMO_V2_6_PRO,
   PRICING_MINIMAX_M3,
   PRICING_MINIMAX_M3_1_FLASH,
   PRICING_MINIMAX_M4,
+  PRICING_MUSE_EMBER_1_1,
   PRICING_MUSE_EMBER_1_1_FREE,
   PRICING_MUSE_SPARK_1_2_CONTRIBUTOR,
   PRICING_MUSE_SPARK_1_3_CONTRIBUTOR,
@@ -87,7 +90,9 @@ import {
   PRICING_QWEN3_8_MAX,
   PRICING_QWEN4_MAX,
   PRICING_STEP_5,
+  PRICING_SUBQ_SAVANT_1_4,
   PRICING_SUBQ_SAVANT_1_4_FREE,
+  PRICING_SUBQ_SAVANT_1_5,
 } from "./pricing.ts"
 
 /**
@@ -376,6 +381,64 @@ export function registerOpencodeModels(registrar: ModelRegistrar): string[] {
       capabilities: CAPS_CLAUDE_HAIKU_5_5,
       pricing: PRICING_CLAUDE_HAIKU_5_5,
       surfaceId: "anthropic-messages",
+    }),
+    makeSpec("deepseek-v4.1-flash-fast", {
+      displayName: "DeepSeek V4.1 Flash 1214 Fast",
+      tags: ["opencode-go", "openai-compatible", "deepseek"],
+      capabilities: { ...CAPS_DEEPSEEK_V4_1_FLASH, acceptsTopK: true },
+      pricing: PRICING_DEEPSEEK_V4_1_FLASH_FAST,
+      surfaceId: "openai-chat-completions",
+    }),
+    makeSpec("glm-5.3-fast", {
+      displayName: "GLM-5.3 Fast",
+      tags: ["opencode-go", "openai-compatible", "glm"],
+      capabilities: {
+        ...CAPS_GLM_5_3,
+        acceptsTopK: true,
+        tools: { ...CAPS_GLM_5_3.tools, toolChoice: false },
+      },
+      pricing: PRICING_GLM_5_3_FAST,
+      surfaceId: "openai-chat-completions",
+    }),
+    makeSpec("kimi-k3.1-pro-fast", {
+      displayName: "Kimi K3.1 Pro Fast",
+      tags: ["opencode-go", "openai-compatible", "kimi"],
+      capabilities: {
+        ...CAPS_KIMI_K3_1_PRO,
+        effort: { ...CAPS_KIMI_K3_1_PRO.effort, default: "max" },
+        tools: { ...CAPS_KIMI_K3_1_PRO.tools, strictSchema: true },
+        midConversationSystem: false,
+      },
+      pricing: PRICING_KIMI_K3_1_PRO_FAST,
+      surfaceId: "openai-chat-completions",
+    }),
+    makeSpec("kimi-k3.2-flash", {
+      displayName: "Kimi K3.2 Flash",
+      tags: ["opencode-go", "openai-compatible", "kimi"],
+      capabilities: { ...CAPS_KIMI_K3_1_PRO, midConversationSystem: false },
+      pricing: PRICING_KIMI_K3_2_FLASH,
+      surfaceId: "openai-chat-completions",
+    }),
+    makeSpec("muse-ember-1.1", {
+      displayName: "Muse Ember 1.1",
+      tags: ["opencode-go", "openai-responses", "muse"],
+      capabilities: { ...CAPS_MUSE_EMBER_1_1_FREE, midConversationSystem: false },
+      pricing: PRICING_MUSE_EMBER_1_1,
+      surfaceId: "openai-responses",
+    }),
+    makeSpec("subq-savant-1.4", {
+      displayName: "SubQ Savant 1.4",
+      tags: ["opencode-go", "openai-responses", "subq"],
+      capabilities: { ...CAPS_SUBQ_SAVANT_1_4_FREE, midConversationSystem: false },
+      pricing: PRICING_SUBQ_SAVANT_1_4,
+      surfaceId: "openai-responses",
+    }),
+    makeSpec("subq-savant-1.5", {
+      displayName: "SubQ Savant 1.5",
+      tags: ["opencode-go", "openai-responses", "subq"],
+      capabilities: { ...CAPS_SUBQ_SAVANT_1_4_FREE, midConversationSystem: false },
+      pricing: PRICING_SUBQ_SAVANT_1_5,
+      surfaceId: "openai-responses",
     }),
   ]
 

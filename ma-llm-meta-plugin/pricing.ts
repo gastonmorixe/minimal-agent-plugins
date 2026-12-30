@@ -53,3 +53,6 @@ export const PRICING_MUSE_WONDER_1_0: MTokRate = rate(4, 20, 0.2)
  * recorded here.
  */
 export const PRICING_MUSE_EMBER_1_0: MTokRate = rate(0.1, 0.5, 0.004)
+
+/** Regular rates: https://dev.meta.ai/resources/blog/build-with-muse-ember-1-1 */
+export const PRICING_MUSE_EMBER_1_1: MTokRate = rate(0.07, 0.35, 0.002)

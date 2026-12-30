@@ -1,25 +1,7 @@
 /**
- * Capability tables per Wafer model.
- *
- * Each model's capabilities are derived from the live `GET /v1/models`
- * response (the `wafer.capabilities` field) and mapped to the canonical
- * {@link Capabilities} shape. Snapshot date: 2026-12-12 (live
- * `max_output_tokens` and effort ladders noted but not yet mapped to canonical
- * caps).
- *
- * Mapping (live → Capabilities):
- * - `context_length` / `max_model_len` → `contextWindow`
- * - `capabilities.vision` / `messages.vision` → `modalities.image`
- * - `capabilities.tools` + `*.tool_streaming` → `tools.*`
- * - `capabilities.reasoning` / `messages.reasoning` → `thinking.adaptive` + `visible`
- * - `chat_completions.json_schema` / `responses.text_format` → `structuredOutputs`
- * - `pricing.cache_read_*` present → automatic caching + `reportsCacheHits`
- * - high-TPS SKUs (`*-Fast`, or a description that says "served for high
- *   TPS") → `speedFast`
- *
- * All models speak the OpenAI Chat Completions surface
- * (`"openai-chat-completions"`), so these capability records define the
- * settings the shared OpenAI wire layer should use for each model.
+ * Wafer Chat Completions capabilities from https://pass.wafer.ai/v1/models.
+ * Use `wafer.context_length`, `wafer.max_output_tokens` and the per-model
+ * reasoning levels. Keep the local output budget when the API omits a cap.
  *
  * @module llm/providers/wafer/capabilities
  */
@@ -31,180 +13,136 @@ import {
 
 import { waferImageInput } from "./input-formats.ts"
 
-// ---------------------------------------------------------------------------
-// Shared sub-shapes
-// ---------------------------------------------------------------------------
+const STANDARD_LEVELS = ["none", "low", "high", "max"] as const
+const KIMI_EFFORT = { levels: ["none", "high", "max"], default: "high" } as const
+const DEEPSEEK_EFFORT = { levels: STANDARD_LEVELS, default: "none" } as const
+const TEXT = { image: false, audio: false, pdf: false, video: false } as const
+const VISION = { ...TEXT, image: true } as const
 
-const CACHING_AUTO = {
-  explicit: false,
-  automatic: true,
-  ttls: [] as const,
-  minPrefixTokens: 1024,
-  reportsCacheHits: true,
-} as const
-
-const TOOLS_FULL = {
-  userDefined: true,
-  parallel: true,
-  fineGrainedStreaming: true,
-  toolChoice: true,
-  strictSchema: false,
-} as const
-
-const MODALITIES_TEXT = {
-  image: false,
-  audio: false,
-  pdf: false,
-  video: false,
-} as const
-
-const THINKING_REASONING = {
-  adaptive: true,
-  extended: false,
-  visible: true,
-  interleaved: false,
-} as const
-
-const EFFORT_LMH = {
-  levels: ["low", "medium", "high"] as const,
-  default: "medium" as const,
-}
-
-/** Shared OpenAI-Chat sampling / system defaults for Wafer gateway models. */
+/** Shared settings for Wafer's OpenAI-compatible Chat Completions API. */
 function baseWaferCaps(
-  overrides: Partial<Capabilities> &
-    Pick<Capabilities, "contextWindow" | "speedFast" | "modalities">,
+  overrides: Partial<Capabilities> & Pick<Capabilities, "contextWindow" | "effort" | "modalities">,
 ): Capabilities {
   return {
     ...defaultCapabilities(),
     maxOutputTokens: 8_192,
     maxOutputTokensBatch: null,
-    thinking: { ...THINKING_REASONING },
-    effort: { levels: [...EFFORT_LMH.levels], default: EFFORT_LMH.default },
+    thinking: { adaptive: true, extended: false, visible: true, interleaved: false },
+    speedFast: false,
     acceptsTemperature: true,
     acceptsTopP: true,
     acceptsTopK: false,
     acceptsSeed: false,
     acceptsStopSequences: true,
-    caching: { ...CACHING_AUTO },
-    tools: { ...TOOLS_FULL },
+    caching: {
+      explicit: false,
+      automatic: true,
+      ttls: [],
+      minPrefixTokens: 1024,
+      reportsCacheHits: true,
+    },
+    tools: {
+      userDefined: true,
+      parallel: true,
+      fineGrainedStreaming: true,
+      toolChoice: true,
+      strictSchema: false,
+    },
     midConversationSystem: true,
     structuredOutputs: true,
     assistantPrefill: false,
     serverSideHistory: false,
     serverTools: [],
-    // Images only on a vision model (`image_url`); no PDF, audio or video.
     inputMimeTypes: waferImageInput(overrides.modalities),
     ...overrides,
   }
 }
 
-// ---------------------------------------------------------------------------
-// GLM-5.2 — context 1048576, vision:false, tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
-
 export const CAPS_GLM_5_2: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { ...MODALITIES_TEXT },
+  modalities: TEXT,
+  effort: { levels: STANDARD_LEVELS, default: "low" },
 })
-
-// ---------------------------------------------------------------------------
-// GLM-5.3 — context 1048576, vision:false, tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_GLM_5_3: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { ...MODALITIES_TEXT },
+  maxOutputTokens: 1_048_576,
+  modalities: TEXT,
+  effort: { levels: STANDARD_LEVELS, default: "max" },
 })
-
-// ---------------------------------------------------------------------------
-// GLM-5.3-Flash — context 1048576, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_GLM_5_3_FLASH: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
+  maxOutputTokens: 196_608,
+  modalities: VISION,
+  effort: { levels: STANDARD_LEVELS, default: "high" },
 })
 
-// ---------------------------------------------------------------------------
-// Kimi-K3 — context 1048576, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
+export const CAPS_GLM_5_4: Capabilities = baseWaferCaps({
+  contextWindow: 1_048_576,
+  maxOutputTokens: 262_144,
+  modalities: VISION,
+  effort: { levels: ["low", "high", "max"], default: "max" },
+})
 
 export const CAPS_KIMI_K3: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
+  maxOutputTokens: 131_072,
+  modalities: VISION,
+  effort: KIMI_EFFORT,
 })
-
-// ---------------------------------------------------------------------------
-// Kimi-K3.1-Pro (+ Kimi-K3.1-Pro-US): context 770000, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_KIMI_K3_1_PRO: Capabilities = baseWaferCaps({
-  contextWindow: 770_000,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
+  contextWindow: 1_048_576,
+  maxOutputTokens: 131_072,
+  modalities: VISION,
+  effort: KIMI_EFFORT,
 })
-
-// ---------------------------------------------------------------------------
-// DeepSeek-V4-Pro — context 1048576, vision:false, tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_DEEPSEEK_V4_PRO: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { ...MODALITIES_TEXT },
+  modalities: TEXT,
+  effort: DEEPSEEK_EFFORT,
 })
-
-// ---------------------------------------------------------------------------
-// DeepSeek-V4.1-Flash (+ DeepSeek-V4.1-Flash-1017) — context 1048576, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_DEEPSEEK_V4_1_FLASH: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
+  modalities: VISION,
+  effort: { levels: ["none", "minimal", "xlow", "low", "high", "max"], default: "none" },
 })
 
-// ---------------------------------------------------------------------------
-// DeepSeek-V4-Flash-0423 — context 1048576, vision:false, tools+reasoning, "served for high TPS"
-// ---------------------------------------------------------------------------
+export const CAPS_DEEPSEEK_V4_1_FLASH_1214: Capabilities = baseWaferCaps({
+  contextWindow: 1_048_576,
+  modalities: VISION,
+  effort: DEEPSEEK_EFFORT,
+})
 
+// Retain the earlier settings for this checkpoint, absent from the current list.
 export const CAPS_DEEPSEEK_V4_FLASH_0423: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
   speedFast: true,
-  modalities: { ...MODALITIES_TEXT },
+  modalities: TEXT,
+  effort: { levels: ["low", "medium", "high"], default: "medium" },
 })
-
-// ---------------------------------------------------------------------------
-// DeepSeek-V4-Flash-0731-Fast — context 1048576, vision:false, tools+reasoning, high-TPS SKU
-// ---------------------------------------------------------------------------
 
 export const CAPS_DEEPSEEK_V4_FLASH_0731_FAST: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
   speedFast: true,
-  modalities: { ...MODALITIES_TEXT },
+  modalities: TEXT,
+  effort: DEEPSEEK_EFFORT,
 })
-
-// ---------------------------------------------------------------------------
-// Qwen3.8-27B — context 262144, vision+tools+reasoning, ZDR yes
-// ---------------------------------------------------------------------------
 
 export const CAPS_QWEN3_8_27B: Capabilities = baseWaferCaps({
   contextWindow: 262_144,
-  speedFast: false,
-  modalities: { image: true, audio: false, pdf: false, video: false },
+  maxOutputTokens: 120_000,
+  modalities: VISION,
+  effort: { levels: ["none", "minimal", "low", "medium", "high", "max"], default: "high" },
 })
-
-// ---------------------------------------------------------------------------
-// Ergo — context 1048576, vision:false, tools+reasoning, ZDR yes (live 2026-12-12)
-// ---------------------------------------------------------------------------
 
 export const CAPS_ERGO: Capabilities = baseWaferCaps({
   contextWindow: 1_048_576,
-  speedFast: false,
-  modalities: { ...MODALITIES_TEXT },
+  maxOutputTokens: 131_072,
+  modalities: TEXT,
+  // Wafer lists no default. High is the only supported reasoning level.
+  effort: { levels: ["none", "high"], default: "high" },
 })

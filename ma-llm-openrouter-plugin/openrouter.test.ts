@@ -96,7 +96,7 @@ describe("llm-openrouter (OpenAI-compatible gateway, reuses llm-openai's wire la
     expect(adapter.displayName).toBe("OpenRouter")
   })
 
-  it("pins the curated 2026-12-12 catalog (ids, caps, pricing, role picks)", () => {
+  it("pins the curated catalog, pricing and role picks", () => {
     const ids = registerOpenRouterModels(makeTestRegistry().models)
     expect(ids).toEqual([
       "moonshotai/kimi-k3.1-pro",
@@ -110,18 +110,48 @@ describe("llm-openrouter (OpenAI-compatible gateway, reuses llm-openai's wire la
     ])
     setup()
     const kimi = resolveModel("moonshotai/kimi-k3.1-pro")
-    expect(kimi.capabilities.maxOutputTokens).toBe(693_000)
+    expect(kimi.capabilities.maxOutputTokens).toBe(943_718)
     expect(kimi.capabilities.modalities.video).toBe(true)
-    expect(kimi.pricing?.inputUSD).toBe(0.253)
+    expect(kimi.pricing?.inputUSD).toBe(0.3)
+    expect(kimi.pricing?.outputUSD).toBe(8)
+    expect(kimi.pricing?.cacheReadUSD).toBe(0.15)
     const flash = resolveModel("deepseek/deepseek-v4.1-flash")
+    expect(flash.capabilities.maxOutputTokens).toBe(943_718)
     expect(flash.capabilities.modalities.image).toBe(true)
-    expect(flash.pricing?.outputUSD).toBe(0.42)
+    expect(flash.pricing?.inputUSD).toBe(0.05)
+    expect(flash.pricing?.outputUSD).toBe(0.24)
+    expect(flash.pricing?.cacheReadUSD).toBe(0.018)
     expect(resolveModel("anthropic/claude-opus-5.5").pricing?.inputUSD).toBe(4)
     expect(resolveModel("openai/gpt-6.2-sol").pricing?.outputUSD).toBe(10)
     expect(resolveModel("x-ai/grok-4.7").capabilities.maxOutputTokens).toBe(450_000)
     const recs = openrouterAdapter.recommendSubagentModels?.() ?? []
     expect(recs.find((r) => r.role === "scout")?.modelId).toBe("deepseek/deepseek-v4.1-flash")
     expect(recs.find((r) => r.role === "balanced")?.modelId).toBe("moonshotai/kimi-k3.1-pro")
+  })
+
+  it("uses the effort levels and defaults of each OpenRouter model", () => {
+    setup()
+    const tiers = ["low", "medium", "high", "xhigh", "max"]
+    for (const id of ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5"]) {
+      expect(resolveModel(id).capabilities.effort).toEqual({ levels: tiers, default: "high" })
+    }
+    const sol = resolveModel("openai/gpt-6.2-sol").capabilities
+    expect(sol.effort).toEqual({ levels: tiers, default: "medium" })
+    expect(sol.tools.parallel).toBe(false)
+    expect(resolveModel("x-ai/grok-4.7").capabilities.effort).toEqual({
+      levels: ["low", "medium", "high", "xhigh"],
+      default: "high",
+    })
+    const levels = ["none", "low", "high", "max"]
+    const kimi = resolveModel("moonshotai/kimi-k3.1-pro")
+    expect(kimi.capabilities.effort).toEqual({ levels, default: "max" })
+    expect(resolveModel("deepseek/deepseek-v4.1-flash").capabilities.effort).toEqual({
+      levels,
+      default: "high",
+    })
+    const req = { modelId: kimi.id, messages: [userText("hi")] }
+    expect(openrouterAdapter.validate({ ...req, effort: "none" }, kimi).ok).toBe(true)
+    expect(openrouterAdapter.validate({ ...req, effort: "medium" }, kimi).ok).toBe(false)
   })
 
   it("registers ad-hoc slugs on demand", () => {
