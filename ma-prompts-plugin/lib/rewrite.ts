@@ -2,9 +2,8 @@
  * Pure rewrite: expand resolved `&name` tokens into the prompt body for the
  * model path only.
  *
- * Display and scrollback keep the original `&name` token. Only the
- * model-facing text is rewritten via the `turn.willStart` chain hook, the
- * same seam the intercom plugin uses for `@Name`.
+ * Display and scrollback keep the original `&name` token. Only the model
+ * text changes, on `turn.willStart` or `prompt.willInject`.
  *
  * Rules:
  *   - Replace only tokens that uniquely resolve (exact or single best match).

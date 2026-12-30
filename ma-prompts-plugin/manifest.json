@@ -9,7 +9,8 @@
     "hooks:editor.footer.set",
     "hooks:editor.buffer.styles",
     "hooks:editor.buffer.set",
-    "hooks:turn.willStart"
+    "hooks:turn.willStart",
+    "hooks:prompt.willInject"
   ],
   "sideband": [
     {
@@ -214,6 +215,16 @@
       {
         "id": "on_turn_will_start",
         "channel": "turn.willStart",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn_will_start.ts",
+          "export": "default"
+        },
+        "priority": 55
+      },
+      {
+        "id": "on_prompt_will_inject",
+        "channel": "prompt.willInject",
         "handler": {
           "type": "module",
           "path": "./handlers/on_turn_will_start.ts",

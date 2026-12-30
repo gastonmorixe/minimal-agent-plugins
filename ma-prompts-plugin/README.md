@@ -75,7 +75,7 @@ than crashing the agent.
 ## Layout
 
 ```
-handlers/     tool handlers, key/buffer hooks, turn.willStart
+handlers/     tool handlers, key/buffer hooks, turn.willStart, prompt.willInject
 lib/          store, frontmatter, config, provider, rewrite, menu spec
 ```
 

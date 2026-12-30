@@ -1,6 +1,6 @@
 /**
- * `turn.willStart` chain handler: expand `&name` to the prompt body on the
- * model path only.
+ * Expand `&name` for the model at turn start (`turn.willStart`) or when
+ * the loop takes a fresh queue batch (`prompt.willInject`).
  *
  * Chain shape. Payload is `{text: string}` (the raw buffer text the user
  * typed). Returning `{payload: {text}}` rewrites the model-facing content
