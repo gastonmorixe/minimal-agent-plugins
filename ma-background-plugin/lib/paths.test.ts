@@ -29,9 +29,9 @@ describe("path builders", () => {
     expect(jobsDir(sessions, SID)).toBe(`/s/${SID}.bgjobs`)
   })
   test("logPath nests under jobsDir", () => {
-    expect(logPath(sessions, SID, "j2")).toBe(`/s/${SID}.bgjobs/j2.log`)
+    expect(logPath(sessions, SID, "J2")).toBe(`/s/${SID}.bgjobs/j2.log`)
   })
   test("statusPath nests under jobsDir", () => {
-    expect(statusPath(sessions, SID, "j2")).toBe(`/s/${SID}.bgjobs/j2.status.json`)
+    expect(statusPath(sessions, SID, "J2")).toBe(`/s/${SID}.bgjobs/j2.status.json`)
   })
 })

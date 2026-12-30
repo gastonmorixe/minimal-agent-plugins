@@ -102,11 +102,13 @@ describe("BackgroundRun", () => {
     expect(res.kind).toBe("tool_result")
     if (res.kind === "tool_result") {
       expect(res.is_error).toBeFalsy()
-      expect(contentOf(res)).toContain("Started background job j1")
+      expect(contentOf(res)).toContain("Started background job J1")
     }
     const recs = store().all()
     expect(recs.length).toBe(1)
-    expect(String(recs[0].id)).toBe("j1")
+    expect(String(recs[0].id)).toBe("J1")
+    expect(recs[0].logPath).toEndWith("/j1.log")
+    expect(recs[0].statusPath).toEndWith("/j1.status.json")
   })
 
   test("rejects empty command", async () => {
@@ -131,7 +133,7 @@ describe("BackgroundStatus", () => {
       expect(await waitTerminal("j1")).toBe(true)
       const res = await bgStatus(ctx({ id: "j1" }))
       expect(res.kind).toBe("tool_result")
-      if (res.kind === "tool_result") expect(res.content).toContain("j1")
+      if (res.kind === "tool_result") expect(res.content).toContain("J1")
       expect(store().get("j1")?.status.kind).toBe("exited")
     },
     TEST_TIMEOUT_MS,
@@ -143,8 +145,8 @@ describe("BackgroundStatus", () => {
     const res = await bgStatus(ctx({}))
     if (res.kind === "tool_result") {
       expect(res.content).toContain("background job")
-      expect(res.content).toContain("j1")
-      expect(res.content).toContain("j2")
+      expect(res.content).toContain("J1")
+      expect(res.content).toContain("J2")
     }
   })
 
@@ -247,7 +249,7 @@ describe("BackgroundStop", () => {
     const res = await bgStop(ctx({ id: "j1" }))
     if (res.kind === "tool_result") {
       expect(res.is_error).toBeFalsy()
-      expect(res.content).toContain("Stopped job j1")
+      expect(res.content).toContain("Stopped job J1")
     }
     expect(store().get("j1")?.status.kind).toBe("stopped")
   }, 10000)

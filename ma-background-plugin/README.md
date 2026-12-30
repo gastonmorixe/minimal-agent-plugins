@@ -6,11 +6,14 @@ blocking the conversation. Logs are durable and colocated with session history.
 
 [ma]: https://github.com/gastonmorixe/minimal-agent-core
 
+Job IDs start at `J1` in each session. Use `J1` or `j1` to check, read, or stop the same job.
+Log and status file names stay lowercase.
+
 Four tools:
 
 | Tool               | Purpose                                                                                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `BackgroundRun`    | Start a `bash -c` command in the background. Returns a handle (`j1`) and pid immediately, and the job runs concurrently. |
+| `BackgroundRun`    | Start a `bash -c` command in the background. Returns a handle (`J1`) and pid immediately, and the job runs concurrently. |
 | `BackgroundStatus` | Cheap glance at one job or all jobs: state, elapsed, exit code, a short tail.                                            |
 | `BackgroundLogs`   | The full read of a job's output: tail / line range / grep / `since` byte cursor, ANSI stripped by default.               |
 | `BackgroundStop`   | Cancel one job or every running job. SIGTERM by default, escalates to SIGKILL.                                           |
@@ -75,14 +78,14 @@ Two surfaces, both designed so you always know what is running and how to reach 
 the command actually run, its live state, and the exact follow-up calls:
 
 ```
-  ╭ ▶ BackgroundRun  j13 ● running · 0s · pid 4823 · 20:17:37
+  ╭ ▶ BackgroundRun  J13 ● running · 0s · pid 4823 · 20:17:37
   │
   │ $ bun run build && ./install.sh && ./run-tvos.sh
   │ "Build + install + run tvOS on real Apple TV"
   │ ● running · 0s · pid 4823 · times out in 10m
   │ cwd ~/src/app
   │ log ~/.minimal-agent/sessions/<sid>.bgjobs/j13.log
-  │ ▤ BackgroundLogs j13   ◎ BackgroundStatus j13   ■ BackgroundStop j13
+  │ ▤ BackgroundLogs J13   ◎ BackgroundStatus J13   ■ BackgroundStop J13
   ╰
 ```
 
@@ -95,9 +98,9 @@ appends a short dim tail of its most recent lines.
 
 ```
 ● Jobs · 1 running · 1 failed · 1 done
-├ ✔ j1  2:14 brew update+upgrade › Pruned 3 symbolic links from /opt…
-├ ✘ j2  0:52 bun test            › exit 1 · ✗ compositor > drops foo…
-╰ ● j3  4:41 docker build        › #9 61.30 Installing collected pac…
+├ ✔ J1  2:14 brew update+upgrade › Pruned 3 symbolic links from /opt…
+├ ✘ J2  0:52 bun test            › exit 1 · ✗ compositor > drops foo…
+╰ ● J3  4:41 docker build        › #9 61.30 Installing collected pac…
 ```
 
 - The clock is `m:ss` (then `1h02`) and ticks each second.

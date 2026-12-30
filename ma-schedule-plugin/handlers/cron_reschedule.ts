@@ -17,6 +17,7 @@
 
 import { cadenceLabel, clockHHMMSS, taskFooter, taskInfo, wrapText } from "../lib/format.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
+import { sameTaskId } from "../lib/id.ts"
 import { parseDurationMs } from "../lib/interval.ts"
 import { type CronEntry, cronStoreForSession } from "../lib/store.ts"
 
@@ -54,7 +55,7 @@ export default async function cronReschedule(ctx: TUIContext): Promise<TUIResult
 
   const store = cronStoreForSession(sid, ctx.env)
   const entries = store.load()
-  const idx = entries.findIndex((e) => e.id === id)
+  const idx = entries.findIndex((e) => sameTaskId(e.id, id))
   if (idx === -1) {
     return {
       kind: "tool_result",
@@ -116,7 +117,7 @@ export default async function cronReschedule(ctx: TUIContext): Promise<TUIResult
       : ""
   return {
     kind: "tool_result",
-    content: `Rescheduled task ${id}. Next run at ${clockHHMMSS(e.nextAtMs ?? now)}${tail}.`,
+    content: `Rescheduled task ${e.id}. Next run at ${clockHHMMSS(e.nextAtMs ?? now)}${tail}.`,
     display: body.join("\n"),
     displayHeader: info,
     displayFooter: taskFooter(e, now),

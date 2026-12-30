@@ -27,7 +27,7 @@ glyph is gold normally and turns lime when the soonest task is imminent (due
 within a minute):
 
 ```
-wide    ⧗ v3muss8a next in 26s  ·  aef21c3d 9f2b1a7e
+wide    ⧗ S1 next in 26s  ·  S2 S3
 narrow  ⧗ next in 26s · 3 tasks
 ```
 
@@ -63,6 +63,10 @@ The cron engine, interval parser, store, and scheduler are a pure functional cor
 Tasks live at `~/.minimal-agent/sessions/<sid>.cron.json` (a sibling of the
 queue / tasks / scratch files), so they survive a clean exit and are restored on
 `--resume` if unexpired. Set `MINIMAL_AGENT_CRON_DIR` to relocate them.
+
+Each session assigns `S1`, `S2`, and so on. The file `<sid>.cron.seq` keeps the
+last number even when the last task ends. IDs ignore case, so `/schedule cancel s1`
+cancels `S1`. Existing tasks keep their original IDs.
 
 ## Semantics
 

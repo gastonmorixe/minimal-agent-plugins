@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname } from "node:path"
 
 import { indexPath } from "./paths.ts"
-import { type JobId, type JobRecord, jobId } from "./types.ts"
+import { canonicalJobId, type JobId, type JobRecord, jobId } from "./types.ts"
 
 // ---------------------------------------------------------------------------
 // Pure parse / serialize
@@ -40,7 +40,8 @@ export function parseRecords(text: string): JobRecord[] {
       continue
     }
     if (obj && typeof obj === "object" && typeof (obj as JobRecord).id === "string") {
-      out.push(obj as JobRecord)
+      const record = obj as JobRecord
+      out.push({ ...record, id: canonicalJobId(record.id) })
     }
   }
   return out
@@ -54,12 +55,13 @@ export function serializeRecords(records: readonly JobRecord[]): string {
 /**
  * Mint the next job id: prefix + (max existing numeric suffix + 1), so ids are
  * monotonic and never reused even after a record is evicted. Pure. Default
- * prefix `"j"` yields `j1`, `j2`, ... `j100`.
+ * prefix `"J"` yields `J1`, `J2`, ... `J100`.
  */
-export function nextId(records: readonly JobRecord[], prefix = "j"): JobId {
+export function nextId(records: readonly JobRecord[], rawPrefix = "J"): JobId {
+  const prefix = rawPrefix === "j" ? "J" : rawPrefix
   let max = 0
   for (const r of records) {
-    if (!r.id.startsWith(prefix)) continue
+    if (!canonicalJobId(r.id).startsWith(prefix)) continue
     const n = Number.parseInt(r.id.slice(prefix.length), 10)
     if (Number.isFinite(n) && n > max) max = n
   }
@@ -129,7 +131,8 @@ export class BgJobStore {
 
   /** Fetch one record by id, or `null`. */
   get(id: string): JobRecord | null {
-    return this.all().find((r) => r.id === id) ?? null
+    const key = canonicalJobId(id)
+    return this.all().find((r) => r.id === key) ?? null
   }
 
   /**
@@ -156,14 +159,16 @@ export class BgJobStore {
    */
   upsert(record: JobRecord): void {
     const records = this.all()
-    const idx = records.findIndex((r) => r.id === record.id)
-    if (idx === -1) records.push(record)
-    else records[idx] = record
+    const id = canonicalJobId(record.id)
+    const idx = records.findIndex((r) => r.id === id)
+    const updated = { ...record, id }
+    if (idx === -1) records.push(updated)
+    else records[idx] = updated
     this.replaceAll(records)
   }
 
   /** Mint the next handle id for this session (pure {@link nextId} over state). */
-  nextId(prefix = "j"): JobId {
+  nextId(prefix = "J"): JobId {
     return nextId(this.all(), prefix)
   }
 }

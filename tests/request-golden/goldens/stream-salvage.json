@@ -326,7 +326,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "A job id from BackgroundRun, for example `j2`. If you do not give an id, the tool shows all jobs.",
+                "description": "A job id from BackgroundRun (`J2` or `j2`). If you do not give an id, the tool shows all jobs.",
                 "type": "string"
               }
             },
@@ -344,7 +344,7 @@
                 "type": "string"
               },
               "id": {
-                "description": "Necessary. The job id, for example `j2`.",
+                "description": "Necessary. The job id (`J2` or `j2`).",
                 "type": "string"
               },
               "limit": {
@@ -381,7 +381,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The job id, for example `j2`. Without it, the tool stops all jobs that run in this session.",
+                "description": "The job id (`J2` or `j2`). Without it, the tool stops all jobs that run in this session.",
                 "type": "string"
               },
               "reason": {
@@ -1307,7 +1307,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The 8-character task id.",
+                "description": "ID: `S1` or `s1`.",
                 "type": "string"
               }
             },
@@ -1328,7 +1328,7 @@
                 "type": "string"
               },
               "id": {
-                "description": "Necessary. The 8-character task id.",
+                "description": "Necessary. ID: `S1` or `s1`.",
                 "type": "string"
               },
               "nextAtMs": {
@@ -2263,7 +2263,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "A job id from BackgroundRun, for example `j2`. If you do not give an id, the tool shows all jobs.",
+                "description": "A job id from BackgroundRun (`J2` or `j2`). If you do not give an id, the tool shows all jobs.",
                 "type": "string"
               }
             },
@@ -2281,7 +2281,7 @@
                 "type": "string"
               },
               "id": {
-                "description": "Necessary. The job id, for example `j2`.",
+                "description": "Necessary. The job id (`J2` or `j2`).",
                 "type": "string"
               },
               "limit": {
@@ -2318,7 +2318,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The job id, for example `j2`. Without it, the tool stops all jobs that run in this session.",
+                "description": "The job id (`J2` or `j2`). Without it, the tool stops all jobs that run in this session.",
                 "type": "string"
               },
               "reason": {
@@ -3244,7 +3244,7 @@
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The 8-character task id.",
+                "description": "ID: `S1` or `s1`.",
                 "type": "string"
               }
             },
@@ -3265,7 +3265,7 @@
                 "type": "string"
               },
               "id": {
-                "description": "Necessary. The 8-character task id.",
+                "description": "Necessary. ID: `S1` or `s1`.",
                 "type": "string"
               },
               "nextAtMs": {

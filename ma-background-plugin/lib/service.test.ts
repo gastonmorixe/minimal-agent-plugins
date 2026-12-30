@@ -33,8 +33,8 @@ function noopRegistry(): RunnerRegistry {
 function paths(): ServicePaths {
   return {
     runnerArgv: ["bun", "/pkg/bin/runner.ts"],
-    logPath: (id) => join(dir, `${id}.log`),
-    statusPath: (id) => join(dir, `${id}.status.json`),
+    logPath: (id) => join(dir, `${id.toLowerCase()}.log`),
+    statusPath: (id) => join(dir, `${id.toLowerCase()}.status.json`),
     ensureJobsDir: () => {},
   }
 }
@@ -72,7 +72,7 @@ describe("startJob", () => {
     const r = startJob({ command: "bun test", cwd: "/work", timeoutMs: 600_000 }, d)
     expect(r.ok).toBe(true)
     if (r.ok) {
-      expect(String(r.value.id)).toBe("j1")
+      expect(String(r.value.id)).toBe("J1")
       expect(r.value.status.kind).toBe("running")
       expect(Number(r.value.runnerPid)).toBe(4242)
       expect(r.value.logPath).toBe(join(dir, "j1.log"))
@@ -109,8 +109,8 @@ describe("startJob", () => {
     const b = startJob({ command: "b", cwd: "/w", timeoutMs: 1000 }, d)
     expect(a.ok && b.ok).toBe(true)
     if (a.ok && b.ok) {
-      expect(String(a.value.id)).toBe("j1")
-      expect(String(b.value.id)).toBe("j2")
+      expect(String(a.value.id)).toBe("J1")
+      expect(String(b.value.id)).toBe("J2")
     }
   })
 
@@ -131,7 +131,7 @@ describe("startJob", () => {
     // seed two terminal records
     store.replaceAll([
       {
-        id: "j1" as never,
+        id: "J1" as never,
         command: "old",
         cwd: "/w",
         runnerPid: 1 as never,
@@ -157,9 +157,9 @@ describe("startJob", () => {
     const r = startJob({ command: "new", cwd: "/w", timeoutMs: 1000 }, d)
     expect(r.ok).toBe(true)
     const ids = store.all().map((x) => String(x.id))
-    expect(ids).toContain("j3") // new one kept
+    expect(ids).toContain("J3") // new one kept
     expect(ids.length).toBe(2) // capped
-    expect(ids).not.toContain("j1") // oldest terminal evicted
+    expect(ids).not.toContain("J1") // oldest terminal evicted
   })
 })
 
@@ -180,10 +180,10 @@ describe("runReconcile", () => {
 
   test("alive runner with running sidecar -> stays running, no effects", () => {
     const store = new BgJobStore("sid", { sessionsDir: dir })
-    seedRunning(store, "j1", 50)
+    seedRunning(store, "J1", 50)
     const io: ReconcileIO = {
       runnerAlive: () => true,
-      readSidecar: () => ({ v: 1, id: "j1", phase: "running", startedAt: "t", jobPid: 51 }),
+      readSidecar: () => ({ v: 1, id: "J1", phase: "running", startedAt: "t", jobPid: 51 }),
     }
     const res = runReconcile(deps({ store }), io)
     expect(res.records[0].status.kind).toBe("running")
@@ -192,10 +192,10 @@ describe("runReconcile", () => {
 
   test("dead runner + exited sidecar -> exited + digest effect", () => {
     const store = new BgJobStore("sid", { sessionsDir: dir })
-    seedRunning(store, "j1", 50)
+    seedRunning(store, "J1", 50)
     const sidecar: Sidecar = {
       v: 1,
-      id: "j1",
+      id: "J1",
       phase: "exited",
       startedAt: "t",
       endedAt: "t2",
@@ -206,12 +206,12 @@ describe("runReconcile", () => {
     expect(res.records[0].status.kind).toBe("exited")
     expect(res.effects.some((e) => e.type === "inject")).toBe(true)
     // persisted
-    expect(store.get("j1")?.status.kind).toBe("exited")
+    expect(store.get("J1")?.status.kind).toBe("exited")
   })
 
   test("dead runner + no sidecar -> orphaned", () => {
     const store = new BgJobStore("sid", { sessionsDir: dir })
-    seedRunning(store, "j1", 50)
+    seedRunning(store, "J1", 50)
     const io: ReconcileIO = { runnerAlive: () => false, readSidecar: () => undefined }
     const res = runReconcile(deps({ store }), io)
     expect(res.records[0].status.kind).toBe("orphaned")
@@ -219,14 +219,14 @@ describe("runReconcile", () => {
 
   test("forgets a job that became terminal", () => {
     const store = new BgJobStore("sid", { sessionsDir: dir })
-    seedRunning(store, "j1", 50)
+    seedRunning(store, "J1", 50)
     const registry = noopRegistry()
     let forgotten = false
     // track a fake handle so forget() has something to drop
-    registry.track("j1", { pid: 50, closeStdin: () => (forgotten = true) })
+    registry.track("J1", { pid: 50, closeStdin: () => (forgotten = true) })
     const io: ReconcileIO = {
       runnerAlive: () => false,
-      readSidecar: () => ({ v: 1, id: "j1", phase: "exited", startedAt: "t", exitCode: 0 }),
+      readSidecar: () => ({ v: 1, id: "J1", phase: "exited", startedAt: "t", exitCode: 0 }),
     }
     runReconcile(deps({ store, registry }), io)
     expect(forgotten).toBe(true)
@@ -236,7 +236,7 @@ describe("runReconcile", () => {
   test("terminal records are not re-probed", () => {
     const store = new BgJobStore("sid", { sessionsDir: dir })
     store.upsert({
-      id: "j1" as never,
+      id: "J1" as never,
       command: "x",
       cwd: "/w",
       runnerPid: 1 as never,

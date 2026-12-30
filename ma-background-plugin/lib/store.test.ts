@@ -26,7 +26,7 @@ const exited: JobStatus = { kind: "exited", endedAt: "t", exitCode: 0 }
 
 describe("parse/serialize", () => {
   test("round trip", () => {
-    const records = [rec("j1", running), rec("j2", exited)]
+    const records = [rec("J1", running), rec("J2", exited)]
     const text = serializeRecords(records)
     expect(text.endsWith("\n")).toBe(true)
     expect(parseRecords(text)).toEqual(records)
@@ -38,17 +38,17 @@ describe("parse/serialize", () => {
     const text = `${JSON.stringify(rec("j1", running))}\nnot json\n\n{"no":"id"}\n`
     const out = parseRecords(text)
     expect(out.length).toBe(1)
-    expect(String(out[0].id)).toBe("j1")
+    expect(String(out[0].id)).toBe("J1")
   })
 })
 
 describe("nextId", () => {
   test("monotonic from empty", () => {
-    expect(String(nextId([]))).toBe("j1")
+    expect(String(nextId([]))).toBe("J1")
   })
   test("max+1, ignores gaps and other prefixes", () => {
-    const records = [rec("j1", exited), rec("j5", exited), rec("A3", exited)]
-    expect(String(nextId(records))).toBe("j6")
+    const records = [rec("J1", exited), rec("j5", exited), rec("A8", exited)]
+    expect(String(nextId(records))).toBe("J6")
   })
 })
 
@@ -90,31 +90,37 @@ describe("BgJobStore", () => {
     const store = new BgJobStore("sid1", { sessionsDir: dir })
     expect(store.all()).toEqual([])
     expect(store.get("j1")).toBeNull()
-    expect(String(store.nextId())).toBe("j1")
+    expect(String(store.nextId())).toBe("J1")
   })
 
   test("upsert appends then updates in place", () => {
     const store = new BgJobStore("sid1", { sessionsDir: dir })
     store.upsert(rec("j1", running))
     store.upsert(rec("j2", running))
-    expect(store.all().map((r) => String(r.id))).toEqual(["j1", "j2"])
+    expect(store.all().map((r) => String(r.id))).toEqual(["J1", "J2"])
     store.upsert(rec("j1", exited))
     expect(store.get("j1")?.status.kind).toBe("exited")
-    expect(store.all().map((r) => String(r.id))).toEqual(["j1", "j2"]) // order preserved
+    expect(store.all().map((r) => String(r.id))).toEqual(["J1", "J2"]) // order preserved
   })
 
-  test("nextId reflects persisted state", () => {
-    const store = new BgJobStore("sid1", { sessionsDir: dir })
-    store.upsert(rec("j1", running))
-    store.upsert(rec("j2", running))
-    expect(String(store.nextId())).toBe("j3")
+  test("resumes lowercase job IDs without changing their log or status paths", () => {
+    const deps = { sessionsDir: dir }
+    const legacy = rec("j9", running)
+    new BgJobStore("sid1", deps).replaceAll([rec("J1", exited), legacy])
+    const store = new BgJobStore("sid1", deps)
+    expect(store.get("J9")).toEqual({ ...legacy, id: jobId("J9") })
+    expect(store.get("j9")).toEqual(store.get("J9"))
+    expect(store.nextId()).toBe(jobId("J10"))
+    store.upsert(rec("j9", exited))
+    expect(store.all().map((r) => String(r.id))).toEqual(["J1", "J9"])
+    expect(store.get("J9")?.status).toEqual(exited)
   })
 
   test("replaceAll overwrites", () => {
     const store = new BgJobStore("sid1", { sessionsDir: dir })
     store.upsert(rec("j1", running))
     store.replaceAll([rec("j9", exited)])
-    expect(store.all().map((r) => String(r.id))).toEqual(["j9"])
+    expect(store.all().map((r) => String(r.id))).toEqual(["J9"])
   })
 
   test("replaceAll replaces the file, never writes into it", () => {
@@ -125,8 +131,8 @@ describe("BgJobStore", () => {
     const before = join(dir, "before")
     linkSync(store.filePath(), before)
     store.upsert(rec("j2", running))
-    expect(store.all().map((r) => String(r.id))).toEqual(["j1", "j2"])
-    expect(parseRecords(readFileSync(before, "utf-8")).map((r) => String(r.id))).toEqual(["j1"])
+    expect(store.all().map((r) => String(r.id))).toEqual(["J1", "J2"])
+    expect(parseRecords(readFileSync(before, "utf-8")).map((r) => String(r.id))).toEqual(["J1"])
     // No temporary file stays behind.
     expect(readdirSync(dir).sort()).toEqual(["before", "sid1.bgjobs.jsonl"])
   })

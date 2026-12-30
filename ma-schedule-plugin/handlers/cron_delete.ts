@@ -9,7 +9,7 @@ import { cronStoreForSession } from "../lib/store.ts"
 
 /**
  * Tool handler for `CronDelete`: cancels one scheduled task by its
- * 8-character id and confirms with the count of tasks that remain (or
+ * case-insensitive id and confirms with the count of tasks that remain (or
  * reports the miss).
  */
 export default async function cronDelete(ctx: TUIContext): Promise<TUIResult> {
@@ -27,9 +27,8 @@ export default async function cronDelete(ctx: TUIContext): Promise<TUIResult> {
   }
 
   const store = cronStoreForSession(sid, ctx.env)
-  const existed = store.get(id)
-  const ok = store.delete(id)
-  if (!ok) {
+  const entry = store.get(id)
+  if (!entry || !store.delete(entry.id)) {
     return {
       kind: "tool_result",
       content: `No scheduled task with id "${id}". Use ScheduleCronList to see current ids.`,
@@ -39,8 +38,8 @@ export default async function cronDelete(ctx: TUIContext): Promise<TUIResult> {
   const remaining = store.count()
   return {
     kind: "tool_result",
-    content: `Canceled scheduled task ${id}. ${remaining} scheduled task${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""}.`,
-    display: `✓ canceled ${id}${existed ? ` (${existed.prompt.replace(/\s+/g, " ").trim().slice(0, 60)})` : ""}`,
-    displayHeader: id,
+    content: `Canceled scheduled task ${entry.id}. ${remaining} scheduled task${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""}.`,
+    display: `✓ canceled ${entry.id} (${entry.prompt.replace(/\s+/g, " ").trim().slice(0, 60)})`,
+    displayHeader: entry.id,
   }
 }

@@ -166,7 +166,7 @@ export function runReconcile(deps: ServiceDeps, io: ReconcileIO, onlyId?: string
   const probes = new Map<string, JobProbe>()
   for (const r of records) {
     if (!isActive(r.status)) continue
-    if (onlyId !== undefined && r.id !== onlyId) continue
+    if (onlyId !== undefined && r.id !== onlyId.toUpperCase()) continue
     const sidecar = io.readSidecar(r.statusPath)
     probes.set(r.id, {
       runnerAlive: io.runnerAlive(r.runnerPid),

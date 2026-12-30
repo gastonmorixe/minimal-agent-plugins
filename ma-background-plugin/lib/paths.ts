@@ -35,10 +35,10 @@ export function jobsDir(sessionsDir: string, sid: string): string {
 
 /** Absolute path to one job's raw log file. */
 export function logPath(sessionsDir: string, sid: string, id: string): string {
-  return join(jobsDir(sessionsDir, sid), `${id}.log`)
+  return join(jobsDir(sessionsDir, sid), `${id.toLowerCase()}.log`)
 }
 
 /** Absolute path to one job's status sidecar. */
 export function statusPath(sessionsDir: string, sid: string, id: string): string {
-  return join(jobsDir(sessionsDir, sid), `${id}.status.json`)
+  return join(jobsDir(sessionsDir, sid), `${id.toLowerCase()}.status.json`)
 }

@@ -23,14 +23,7 @@ afterEach(() => {
 })
 
 function store(): CronStore {
-  // Deterministic LCG so ids are stable across runs yet have enough
-  // entropy to mint 50 distinct ones without collision.
-  let seed = 0x2545f4
-  const rand = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff
-    return seed / 0x7fffffff
-  }
-  return new CronStore(SID, { dir, rand })
+  return new CronStore(SID, { dir })
 }
 
 describe("CronStore — CRUD", () => {
@@ -40,11 +33,51 @@ describe("CronStore — CRUD", () => {
     expect(r.ok).toBe(true)
     if (!r.ok) return
     const id = r.value.id
-    expect(id).toMatch(/^[0-9a-z]{8}$/)
+    expect(id).toBe("S1")
     expect(s.count()).toBe(1)
-    expect(s.get(id)).toMatchObject({ cron: "*/5 * * * *", prompt: "check deploy", recurs: true })
-    expect(s.delete(id)).toBe(true)
+    expect(s.get("s1")).toEqual(r.value)
+    expect(s.delete("s1")).toBe(true)
     expect(s.delete(id)).toBe(false)
+    expect(s.count()).toBe(0)
+  })
+
+  it("keeps the last number per session after delete, drain and resume", () => {
+    const input = { cron: "* * * * *", prompt: "p", recurs: true }
+    const first = store()
+    expect(first.create(input)).toMatchObject({ value: { id: "S1" } })
+    expect(store().create(input)).toMatchObject({ value: { id: "S2" } })
+    expect(first.delete("S2")).toBe(true)
+    expect(store().create(input)).toMatchObject({ value: { id: "S3" } })
+    first.replaceAll([])
+    expect(existsSync(first.path)).toBe(false)
+    expect(store().create(input)).toMatchObject({ value: { id: "S4" } })
+    const other = new CronStore("other", { dir })
+    expect(other.create(input)).toMatchObject({ value: { id: "S1" } })
+  })
+
+  it("keeps old IDs and skips numbers already in the task file", () => {
+    const s = store()
+    const input = { cron: "* * * * *", prompt: "p", recurs: true }
+    const task = { ...input, pace: "fixed", createdAt: 1 }
+    writeFileSync(
+      s.path,
+      JSON.stringify([
+        { ...task, id: "abcd1234" },
+        { ...task, id: "S9" },
+        { ...task, id: "s1234567" },
+      ]),
+    )
+    expect(s.create(input)).toMatchObject({ value: { id: "S10" } })
+    expect(s.get("ABCD1234")?.id).toBe("abcd1234")
+    expect(s.delete("ABCD1234")).toBe(true)
+    writeFileSync(join(dir, `${SID}.cron.seq`), "1234566")
+    expect(s.create(input)).toMatchObject({ value: { id: "S1234568" } })
+  })
+
+  it("does not start over if the saved counter is corrupt", () => {
+    const s = store()
+    writeFileSync(join(dir, `${SID}.cron.seq`), "invalid")
+    expect(s.create({ cron: "* * * * *", prompt: "p", recurs: true }).ok).toBe(false)
     expect(s.count()).toBe(0)
   })
 

@@ -8,7 +8,7 @@
  *   a live pid, an `exited` one an exit code, a `stopped` one a reason). No
  *   status-string-plus-nullable-fields soup.
  * - **Branded types** for {@link JobId}, {@link Pid}, {@link SessionId} so a
- *   handle ("j2"), an OS pid, and a session uuid can never be swapped at a call
+ *   handle ("J2"), an OS pid, and a session uuid can never be swapped at a call
  *   site.
  * - **Result** for fallible operations, so failures are typed values, not
  *   thrown exceptions (no dependency, a tiny local helper).
@@ -22,7 +22,7 @@
 // Branded ids
 // ---------------------------------------------------------------------------
 
-/** A short, human-facing job handle the model uses, e.g. `"j2"`. */
+/** A short, human-facing job handle the model uses, e.g. `"J2"`. */
 export type JobId = string & { readonly __brand: "JobId" }
 
 /** An OS process id. Branded so it can't be confused with a {@link JobId}. */
@@ -34,6 +34,11 @@ export type SessionId = string & { readonly __brand: "SessionId" }
 /** Brand a raw string as a {@link JobId} (no validation; ids are minted internally). */
 export function jobId(s: string): JobId {
   return s as JobId
+}
+
+/** Accept old lowercase handles without changing custom prefixes or file paths. */
+export function canonicalJobId(id: string): JobId {
+  return jobId(/^j\d+$/.test(id) ? id.toUpperCase() : id)
 }
 
 /** Brand a raw number as a {@link Pid}. */
@@ -157,7 +162,7 @@ export function isSuccess(s: JobStatus): boolean {
  * sidecar), this record is the harness's reconciled view of it.
  */
 export interface JobRecord {
-  /** Short handle, e.g. `"j2"`. Unique within a session. */
+  /** Short handle, e.g. `"J2"`. Unique within a session. */
   readonly id: JobId
   /** The shell command the job runs (`bash -c <command>`). */
   readonly command: string

@@ -77,7 +77,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "description": "The 8-character task id."
+                  "description": "ID: `S1` or `s1`."
                 }
               },
               "required": ["id"],
@@ -104,7 +104,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "description": "Necessary. The 8-character task id."
+                  "description": "Necessary. ID: `S1` or `s1`."
                 },
                 "every": {
                   "type": "string",

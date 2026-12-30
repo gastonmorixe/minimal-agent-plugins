@@ -62,7 +62,7 @@ describe("parseStatusRequest", () => {
   test("id passes through", () => {
     const r = parseStatusRequest({ id: "j3" })
     expect(r.ok).toBe(true)
-    if (r.ok) expect(r.value.id).toBe("j3")
+    if (r.ok) expect(r.value.id).toBe("J3")
   })
   test("non-string id rejected", () => {
     expect(parseStatusRequest({ id: 3 }).ok).toBe(false)
@@ -91,7 +91,7 @@ describe("parseLogsRequest", () => {
     expect(r.ok).toBe(true)
     if (r.ok) {
       expect(r.value).toEqual({
-        id: "j1",
+        id: "J1",
         tail: 20,
         offset: 5,
         limit: 100,
@@ -127,7 +127,7 @@ describe("parseStopRequest", () => {
     const r = parseStopRequest({ id: "j2", reason: "superseded" })
     expect(r.ok).toBe(true)
     if (r.ok) {
-      expect(r.value.id).toBe("j2")
+      expect(r.value.id).toBe("J2")
       expect(r.value.reason).toBe("superseded")
     }
   })

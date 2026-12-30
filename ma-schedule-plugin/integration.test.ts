@@ -13,6 +13,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import cmdSchedule from "./handlers/cmd_schedule.ts"
 import cronCreate from "./handlers/cron_create.ts"
 import cronDelete from "./handlers/cron_delete.ts"
 import cronList from "./handlers/cron_list.ts"
@@ -100,6 +101,32 @@ describe("CronCreate", () => {
     )
     expect(r.is_error).toBe(true)
     expect(r.content).toContain("disabled")
+  })
+})
+
+describe("Schedule IDs", () => {
+  it("accepts lowercase tool input and reports the stored ID", async () => {
+    await cronCreate(ctx({ every: "5m", prompt: "poll" }))
+    const updated = asTool(await cronReschedule(ctx({ id: "s1", every: "10m" })))
+    expect(updated.content).toContain("Rescheduled task S1.")
+    const deleted = asTool(await cronDelete(ctx({ id: "s1" })))
+    expect(deleted.content).toContain("Canceled scheduled task S1.")
+    expect(deleted.display).toContain("canceled S1")
+    expect(new CronStore(SID, { dir }).count()).toBe(0)
+  })
+
+  it("accepts /schedule cancel s1 and confirms S1", async () => {
+    await cronCreate(ctx({ every: "5m", prompt: "poll" }))
+    const result = await cmdSchedule({
+      ...ctx({}),
+      name: "schedule",
+      argv: "cancel s1",
+      rawLine: "/schedule cancel s1",
+      emit() {},
+    })
+    expect(result.kind).toBe("notice")
+    if (result.kind === "notice") expect(result.lines?.[0]).toContain("canceled S1")
+    expect(new CronStore(SID, { dir }).count()).toBe(0)
   })
 })
 

@@ -78,11 +78,11 @@ export default async function cmdSchedule(ctx: CommandContext): Promise<CommandR
     }
 
     case "cancel": {
-      const ok = store.delete(action.id ?? "")
-      return ok
+      const entry = store.get(action.id)
+      return entry && store.delete(entry.id)
         ? {
             kind: "notice",
-            lines: [`${slots.codes.DIM}✓ canceled ${action.id}${slots.codes.RESET}`],
+            lines: [`${slots.codes.DIM}✓ canceled ${entry.id}${slots.codes.RESET}`],
           }
         : { kind: "error", message: `no scheduled task with id "${action.id}"` }
     }

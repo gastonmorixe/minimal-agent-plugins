@@ -31,12 +31,7 @@ function ms(y: number, mo: number, d: number, h: number, mi: number, s = 0): num
 }
 
 function store(): CronStore {
-  let seed = 0x51ed
-  const rand = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff
-    return seed / 0x7fffffff
-  }
-  return new CronStore(SID, { dir, rand })
+  return new CronStore(SID, { dir })
 }
 
 /** Collect emits from a tick. */

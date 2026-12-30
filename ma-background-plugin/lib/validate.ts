@@ -9,7 +9,7 @@
  * @module lib/validate
  */
 
-import { err, ok, type Result } from "./types.ts"
+import { canonicalJobId, err, ok, type Result } from "./types.ts"
 
 /** A validated `BackgroundRun` request. */
 export interface RunRequest {
@@ -97,7 +97,7 @@ export function parseRunRequest(raw: Record<string, unknown>): Result<RunRequest
 export function parseStatusRequest(raw: Record<string, unknown>): Result<StatusRequest> {
   const id = optString(raw.id, "id")
   if (!id.ok) return id
-  return ok(id.value !== undefined ? { id: id.value } : {})
+  return ok(id.value !== undefined ? { id: canonicalJobId(id.value) } : {})
 }
 
 /** Validate `BackgroundLogs` input. */
@@ -129,7 +129,7 @@ export function parseLogsRequest(raw: Record<string, unknown>): Result<LogsReque
   }
 
   return ok({
-    id: id.value,
+    id: canonicalJobId(id.value),
     ...(tail.value !== undefined ? { tail: tail.value } : {}),
     ...(offset.value !== undefined ? { offset: offset.value } : {}),
     ...(limit.value !== undefined ? { limit: limit.value } : {}),
@@ -155,7 +155,7 @@ export function parseStopRequest(raw: Record<string, unknown>): Result<StopReque
   }
 
   return ok({
-    ...(id.value !== undefined ? { id: id.value } : {}),
+    ...(id.value !== undefined ? { id: canonicalJobId(id.value) } : {}),
     ...(signal !== undefined ? { signal } : {}),
     ...(reason.value !== undefined ? { reason: reason.value } : {}),
   })

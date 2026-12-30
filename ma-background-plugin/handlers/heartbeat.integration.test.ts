@@ -97,7 +97,7 @@ describe("heartbeat", () => {
       }
       expect(injected).toBe(true)
       const digest = emits.find((e) => e.channel === "prompt.inject")
-      expect(JSON.stringify(digest?.payload)).toContain("j1")
+      expect(JSON.stringify(digest?.payload)).toContain("J1")
       expect(store().get("j1")?.status.kind).toBe("exited")
     },
     TEST_TIMEOUT_MS,
@@ -160,7 +160,7 @@ describe("heartbeat", () => {
       statusPath: join(root, "j1.status.json"),
     })
     const out = await heartbeat({ ...slotCtx([], 1), nowMs: ended + 7_900 })
-    expect(stripAnsi(out ?? "")).toContain("j1")
+    expect(stripAnsi(out ?? "")).toContain("J1")
   })
 
   test("no widget row is wider than the terminal columns", async () => {

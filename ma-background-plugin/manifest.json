@@ -62,7 +62,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "description": "A job id from BackgroundRun, for example `j2`. If you do not give an id, the tool shows all jobs."
+                  "description": "A job id from BackgroundRun (`J2` or `j2`). If you do not give an id, the tool shows all jobs."
                 }
               },
               "additionalProperties": false
@@ -90,7 +90,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "description": "Necessary. The job id, for example `j2`."
+                  "description": "Necessary. The job id (`J2` or `j2`)."
                 },
                 "tail": {
                   "type": "number",
@@ -143,7 +143,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "description": "The job id, for example `j2`. Without it, the tool stops all jobs that run in this session."
+                  "description": "The job id (`J2` or `j2`). Without it, the tool stops all jobs that run in this session."
                 },
                 "signal": {
                   "type": "string",

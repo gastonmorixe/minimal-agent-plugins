@@ -24,7 +24,7 @@ import { join } from "node:path"
 
 import { resolveSessionsDir } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
-import { generateId } from "./id.ts"
+import { nextTaskNumber, sameTaskId } from "./id.ts"
 
 /** How a task's next fire time is computed. */
 export type CronPace = "fixed" | "dynamic"
@@ -34,7 +34,7 @@ export type CronSource = "tool" | "loop" | "schedule" | "reminder"
 
 /** One scheduled task. */
 export interface CronEntry {
-  /** 8-char id. */
+  /** Sequential ID, such as S1, or the original ID of a legacy task. */
   id: string
   /** 5-field cron expression (the firing rule for `pace:"fixed"`). */
   cron: string
@@ -167,17 +167,24 @@ export class CronStore {
   /** Absolute path to `<sid>.cron.json`. */
   readonly path: string
   private readonly dir: string
-  private readonly rand: () => number
+  private readonly counterPath: string
 
-  constructor(sid: string, opts: { dir?: string; rand?: () => number } = {}) {
+  constructor(sid: string, opts: { dir?: string } = {}) {
     this.dir = opts.dir ?? defaultCronDir()
     this.path = cronFilePath(sid, this.dir)
-    this.rand = opts.rand ?? Math.random
+    this.counterPath = join(this.dir, `${sid}.cron.seq`)
   }
 
   /** Convenience factory. */
-  static forSession(sid: string, opts: { dir?: string; rand?: () => number } = {}): CronStore {
+  static forSession(sid: string, opts: { dir?: string } = {}): CronStore {
     return new CronStore(sid, opts)
+  }
+
+  private writeAtomic(path: string, text: string): void {
+    mkdirSync(this.dir, { recursive: true })
+    const tmp = `${path}.${process.pid}.tmp`
+    writeFileSync(tmp, text, "utf-8")
+    renameSync(tmp, path)
   }
 
   /**
@@ -221,10 +228,7 @@ export class CronStore {
       }
       return
     }
-    mkdirSync(this.dir, { recursive: true })
-    const tmp = `${this.path}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(entries, null, 2), "utf-8")
-    renameSync(tmp, this.path)
+    this.writeAtomic(this.path, JSON.stringify(entries, null, 2))
   }
 
   /**
@@ -239,9 +243,15 @@ export class CronStore {
     if (entries.length >= MAX_TASKS) {
       return { ok: false, error: `task limit reached (${MAX_TASKS}). Delete one first` }
     }
-    const id = generateId((x) => entries.some((e) => e.id === x), this.rand)
+    const last = existsSync(this.counterPath) ? readFileSync(this.counterPath, "utf-8").trim() : "0"
+    const next = nextTaskNumber(Number(last), entries)
+    if (!/^\d+$/.test(last) || !Number.isSafeInteger(next)) {
+      return { ok: false, error: "Invalid schedule counter. Cannot assign a new task id." }
+    }
+    // Reserve before publishing. A failed task write can skip a number but cannot reuse one.
+    this.writeAtomic(this.counterPath, String(next))
     const entry: CronEntry = {
-      id,
+      id: `S${next}`,
       cron: input.cron,
       prompt: input.prompt,
       recurs: input.recurs,
@@ -260,13 +270,13 @@ export class CronStore {
 
   /** Look up one task by id. */
   get(id: string): CronEntry | undefined {
-    return this.load().find((e) => e.id === id)
+    return this.load().find((e) => sameTaskId(e.id, id))
   }
 
   /** Delete a task by id. Returns true when something was removed. */
   delete(id: string): boolean {
     const entries = this.load()
-    const next = entries.filter((e) => e.id !== id)
+    const next = entries.filter((e) => !sameTaskId(e.id, id))
     if (next.length === entries.length) return false
     this.save(next)
     return true
