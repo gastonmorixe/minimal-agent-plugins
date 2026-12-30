@@ -337,7 +337,7 @@ function renderHint(state: OverlayState): string {
 }
 
 /** Pick the enter-key verb for the selected item, based on trigger and category. */
-function enterVerbFor(state: OverlayState): string {
+export function enterVerbFor(state: OverlayState): string {
   const item = state.items[state.selectedIndex]
   if (!item) return "—"
   if (item.disabled) return "(broken)"

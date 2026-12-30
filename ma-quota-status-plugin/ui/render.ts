@@ -278,6 +278,10 @@ interface ParsedWindow {
   reset?: number
 }
 
+function parseWindow(w: QuotaWindow): ParsedWindow {
+  return { name: w.id, util: w.utilization, reset: w.resetAtMs }
+}
+
 const colorBar = (pct: number) => (pct >= 85 ? c.red : pct >= 60 ? c.yellow : c.green)
 const colorPctBold = (pct: number) =>
   pct >= 85 ? c.boldRed : pct >= 60 ? c.boldYellow : c.boldGreen
@@ -289,6 +293,8 @@ function renderWindowSegment(
   barCells: number = BAR_CELLS_MAX,
 ): string {
   const pct = Math.round((w.util ?? 0) * 100)
+  const value = colorPctBold(pct)(`${pct}%`)
+  if (barCells === 0) return `${c.faintWhite(w.name)} ${value}`
   const { full, empty } = bar(pct, barCells)
   // Layout: `<name> <bar> <pct> <reset>`.
   // The window name is a LEFT label (grammatically a title) — distinct
@@ -297,7 +303,7 @@ function renderWindowSegment(
   // and were indistinguishable to the eye since both look like durations.
   // Promoting `name` to the front fixes that without extra ink. No `·`
   // separator before the reset: dim color + single-space gap is enough.
-  let s = `${c.faintWhite(w.name)} ${colorBar(pct)(full)}${c.dim(empty)} ${colorPctBold(pct)(`${pct}%`)}`
+  let s = `${c.faintWhite(w.name)} ${colorBar(pct)(full)}${c.dim(empty)} ${value}`
   if (withReset && w.reset) {
     const human = humanReset(w.reset, now)
     if (human) s += ` ${c.dim(human)}`
@@ -306,6 +312,10 @@ function renderWindowSegment(
   // segment renderer. Surfacing "overage off" lives in `overageTailNeutral`
   // and is appended by the top-level builder when `showOverage` is set.
   return s
+}
+
+function contextPercent(size: number, limit: number): number {
+  return Math.max(0, Math.min(100, Math.round((size / limit) * 100)))
 }
 
 /**
@@ -354,6 +364,7 @@ function renderSessionSegment(
   // Keep it subtle (dim) so billed vs estimated is readable without
   // competing with the bar's severity colors.
   const used = s.contextSizeEstimated ? `${c.dim("~")} ${baseUsed}` : baseUsed
+  if (barCells === 0) return `${c.faintWhite("ctx")} ${used}`
 
   // Unknown context window → dim middle-dot placeholder + count only.
   // No bar (no denominator), no percent (same reason). The dot keeps
@@ -370,7 +381,7 @@ function renderSessionSegment(
   // doesn't earn its space without the bar+pct context. Show only the count.
   if (!withBar) return used
 
-  const pct = Math.max(0, Math.min(100, Math.round((s.contextSize / contextWindow) * 100)))
+  const pct = contextPercent(s.contextSize, contextWindow)
   const { full, empty } = bar(pct, barCells)
   // Shape: <size> <bar> <pct> <used> — structurally identical to the
   // quota segments (label + bar + pct + dim trailing). The size label
@@ -464,6 +475,76 @@ function renderEffortSegment(
   }
   if (fmt === "value") return c.bold(level)
   return c.bold(shortenEffort(level))
+}
+
+interface QuotaPart {
+  readonly role: "quota" | "context" | "model" | "extra"
+  readonly variants: readonly string[]
+}
+
+/** Offer styled variants from rich to compact. The host selects and places them. */
+export function renderQuotaParts(
+  input: QuotaWindow[],
+  session: SessionTokens,
+  opts: RenderOpts = {},
+): readonly QuotaPart[] {
+  const now = (opts.now ?? Date.now)()
+  const parts: QuotaPart[] = []
+  // Zero cells selects the labeled value without a graph.
+  const sizes = [BAR_CELLS_MAX, BAR_CELLS_MIN, 0]
+  for (const window of input) {
+    const w = parseWindow(window)
+    parts.push({
+      role: "quota",
+      variants: sizes.map((cells) => renderWindowSegment(w, now, cells > 0, cells)),
+    })
+  }
+  const extra = opts.showOverage && overageTailNeutral(opts.overage)
+  if (extra) parts.push({ role: "extra", variants: [extra] })
+
+  if (opts.showSession !== false) {
+    const limit = opts.contextWindow
+    const variants: string[] = []
+    const label = c.faintWhite("ctx")
+    const count = renderSessionSegment(session, limit, false, 0)
+    if (limit != null && limit > 0) {
+      const pct = contextPercent(session.contextSize, limit)
+      const value = colorPctBold(pct)(`${pct}%`)
+      const used = renderSessionSegment(session, limit, false)
+      variants.push(
+        renderSessionSegment(session, limit, true, BAR_CELLS_MAX),
+        renderSessionSegment(session, limit, true, BAR_CELLS_MIN),
+        `${c.faintWhite(fmtTokens(limit))} ${value} ${used}`,
+        count,
+      )
+      if (`${pct}%`.length < fmtTokens(session.contextSize).length) {
+        const marker = session.contextSizeEstimated ? `${c.dim("~")} ` : ""
+        variants.push(`${label} ${marker}${value}`)
+      }
+    } else {
+      variants.push(count)
+    }
+    parts.push({ role: "context", variants })
+  }
+
+  const { effort, modelLabel } = opts
+  const full = renderEffortSegment(effort, "full", modelLabel)
+  if (full) {
+    const variants = new Set([full])
+    if (effort) {
+      const short = shortenEffort(effort)
+      if (modelLabel) {
+        // The provider already supplied a short tag. Keep it intact in every form.
+        variants.add(c.bold(modelLabel) + c.dim(`:${short}`))
+        variants.add(c.bold(modelLabel))
+      } else {
+        variants.add(c.bold(effort))
+        variants.add(c.bold(short))
+      }
+    }
+    parts.push({ role: "model", variants: [...variants] })
+  }
+  return parts
 }
 
 /**
@@ -596,11 +677,7 @@ export function renderQuotaFooter(
   // Provider-neutral input only: a `QuotaWindow[]` from the provider
   // session seam. Mapping to the internal render shape is 1:1 — no wire
   // parsing happens here.
-  const windows: ParsedWindow[] = input.map((w) => ({
-    name: w.id,
-    util: w.utilization,
-    reset: w.resetAtMs,
-  }))
+  const windows = input.map(parseWindow)
   const showSession = opts.showSession ?? true
   // Overage tail rides with the `quota` group, driven by the provider's
   // neutral `overage` DTO.

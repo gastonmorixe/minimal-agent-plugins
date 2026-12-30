@@ -253,6 +253,8 @@ export type ToolAvailability = (ctx: ToolAvailabilityContext) => boolean
  * the host's `LiveAreaHandlerContext`.
  */
 export interface LiveAreaHandlerContext {
+  /** Live width in cells, absent on headless hosts. */
+  readonly tui?: { readonly columns: number }
   packageDir: string
   cwd: string
   env: Record<string, string>

@@ -347,7 +347,9 @@ export function supervisorDepsFromCtx(ctx: LiveAreaHandlerContext): SupervisorDe
   const leadSid = ctx.agent?.sessionId
   if (!leadSid) return null
   const sessionsDir = resolveSessionsDir(ctx.env)
+  const columns = ctx.tui?.columns
   return {
+    ...(columns !== undefined ? { columns } : {}),
     store: new SubagentStore(leadSid, { dir: sessionsDir }),
     probeDeps: cachedProbeDepsFor(sessionsDir, leadSid),
     emit: (channel, payload) => ctx.emit?.(channel, payload),

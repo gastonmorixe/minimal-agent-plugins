@@ -7,9 +7,11 @@
 
 import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"
 
-import { slots } from "../lib/style.ts"
+import { bindColumns, slots } from "../lib/style.ts"
 
-/** Install the CLI terminal kit into the style slots. */
+/** Install the CLI terminal kit and bind the live width reader. */
 export default function setup(ctx: UiSetupContext): void {
-  slots.install(ctx.tui.kit)
+  bindColumns(() => ctx.tui?.columns)
+  if (ctx.tui?.kit) slots.install(ctx.tui.kit)
+  else slots.reset()
 }

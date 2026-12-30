@@ -81,25 +81,23 @@ of those plugins. The shared `sessions/` file layout is the contract.
 
 ### `@`-mention peer autocomplete
 
-Type `@` in the prompt (mid-line is fine) to mention another registered session
-by **display name** or **sid** (short or full). The UX mirrors the slash-menu:
-pure plugin FSM + ANSI render, host owns painting.
+To open **Mentions**, type `@` at the start of a prompt, after whitespace,
+or after an opening bracket or parenthesis. An `@` inside an email address
+does not open the menu. Search by display name
+or session ID (short or full). Each row shows the handle (`@slug`), status,
+short ID for a named session, model, and project folder name. The handle uses
+the display name or, if absent, the short ID. When space permits, the footer
+shows the current session, not the selected peer.
 
-```
-  ► ● Michelle   online   a1b2c3d4  pid 12345  grok-4.5  minimal-agent-monorepo
-    ○ Ronald     idle     b2c3d4e5  pid 23456  …
-  ────────────────────────────────────────  ↓ N more
-  ↑↓ nav · ⇥ complete · ⏎ select · esc close
+| Key       | Behavior                                                                 |
+| --------- | ------------------------------------------------------------------------ |
+| `↑` / `↓` | Select a peer.                                                           |
+| `Tab`     | Insert the selected handle and a space. Close the menu and keep editing. |
+| `Enter`   | Insert the selected handle without an extra space and submit the prompt. |
+| `Esc`     | Close the menu without changing the prompt.                              |
 
-❯ hey @Mich
-```
-
-| Key       | Behavior                                                        |
-| --------- | --------------------------------------------------------------- |
-| `↑` / `↓` | Move selection (halted so history does not steal the key)       |
-| `Tab`     | Complete to `@Name ` or `@short ` (trailing space, menu closes) |
-| `Enter`   | Complete to `@Name` / `@short` **without** halt so submit fires |
-| `Esc`     | Close menu, keep buffer as typed                                |
+With no matches or no available peers, `Tab` and `Enter` pass through to the
+editor without completing a handle. `Esc` still closes the menu.
 
 **Live highlight.** While the token matches at least one peer, the whole
 `@token` is painted bold violet/purple via the host channel
@@ -123,19 +121,10 @@ Wire form example:
 tokens are rewritten (exact name, exact short, exact sid, or unique prefix /
 top fuzzy score). Ambiguous or unknown `@foo` is left as-is.
 
-**How it is wired (host channels).**
-
-| Channel                                             | Role                                                 |
-| --------------------------------------------------- | ---------------------------------------------------- |
-| `editor.buffer.changed`                             | Open / refilter / close menu. Emit style spans       |
-| `editor.key` (priority **65**, below slash-menu 70) | Nav / Tab / Enter / Esc                              |
-| `editor.footer.set`                                 | Paint the peer list above the prompt (overlay layer) |
-| `editor.buffer.styles`                              | Live `@token` highlight in the input                 |
-| `editor.buffer.set`                                 | Apply completion into the buffer                     |
-| `turn.willStart` (chain)                            | Rewrite model-facing text just before `agent.run`    |
-
-The host emits `turn.willStart` with `{ text }` on queue drain **after**
-scrollback commit lines are already captured, so the TUI never shows XML.
+**Shared menu contract.** The `editor.footer.set` payload includes
+`source: "intercom"`, a structured `completion` from `lib/mention/completion.ts`,
+and legacy `lines` for older hosts. The plugin supplies the rows and selected
+index. The CLI renders them with the same `PickerView` as `/`, `$`, and `&`.
 
 **Matching.** Fuzzy subsequence against name, short sid, and full sid. Rows
 sort **online-first** (liveness rank), then by match score. Self is excluded

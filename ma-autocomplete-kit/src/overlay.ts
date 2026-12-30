@@ -17,6 +17,7 @@
  * @module ma-autocomplete-kit/overlay
  */
 
+import { type Completion, completionFor } from "./completion.ts"
 import { renderOverlay } from "./render.ts"
 import { applySortMode, filterByCategories, scoreItems } from "./scoring.ts"
 import type { Item, OverlayState, ScoredItem, TriggerSpec } from "./types.ts"
@@ -65,7 +66,7 @@ export type KeyName = "Tab" | "Enter" | "Alt+Enter" | "Escape" | "ArrowUp" | "Ar
  * fire in response to specific keys.
  */
 export type Effect =
-  | { kind: "paint-footer"; lines: string[] }
+  | { kind: "paint-footer"; lines: string[]; completion: Completion }
   | { kind: "clear-footer" }
   | { kind: "set-buffer"; text: string; cursor?: number }
   | { kind: "halt-key" }
@@ -170,7 +171,7 @@ function onBufferChanged(
     scrollOffset: state.kind === "open" ? state.scrollOffset : 0,
   }
 
-  return { state: next, effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }] }
+  return { state: next, effects: [paintFooter(next, ctx)] }
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +199,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       const next: State = { ...state, selectedIndex: idx }
       return {
         state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
+        effects: [paintFooter(next, ctx), { kind: "halt-key" }],
       }
     }
     case "ArrowUp": {
@@ -206,7 +207,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       const next: State = { ...state, selectedIndex: idx }
       return {
         state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
+        effects: [paintFooter(next, ctx), { kind: "halt-key" }],
       }
     }
     case "Tab": {
@@ -336,6 +337,10 @@ export function filteredItems(
 
 /** Pure: state to paint lines. The renderer is also pure. */
 export function paintLines(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx): string[] {
+  return paintFooter(state, ctx).lines
+}
+
+function paintFooter(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx) {
   const items = filteredItems(state, ctx)
   const overlayState: OverlayState = {
     trigger: state.sigil,
@@ -350,5 +355,9 @@ export function paintLines(state: Extract<State, { kind: "open" }>, ctx: Transit
     bodyVerb: ctx.spec.bodyVerb,
     footerNote: ctx.spec.footerNote,
   }
-  return renderOverlay(overlayState)
+  return {
+    kind: "paint-footer" as const,
+    lines: renderOverlay(overlayState),
+    completion: completionFor(overlayState, ctx.spec.title ?? "Suggestions"),
+  }
 }

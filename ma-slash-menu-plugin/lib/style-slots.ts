@@ -9,5 +9,8 @@
 
 import { createStyleSlots } from "@minimal-agent/core/plugin-api/utils/style-slots"
 
+import { createMenuColumns } from "../../ma-autocomplete-kit/src/style-slots.ts"
+
 /** The style slots of this plugin. */
 export const slots = createStyleSlots()
+export const menuColumns = createMenuColumns()

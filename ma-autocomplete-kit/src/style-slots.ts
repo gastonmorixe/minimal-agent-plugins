@@ -12,3 +12,17 @@ import { createStyleSlots } from "@minimal-agent/core/plugin-api/utils/style-slo
 
 /** The style slots of the kit. */
 export const slots = createStyleSlots()
+
+/** Each menu reads the width of its host when it builds legacy lines. */
+export function createMenuColumns() {
+  let readColumns: (() => number) | undefined
+  return {
+    bind(read: () => number): void {
+      readColumns = read
+    },
+    current(): number {
+      const cols = readColumns?.()
+      return cols && Number.isSafeInteger(cols) && cols > 0 ? cols : 100
+    },
+  }
+}

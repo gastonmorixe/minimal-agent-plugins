@@ -27,6 +27,7 @@ import { ConfigModel } from "../lib/model.ts"
 import { type ApplyDeps, applyEffects } from "../lib/runtime.ts"
 import { fieldById, SCHEMA } from "../lib/schema.ts"
 import { CONFIG_OVERLAY_OWNER, getState, setModel, setState } from "../lib/state.ts"
+import { terminalCols } from "../lib/style.ts"
 import { effectiveValue } from "../lib/view.ts"
 
 import {
@@ -131,9 +132,4 @@ function handleHeadless(argv: string, path: string): CommandResult | null {
 function packageDirFromModuleUrl(): string {
   // handlers/cmd_config.ts → packageDir is one level up from this file's dir.
   return new URL("..", import.meta.url).pathname
-}
-
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  return typeof c === "number" && c > 0 ? c : 100
 }

@@ -19,7 +19,9 @@
  * @module ma-slash-menu/lib/overlay
  */
 
-import { renderOverlay } from "./render.ts"
+import { type Completion, completionFor } from "../../ma-autocomplete-kit/src/completion.ts"
+
+import { enterVerbFor, renderOverlay } from "./render.ts"
 import { applySortMode, scoreItems } from "./scoring.ts"
 import type { Item, OverlayState, ScoredItem, Trigger } from "./types.ts"
 
@@ -76,7 +78,7 @@ export type KeyName = "Tab" | "Enter" | "Escape" | "ArrowUp" | "ArrowDown"
  * other effects fire in response to specific keys.
  */
 export type Effect =
-  | { kind: "paint-footer"; lines: string[] }
+  | { kind: "paint-footer"; lines: string[]; completion: Completion }
   | { kind: "clear-footer" }
   | { kind: "set-buffer"; text: string; cursor?: number }
   | { kind: "halt-key" }
@@ -183,7 +185,7 @@ function onBufferChanged(
     scrollOffset: state.kind === "open" ? state.scrollOffset : 0,
   }
 
-  return { state: next, effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }] }
+  return { state: next, effects: [paintFooter(next, ctx)] }
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +213,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       const next = { ...state, selectedIndex: idx }
       return {
         state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
+        effects: [paintFooter(next, ctx), { kind: "halt-key" }],
       }
     }
     case "ArrowUp": {
@@ -219,7 +221,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       const next = { ...state, selectedIndex: idx }
       return {
         state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
+        effects: [paintFooter(next, ctx), { kind: "halt-key" }],
       }
     }
     case "Tab": {
@@ -326,7 +328,7 @@ export function filteredItems(
 }
 
 /** Pure: state → paint lines. The renderer is also pure. */
-function paintLines(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx): string[] {
+function paintFooter(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx): Effect {
   const items = filteredItems(state, ctx)
   const overlayState: OverlayState = {
     trigger: state.trigger,
@@ -338,5 +340,10 @@ function paintLines(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx)
     cols: ctx.cols,
     contextWindow: ctx.contextWindow,
   }
-  return renderOverlay(overlayState)
+  const title = state.trigger === "$" ? "Skills" : "Commands and skills"
+  return {
+    kind: "paint-footer",
+    lines: renderOverlay(overlayState),
+    completion: completionFor({ ...overlayState, enterVerb: enterVerbFor(overlayState) }, title),
+  }
 }

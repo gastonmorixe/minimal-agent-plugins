@@ -21,6 +21,7 @@ import {
 } from "./sanitize.ts"
 import type { PeerFleetMember, PeerJob, PeerTask, TaskSummary } from "./sidecars.ts"
 import { bold, cyan, dim, gray, green, magenta, red, yellow } from "./style.ts"
+import { terminalCols } from "./style-slots.ts"
 
 // ---------------------------------------------------------------------------
 // Time helpers
@@ -157,9 +158,7 @@ const ROSTER_FRAME_CELLS = 6
 
 /** Body width for the roster: terminal columns minus the host frame. */
 function rosterWidth(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  const cols = typeof c === "number" && c > 0 ? c : 100
-  return Math.max(20, cols - ROSTER_FRAME_CELLS)
+  return Math.max(20, terminalCols() - ROSTER_FRAME_CELLS)
 }
 
 /** Right-pad a styled cell to a visible width. */

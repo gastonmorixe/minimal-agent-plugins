@@ -25,6 +25,7 @@ import { type Event, type KeyName, transition } from "../lib/fsm.ts"
 import type { EditorKeyPayload, HookHandlerContext } from "../lib/host-types.ts"
 import { type ApplyDeps, applyEffects } from "../lib/runtime.ts"
 import { getModel, getState, setModel, setState } from "../lib/state.ts"
+import { terminalCols } from "../lib/style.ts"
 import { fsmRows } from "../lib/view.ts"
 
 const MAX_ROWS = 9
@@ -100,11 +101,6 @@ const handler = (payload: unknown, ctx: HookHandlerContext): void => {
   // On close, drop the live model so a stray later key is a clean no-op.
   // (The runtime already emitted editor.overlay.close to restore the prompt.)
   if (r.closed) setModel(null)
-}
-
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  return typeof c === "number" && c > 0 ? c : 100
 }
 
 export default handler

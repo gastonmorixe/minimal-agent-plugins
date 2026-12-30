@@ -12,15 +12,18 @@
  *
  */
 
+import { emitFooter } from "../../ma-autocomplete-kit/src/completion.ts"
 import type { EventHandlerContext } from "../lib/host-types.ts"
-import { type Effect, transition } from "../lib/mention/overlay.ts"
+import { CLOSED, type Effect, transition } from "../lib/mention/overlay.ts"
 import { getFsmState, getPeers, setFsmState, setPeersFromRoster } from "../lib/mention/state.ts"
 import { mentionStyleSpans } from "../lib/mention/styles.ts"
 import { loadRoster, serviceDepsFromAgent } from "../lib/service.ts"
+import { terminalCols } from "../lib/style-slots.ts"
 
 interface BufferChangedPayload {
   text: string
   cursor: { row: number; col: number }
+  suppressCompletions?: boolean
 }
 
 function isPayload(v: unknown): v is BufferChangedPayload {
@@ -31,6 +34,14 @@ function isPayload(v: unknown): v is BufferChangedPayload {
 
 const handler = async (ctx: EventHandlerContext): Promise<void> => {
   if (!isPayload(ctx.payload)) return
+  if (ctx.payload.suppressCompletions) {
+    if (getFsmState().kind === "open") {
+      setFsmState(CLOSED)
+      emitFooter(ctx, "intercom", { kind: "clear-footer" })
+    }
+    ctx.emit("editor.buffer.styles", { source: "intercom", spans: [] })
+    return
+  }
 
   // Refresh peer cache from the live roster (exclude self). Best-effort:
   // if no session identity is plumbed, keep the previous cache.
@@ -73,24 +84,27 @@ function refreshPeers(ctx: EventHandlerContext): void {
 
 function absoluteCursor(text: string, cursor: { row: number; col: number } | undefined): number {
   if (!cursor) return text.length
-  if (cursor.row <= 0) return Math.max(0, Math.min(cursor.col, text.length))
-  // Multi-line: sum lengths of prior lines + col.
   const lines = text.split("\n")
+  const row = Math.max(0, cursor.row)
+  if (row >= lines.length) return text.length
   let offset = 0
-  for (let i = 0; i < cursor.row && i < lines.length; i++) {
-    offset += lines[i]!.length + 1 // +1 for the newline
+  for (let i = 0; i < row; i++) offset += lines[i]!.length + 1
+  // Editor columns count code points. String slices use UTF-16 offsets.
+  let col = 0
+  for (const point of lines[row]!) {
+    if (col >= cursor.col) break
+    offset += point.length
+    col++
   }
-  return Math.max(0, Math.min(offset + cursor.col, text.length))
+  return offset
 }
 
 function applyEffects(effects: Effect[], ctx: EventHandlerContext): void {
   for (const eff of effects) {
     switch (eff.kind) {
       case "paint-footer":
-        ctx.emit("editor.footer.set", { lines: eff.lines })
-        break
       case "clear-footer":
-        ctx.emit("editor.footer.set", { lines: [] })
+        emitFooter(ctx, "intercom", eff)
         break
       case "set-styles":
         ctx.emit("editor.buffer.styles", { source: "intercom", spans: eff.spans })
@@ -101,12 +115,6 @@ function applyEffects(effects: Effect[], ctx: EventHandlerContext): void {
         break
     }
   }
-}
-
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  if (typeof c === "number" && c > 0) return c
-  return 100
 }
 
 export default handler

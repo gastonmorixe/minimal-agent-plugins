@@ -17,12 +17,15 @@
  * @module ma-slash-menu/handlers/on_buffer_changed
  */
 
+import { emitFooter } from "../../ma-autocomplete-kit/src/completion.ts"
 import type { EventHandlerContext } from "../lib/host-types.ts"
 import { type Effect, transition } from "../lib/overlay.ts"
 import { getFsmState, getItems, refreshItems, setFsmState } from "../lib/state.ts"
+import { menuColumns } from "../lib/style-slots.ts"
 import { slashStyleSpans } from "../lib/styles.ts"
 
 interface BufferChangedPayload {
+  suppressCompletions?: boolean
   text: string
   cursor: { row: number; col: number }
 }
@@ -35,6 +38,13 @@ function isPayload(v: unknown): v is BufferChangedPayload {
 
 const handler = async (ctx: EventHandlerContext): Promise<void> => {
   if (!isPayload(ctx.payload)) return
+  if (ctx.payload.suppressCompletions) {
+    if (getFsmState().kind !== "closed") {
+      setFsmState({ kind: "closed" })
+      emitFooter(ctx, "slash-menu", { kind: "clear-footer" })
+    }
+    return
+  }
 
   // Refresh the action rows from the host's live command registry so the
   // menu lists exactly the commands that actually dispatch (+ skills).
@@ -66,10 +76,8 @@ function applyEffects(effects: Effect[], ctx: EventHandlerContext): void {
   for (const eff of effects) {
     switch (eff.kind) {
       case "paint-footer":
-        ctx.emit("editor.footer.set", { lines: eff.lines })
-        break
       case "clear-footer":
-        ctx.emit("editor.footer.set", { lines: [] })
+        emitFooter(ctx, "slash-menu", eff)
         break
       case "set-buffer":
       case "halt-key":
@@ -93,11 +101,7 @@ function absoluteCursor(text: string, cursor: { row: number; col: number }): num
   return Math.max(0, Math.min(offset + cursor.col, text.length))
 }
 
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  if (typeof c === "number" && c > 0) return c
-  return 100
-}
+const terminalCols = menuColumns.current
 
 function resolveContextWindow(): number | undefined {
   const model = process.env.MINIMAL_AGENT_MODEL ?? ""

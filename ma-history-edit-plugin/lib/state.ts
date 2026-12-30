@@ -3,8 +3,17 @@ export interface PromptRow {
   text: string
 }
 
+interface Edit {
+  draft: string
+  target: PromptRow
+  ordinal: number
+  total: number
+  backupSid: string
+}
+
 export type State =
   | { kind: "closed" }
+  | { kind: "opening"; draft: string; token: number; started?: boolean }
   | { kind: "picking"; draft: string; rows: readonly PromptRow[]; selected: number; error?: string }
   | {
       kind: "staging"
@@ -13,50 +22,44 @@ export type State =
       selected: number
       target: PromptRow
       token: number
+      started?: boolean
     }
-  | {
-      kind: "editing"
-      draft: string
-      target: PromptRow
-      ordinal: number
-      total: number
-      backupSid: string
-      replacement?: string
-    }
+  | (Edit & { kind: "editing" })
+  | (Edit & { kind: "review"; replacement: string; selected: 0 | 1 })
+  | (Edit & {
+      kind: "committing"
+      replacement: string
+      token: number
+      phase: "queued" | "running" | "accepted"
+    })
 
 let state: State = { kind: "closed" }
 let cachedRows: readonly PromptRow[] = []
-let pendingDraft = ""
-let nextStageToken = 1
+let nextToken = 1
+
 /** Return the active history-edit UI state. */
 export function getState(): State {
   return state
 }
+
 /** Replace the active history-edit UI state. */
 export function setState(next: State): void {
   state = next
 }
-/** Allocate a monotonic token that identifies one asynchronous stage request. */
-export function takeStageToken(): number {
-  return nextStageToken++
+
+/** Identify one request across the asynchronous command bridge. */
+export function takeToken(): number {
+  return nextToken++
 }
+
 /** Return cached picker rows retained between command transitions. */
 export function getCachedRows(): readonly PromptRow[] {
   return cachedRows
 }
+
 /** Replace cached picker rows. */
 export function setCachedRows(rows: readonly PromptRow[]): void {
   cachedRows = rows
-}
-/** Preserve the normal editor draft while async picker opening begins. */
-export function setPendingDraft(draft: string): void {
-  pendingDraft = draft
-}
-/** Consume and clear the pending editor draft. */
-export function takePendingDraft(): string {
-  const draft = pendingDraft
-  pendingDraft = ""
-  return draft
 }
 
 /** Called only by a host post-expand acknowledgement, never on commit failure. */

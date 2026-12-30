@@ -15,12 +15,35 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"
+
+import { TEST_TERMINAL_KIT } from "../scripts/ui/test-terminal-kit.ts"
+
 import onBufferChanged from "./handlers/on_buffer_changed.ts"
 import onKey from "./handlers/on_key.ts"
 import type { CommandInfo, EventHandlerContext, HookHandlerContext } from "./lib/host-types.ts"
 import { stripSgr } from "./lib/palette.ts"
 import { _resetForTests, _setSkillsForTests, getFsmState } from "./lib/state.ts"
+import { slots } from "./lib/style-slots.ts"
 import type { Item } from "./lib/types.ts"
+import setup from "./ui/setup.ts"
+
+it("reads the host width on open and after a resize", async () => {
+  const tui = { kit: TEST_TERMINAL_KIT, columns: 42 }
+  setup({ tui } as UiSetupContext)
+  try {
+    const { eventCtx, footerEmits, hookCtx } = mkCtx()
+    onKey(keyPayload("/", "/"), hookCtx)
+    await onBufferChanged(eventCtx({ text: "/", cursor: { row: 0, col: 1 } }))
+    expect(Bun.stringWidth(footerEmits.at(-1)!.lines.at(-2)!)).toBe(41)
+    tui.columns = 65
+    onKey(keyPayload("ArrowDown", "/"), hookCtx)
+    expect(Bun.stringWidth(footerEmits.at(-1)!.lines.at(-2)!)).toBe(64)
+  } finally {
+    tui.columns = 100
+    slots.reset()
+  }
+})
 
 /** Hermetic skill fixtures — CI has no ~/.agents/skills. */
 const FIXTURE_SKILLS: Item[] = [
@@ -80,7 +103,7 @@ function mkCtx(): {
     if (channel === "editor.footer.set" && typeof payload === "object" && payload !== null) {
       const p = payload as { lines?: unknown }
       if (Array.isArray(p.lines)) {
-        footerEmits.push({ channel, lines: p.lines as string[] })
+        footerEmits.push({ ...p, channel, lines: p.lines as string[] })
       }
     }
     if (channel === "command.run" && typeof payload === "object" && payload !== null) {
@@ -135,6 +158,81 @@ function keyPayload(key: string, buffer = "", col = buffer.length) {
 }
 
 describe("integration — menu activation", () => {
+  it.each(["/", "$"])("adds display data for %s on open, move and clear", async (sigil) => {
+    const { eventCtx, footerEmits, hookCtx } = mkCtx()
+    onKey(keyPayload(sigil, sigil), hookCtx)
+    await onBufferChanged(eventCtx({ text: sigil, cursor: { row: 0, col: 1 } }))
+    onKey(keyPayload("ArrowDown", sigil), hookCtx)
+    expect(footerEmits).toHaveLength(2)
+    for (const [selected, footer] of footerEmits.entries()) {
+      expect(footer).toMatchObject({
+        source: "slash-menu",
+        completion: {
+          selected,
+          maxRows: 5,
+          rows: expect.arrayContaining([
+            { id: "skl:swiftui-pro", label: `${sigil}swiftui-pro`, hint: "SwiftUI patterns" },
+          ]),
+        },
+      })
+      expect(footer.lines.length).toBeGreaterThan(0)
+      expect(JSON.stringify(footer)).not.toContain("/fixture/")
+    }
+    onKey(keyPayload("Escape", sigil), hookCtx)
+    expect(footerEmits.at(-1)).toMatchObject({ source: "slash-menu", lines: [] })
+  })
+
+  it("shows an empty result and clears on buffer change", async () => {
+    const { eventCtx, footerEmits, hookCtx } = mkCtx()
+    onKey(keyPayload("$", "$"), hookCtx)
+    await onBufferChanged(eventCtx({ text: "$zzz", cursor: { row: 0, col: 4 } }))
+    expect(footerEmits.at(-1)).toMatchObject({
+      completion: {
+        rows: [],
+        selected: 0,
+        empty: "No matches",
+        actions: [{ key: "Esc", verb: "close" }],
+      },
+    })
+    await onBufferChanged(eventCtx({ text: "", cursor: { row: 0, col: 0 } }))
+    expect(footerEmits.at(-1)).toMatchObject({ source: "slash-menu", lines: [] })
+  })
+
+  it.each(["/", "$"])("ignores claimed %s keys and a restored buffer", async (sigil) => {
+    const { eventCtx, footerEmits, hookCtx, commandRuns } = mkCtx()
+    const typed = keyPayload(sigil, sigil)
+    typed.result.halt = true
+    onKey(typed, hookCtx)
+    const restored = sigil === "/" ? "/config" : "$swiftui-pro"
+    await onBufferChanged(eventCtx({ text: restored, cursor: { row: 0, col: restored.length } }))
+    expect(getFsmState().kind).toBe("closed")
+    expect(footerEmits).toHaveLength(0)
+
+    onKey(keyPayload(sigil, sigil), hookCtx)
+    await onBufferChanged(eventCtx({ text: restored, cursor: { row: 0, col: restored.length } }))
+    expect(getFsmState().kind).toBe("open")
+    const enter = keyPayload("Enter", restored)
+    enter.result.halt = true
+    onKey(enter, hookCtx)
+    expect(enter.result).toEqual({ halt: true })
+    expect(commandRuns).toHaveLength(0)
+    expect(footerEmits).toHaveLength(1)
+  })
+
+  it("resets an open menu and ignores triggers during history edits", async () => {
+    const { eventCtx, footerEmits, hookCtx } = mkCtx()
+    const buffer = { text: "/config", cursor: { row: 0, col: 7 } }
+    onKey(keyPayload("/", "/"), hookCtx)
+    await onBufferChanged(eventCtx(buffer))
+    expect(getFsmState().kind).toBe("open")
+    await onBufferChanged(eventCtx({ ...buffer, suppressCompletions: true }))
+    expect(getFsmState().kind).toBe("closed")
+    expect(footerEmits.at(-1)).toMatchObject({ source: "slash-menu", lines: [] })
+    onKey({ ...keyPayload("/", "/"), suppressCompletions: true }, hookCtx)
+    await onBufferChanged(eventCtx(buffer))
+    expect(getFsmState().kind).toBe("closed")
+  })
+
   it("typing slash opens the menu and paints the footer", async () => {
     const { eventCtx, footerEmits, hookCtx } = mkCtx()
     onKey(keyPayload("/", "/"), hookCtx)

@@ -10,6 +10,7 @@ import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin
 
 import { styleSlots } from "../../ma-autocomplete-kit/src/index.ts"
 import { promptLabel } from "../handlers/display.ts"
+import { menuColumns } from "../lib/menu.ts"
 
 interface PromptUiContext extends UiSetupContext {
   chips?: { register(spec: { kind: string; label: typeof promptLabel }): () => void }
@@ -18,5 +19,6 @@ interface PromptUiContext extends UiSetupContext {
 /** Install the menu styles and the label for saved prompts in session replay. */
 export default function setup(ctx: PromptUiContext): void {
   styleSlots.install(ctx.tui.kit)
+  menuColumns.bind(() => ctx.tui.columns)
   ctx.chips?.register({ kind: "prompt", label: promptLabel })
 }

@@ -50,15 +50,12 @@ export interface WidgetOptions {
   readonly maxRows?: number
   /** Token total above which the fleet total is painted GOLD (cost warning). */
   readonly tokenBudget?: number
-  /** Terminal width. Rows are at most `columns - 1` cells. Default 120. */
+  /** Width in cells. Without a host width, do not clip the rows. */
   readonly columns?: number
 }
 
 /** One blink frame lasts this long. A full cycle is two frames. */
 export const BLINK_FRAME_MS = 1000
-
-/** The default terminal width when the host gives none. */
-export const DEFAULT_COLUMNS = 120
 
 /** The maximum width of the model column. */
 const MODEL_COL_MAX = 18
@@ -292,7 +289,7 @@ export function renderWidget(
 
   const ansi = opts.ansi
   const maxRows = Math.max(1, opts.maxRows ?? 6)
-  const budget = Math.max(20, (opts.columns ?? DEFAULT_COLUMNS) - 1)
+  const budget = Math.max(20, (opts.columns ?? Infinity) - 1)
   const sep = ` ${color(ansi, ANSI.DGRAY, GLYPHS.bullet)} `
 
   // Header: ● Fleet 3f2a · 2 running · 1 queued · 46 done · ... · <spend>

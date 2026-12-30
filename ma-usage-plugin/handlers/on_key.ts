@@ -17,6 +17,7 @@
 import type { HookHandlerContext } from "../lib/host-types.ts"
 import { jumpIndex, renderOverlayFrame, stepIndex } from "../lib/overlay.ts"
 import { closeOverlay, getOverlayState, USAGE_OVERLAY_OWNER } from "../lib/state.ts"
+import { terminalCols } from "../lib/style.ts"
 
 const MAX_ROWS = 6
 
@@ -29,11 +30,6 @@ function isPayload(v: unknown): v is EditorKeyPayload {
   if (!v || typeof v !== "object") return false
   const o = v as Record<string, unknown>
   return typeof o.key === "string" && typeof o.result === "object" && o.result !== null
-}
-
-function terminalCols(): number {
-  const c = (process.stdout as { columns?: number }).columns
-  return typeof c === "number" && c > 0 ? c : 80
 }
 
 const handler = (payload: unknown, ctx: HookHandlerContext): void => {

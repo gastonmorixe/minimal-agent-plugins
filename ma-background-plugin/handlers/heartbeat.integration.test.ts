@@ -163,43 +163,46 @@ describe("heartbeat", () => {
     expect(stripAnsi(out ?? "")).toContain("J1")
   })
 
-  test("no widget row is wider than the terminal columns", async () => {
-    const before = Object.getOwnPropertyDescriptor(process.stdout, "columns")
-    Object.defineProperty(process.stdout, "columns", { value: 30, configurable: true })
-    try {
-      await bgRun(runCtx(`sleep 2 # ${"x".repeat(200)}`))
-      const out = await heartbeat(slotCtx([], 1))
-      expect(typeof out).toBe("string")
-      for (const row of stripAnsi(out ?? "").split("\n")) {
-        expect(displayWidth(row)).toBeLessThanOrEqual(29)
-      }
-    } finally {
-      if (before) Object.defineProperty(process.stdout, "columns", before)
-      else Reflect.deleteProperty(process.stdout, "columns")
-    }
-  }, 10000)
+  test("uses the live slot width on each render and leaves unsized output intact", async () => {
+    const nowMs = Date.now()
+    const logPath = join(root, "j1.log")
+    const text = "x".repeat(100)
+    await Bun.write(logPath, `${text}\n`)
+    store().upsert({
+      id: jobId("j1"),
+      command: "true",
+      cwd: root,
+      runnerPid: pid(1),
+      timeoutMs: 600_000,
+      spawnedAt: new Date(nowMs - 5_000).toISOString(),
+      status: { kind: "exited", exitCode: 0, endedAt: new Date(nowMs).toISOString() },
+      logPath,
+      statusPath: join(root, "j1.status.json"),
+    })
+    const ctx = { ...slotCtx([], 1), nowMs }
+    const tui = { columns: 30 }
+    const narrow = stripAnsi((await heartbeat({ ...ctx, tui })) ?? "")
+    expect(narrow).toContain("J1")
+    for (const row of narrow.split("\n")) expect(displayWidth(row)).toBeLessThanOrEqual(29)
+    tui.columns = 160
+    expect(await heartbeat({ ...ctx, tui })).toContain(text)
+    expect(await heartbeat(ctx)).toContain(text)
+  })
 
   test(
     "shows the last output line of a running job, inside the footer reserve",
     async () => {
-      const before = Object.getOwnPropertyDescriptor(process.stdout, "columns")
-      Object.defineProperty(process.stdout, "columns", { value: 80, configurable: true })
-      try {
-        await bgRun(runCtx(`printf '\\033[31mred-line\\033[0m\\n'; sleep 3`))
-        let out: string | null = null
-        const start = Date.now()
-        while (Date.now() - start < POLL_DEADLINE_MS) {
-          out = await heartbeat({ ...slotCtx([], 1), footerReservedWidth: 11 })
-          if (stripAnsi(out ?? "").includes("red-line")) break
-          await Bun.sleep(50)
-        }
-        const rows = stripAnsi(out ?? "").split("\n")
-        expect(rows[1]).toContain("› red-line")
-        for (const row of rows) expect(displayWidth(row)).toBeLessThanOrEqual(69)
-      } finally {
-        if (before) Object.defineProperty(process.stdout, "columns", before)
-        else Reflect.deleteProperty(process.stdout, "columns")
+      await bgRun(runCtx(`printf '\\033[31mred-line\\033[0m\\n'; sleep 3`))
+      let out: string | null = null
+      const start = Date.now()
+      while (Date.now() - start < POLL_DEADLINE_MS) {
+        out = await heartbeat({ ...slotCtx([], 1), tui: { columns: 80 }, footerReservedWidth: 11 })
+        if (stripAnsi(out ?? "").includes("red-line")) break
+        await Bun.sleep(50)
       }
+      const rows = stripAnsi(out ?? "").split("\n")
+      expect(rows[1]).toContain("› red-line")
+      for (const row of rows) expect(displayWidth(row)).toBeLessThanOrEqual(69)
     },
     TEST_TIMEOUT_MS,
   )

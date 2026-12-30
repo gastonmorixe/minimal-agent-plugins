@@ -26,7 +26,7 @@
  */
 
 import type { LiveAreaHandlerContext } from "./host-types.ts"
-import { renderQuotaFooter } from "./render.ts"
+import { renderQuotaFooter, renderQuotaParts } from "./render.ts"
 import { runStatusScript } from "./script-runner.ts"
 import { loadStatusBarConfig } from "./statusbar-config.ts"
 
@@ -142,22 +142,19 @@ const STATUS_SEGMENTS = loadStatusBarConfig().segments
  */
 const STATUS_SCRIPT = loadStatusBarConfig().script
 
-function cols(): number {
-  // Prefer the env COLUMNS the loader injects for plugins. Fall back to
-  // live process.stdout.columns. Treat 0 (script-allocated PTY) as
-  // "no clamp".
-  const env = Number(process.env.COLUMNS)
-  const live = process.stdout.columns
-  const v = Number.isFinite(env) && env > 0 ? env : live
-  return Number.isFinite(v) && v > 0 ? v : Number.POSITIVE_INFINITY
+type LegacyContext = LiveAreaHandlerContext & { tui?: { readonly columns: number } }
+
+/** Match the host fallback when an older host does not supply terminal dimensions. */
+function usableWidth(ctx: LegacyContext): number {
+  const columns = ctx.tui?.columns ?? 0
+  const width = Number.isSafeInteger(columns) && columns > 0 ? columns : 80
+  const reserved = ctx.footerReservedWidth ?? 1
+  // Keep the wrap cell and give scripts a positive integer even on tiny terminals.
+  return Math.max(1, width - (Number.isSafeInteger(reserved) && reserved > 0 ? reserved : 1))
 }
 
-/**
- * Live-area handler: queries the active provider's session metadata for
- * quota windows and renders the utilization/reset widget line (or null when
- * the provider exposes none).
- */
-export default async function handle(ctx: LiveAreaHandlerContext): Promise<string | null> {
+/** Read one provider and token snapshot for either footer entry point. */
+async function readSnapshot(ctx: LiveAreaHandlerContext) {
   // Ask the CURRENT model's provider for session metadata (quota windows,
   // context window, model label). Provider-agnostic: the handler names no
   // provider. The Anthropic provider does the cache-first read + bounded
@@ -183,14 +180,29 @@ export default async function handle(ctx: LiveAreaHandlerContext): Promise<strin
     signal: ctx.abort,
     ...(providerId ? { providerId } : {}),
   })
-  const sessionTokens = sessionInfo.tokens()
+  return { info, sessionTokens: sessionInfo.tokens() }
+}
 
-  // Usable width for this line: terminal cols minus the host reservation
-  // (live-area cols-1 wrap cell + decoration suffix + footer tails).
-  // Floor at 1 so an older host that still reports 0 (or omits the field)
-  // still shrinks before the editor ellipsis-truncates the trailing name.
-  // Shared by both the custom-script path and the built-in renderer below.
-  const usableCols = cols() - Math.max(1, ctx.footerReservedWidth ?? 1)
+/** Supply content only. The host chooses the layout and adds the identity. */
+export async function footerPartsV1(ctx: LiveAreaHandlerContext) {
+  const snapshot = await readSnapshot(ctx)
+  if (!snapshot) return null
+  const { info, sessionTokens } = snapshot
+  return renderQuotaParts(info.quota?.windows ?? [], sessionTokens, {
+    showOverage: SHOW_OVERAGE,
+    overage: info.quota?.overage,
+    contextWindow: info.contextWindow,
+    effort: resolveEffort(),
+    modelLabel: info.modelLabel,
+  })
+}
+
+/** Render the complete line for legacy hosts, custom scripts and wrap mode. */
+export default async function handle(ctx: LegacyContext): Promise<string | null> {
+  const snapshot = await readSnapshot(ctx)
+  if (!snapshot) return null
+  const { info, sessionTokens } = snapshot
+  const usableCols = usableWidth(ctx)
 
   // Full-custom renderer escape hatch: hand the session metadata to the user's
   // script and use its output. On any failure/empty/timeout we fall through to

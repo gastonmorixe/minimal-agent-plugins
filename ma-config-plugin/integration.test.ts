@@ -15,11 +15,45 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"
+import { createStyleSlots } from "@minimal-agent/core/plugin-api/utils/style-slots"
+
 import cmdConfig from "./handlers/cmd_config.ts"
 import onKey from "./handlers/on_key.ts"
 import { parseJsonc } from "./lib/mini-jsonc.ts"
 import { stripSgr } from "./lib/palette.ts"
 import { _resetForTests, getState } from "./lib/state.ts"
+import setup from "./ui/setup.ts"
+
+it("uses the plain config width before setup and reads the live width on each paint", () => {
+  const emits: Emit[] = []
+  const rule = () => stripSgr(lastFooter(emits)[1]!)
+  cmdConfig(cmdCtx(emits))
+  expect(rule()).toHaveLength(99)
+  onKey(keyPayload("Escape"), keyCtx(emits))
+
+  let columns = 62
+  const tui: UiSetupContext["tui"] = {
+    capability: "ui.terminal",
+    paletteJson: "{}",
+    kit: createStyleSlots(),
+    get columns() {
+      return columns
+    },
+  }
+  try {
+    setup({ tui, pluginId: "config", packageDir: DIR })
+    cmdConfig(cmdCtx(emits))
+    expect(rule()).toHaveLength(61)
+    columns = 83
+    onKey(keyPayload("ArrowDown"), keyCtx(emits))
+    expect(rule()).toHaveLength(82)
+  } finally {
+    setup({} as UiSetupContext)
+  }
+  onKey(keyPayload("ArrowUp"), keyCtx(emits))
+  expect(rule()).toHaveLength(99)
+})
 
 let DIR: string
 let CONFIG: string

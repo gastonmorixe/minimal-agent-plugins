@@ -26,15 +26,18 @@
  * @module ma-slash-menu/handlers/on_key
  */
 
+import { emitFooter } from "../../ma-autocomplete-kit/src/completion.ts"
 import type { HookHandlerContext } from "../lib/host-types.ts"
 import { type Effect, type KeyName, offsetToRowCol, transition } from "../lib/overlay.ts"
 import { getFsmState, getItems, refreshItems, setFsmState } from "../lib/state.ts"
+import { menuColumns } from "../lib/style-slots.ts"
 
 // ---------------------------------------------------------------------------
 // Payload guard (keep host types decoupled)
 // ---------------------------------------------------------------------------
 
 interface EditorKeyPayload {
+  suppressCompletions?: boolean
   key: string
   buffer: string
   cursor: {
@@ -81,6 +84,14 @@ function toFsmKey(key: string): KeyName | null {
 
 const handler = (payload: unknown, ctx: HookHandlerContext): void => {
   if (!isPayload(payload)) return
+  if (payload.suppressCompletions) {
+    if (getFsmState().kind !== "closed") {
+      setFsmState({ kind: "closed" })
+      emitFooter(ctx, "slash-menu", { kind: "clear-footer" })
+    }
+    return
+  }
+  if (payload.result.halt) return
   if (payload.key === "/" || payload.key === "$") {
     const cursor = absoluteCursor(payload.buffer, payload.cursor)
     setFsmState(
@@ -136,10 +147,8 @@ function applyEffects(effects: Effect[], payload: EditorKeyPayload, ctx: HookHan
         break
       }
       case "paint-footer":
-        ctx.emit("editor.footer.set", { lines: eff.lines })
-        break
       case "clear-footer":
-        ctx.emit("editor.footer.set", { lines: [] })
+        emitFooter(ctx, "slash-menu", eff)
         break
       case "run-command":
         // Dispatch the picked command through the host registry directly.
@@ -174,11 +183,7 @@ function absoluteCursor(text: string, cursor: { row: number; col: number }): num
 // Environmental probes
 // ---------------------------------------------------------------------------
 
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  if (typeof c === "number" && c > 0) return c
-  return 100
-}
+const terminalCols = menuColumns.current
 
 function resolveContextWindow(): number | undefined {
   const model = process.env.MINIMAL_AGENT_MODEL ?? ""

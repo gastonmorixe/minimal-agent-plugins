@@ -66,10 +66,10 @@ const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   const activity = new Map(visible.map((r) => [r.id, tracker.probe(r, realMs)]))
   tracker.retain(new Set(activity.keys()))
 
-  const cols = process.stdout.columns ?? 80
+  const cols = ctx.tui?.columns
   return renderWidget(visible, {
     nowMs,
-    cols,
+    ...(cols !== undefined ? { cols } : {}),
     ...(ctx.footerReservedWidth !== undefined ? { reserved: ctx.footerReservedWidth } : {}),
     live: config.live,
     activity: (r: JobRecord) => activity.get(r.id),

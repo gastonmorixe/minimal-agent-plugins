@@ -4,6 +4,11 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { displayWidth } from "@minimal-agent/core/plugin-api/utils/term-width"
+
+import heartbeat from "../handlers/heartbeat.ts"
+
+import { clearProbeDepsCache, supervisorDepsFromCtx } from "./handler-deps.ts"
 import { createLeadDrain, resetLeadWakes } from "./lead-delivery.ts"
 import { pendingDigests, resetLeadOutbox, takeDigests } from "./lead-outbox.ts"
 import {
@@ -77,6 +82,50 @@ describe("runSupervisor", () => {
   afterEach(() => {
     resetLeadOutbox()
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("uses the live slot width on each render unless the caller overrides it", async () => {
+    const ctx = {
+      packageDir: dir,
+      cwd: dir,
+      env: { MINIMAL_AGENT_HOME: dir, MINIMAL_AGENT_SUBAGENT_NO_PRESENCE: "1" },
+      agent: { sessionId: LEAD, pid: 1, model: "test", version: "0" },
+      abort: new AbortController().signal,
+      stderr: process.stderr,
+      log: console,
+      tick: 1,
+      nowMs: Date.now(),
+    }
+    const tui = { columns: 30 }
+    const deps = supervisorDepsFromCtx({ ...ctx, tui })!
+    try {
+      deps.store.upsert({ ...running("A1", 1), status: { kind: "queued" } })
+      const narrow = await heartbeat({ ...ctx, tui })
+      expect(narrow).toContain("Fleet")
+      for (const row of (narrow ?? "").split("\n")) {
+        expect(displayWidth(row)).toBeLessThanOrEqual(29)
+      }
+      const override = runSupervisor({ ...deps, columns: 90 })
+      expect(override).toContain("queued…")
+      tui.columns = 90
+      expect(await heartbeat({ ...ctx, tui })).toBe(override)
+      expect(await heartbeat(ctx)).toBe(override)
+    } finally {
+      clearProbeDepsCache(LEAD)
+    }
+  })
+
+  it("leaves activity intact without a host or a dependency width", () => {
+    const store = new SubagentStore(LEAD, { dir })
+    const worker = running("A1", 4242)
+    if (worker.status.kind !== "running") throw new Error("expected a running worker")
+    const lastActivity = "x".repeat(150)
+    store.upsert({
+      ...worker,
+      status: { ...worker.status, progress: { ...worker.status.progress, lastActivity } },
+    })
+    const deps = makeDeps(store, { pidAlive: () => true, readResult: () => undefined })
+    expect(runSupervisor(deps)).toContain(lastActivity)
   })
 
   it("keeps a running worker running while alive and paints the widget", () => {

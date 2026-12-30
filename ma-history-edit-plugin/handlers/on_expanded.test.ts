@@ -5,9 +5,11 @@ import { getState, setState } from "../lib/state.ts"
 import onExpanded from "./on_expanded.ts"
 
 describe("history.edit.expanded", () => {
-  it("clears rewind UI only after expanded replacement enqueue", () => {
+  it("accepts a legacy acknowledgement only for a successful matching expansion", () => {
     setState({
-      kind: "editing",
+      kind: "committing",
+      phase: "accepted",
+      token: 9,
       draft: "d",
       target: { userId: "u", text: "old" },
       ordinal: 1,
@@ -16,10 +18,18 @@ describe("history.edit.expanded", () => {
       replacement: "new",
     })
     const calls: Array<[string, unknown]> = []
-    onExpanded({ emit: (channel, payload) => calls.push([channel, payload]) })
+    const emit = (channel: string, payload?: unknown) => {
+      calls.push([channel, payload])
+    }
+    onExpanded({ emit })
+    onExpanded({ emit, payload: { prompt: "other" } })
+    expect(calls).toEqual([])
+    onExpanded({ emit, payload: { prompt: "new" } })
     expect(calls).toEqual([
+      ["editor.picker.clear", { owner: "history-edit" }],
+      ["editor.overlay.close", { owner: "history-edit" }],
       ["editor.prompt.clear", { owner: "history-edit" }],
-      ["editor.footer.set", { owner: "history-edit", lines: [] }],
+      ["editor.footer.set", { owner: "history-edit", source: "history-edit", lines: [] }],
     ])
     expect(getState()).toEqual({ kind: "closed" })
   })

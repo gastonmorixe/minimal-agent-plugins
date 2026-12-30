@@ -4,6 +4,10 @@
   "plugins": ["typescript", "oxc", "import"],
   "jsPlugins": [
     {
+      "name": "host-boundary",
+      "specifier": "./scripts/no-host-display-size.js"
+    },
+    {
       "name": "jsdoc-js",
       "specifier": "eslint-plugin-jsdoc"
     },
@@ -57,6 +61,17 @@
     "tsdoc/syntax": "error"
   },
   "overrides": [
+    {
+      "files": ["ma-*-plugin/**", "ma-*-kit/**"],
+      "excludeFiles": [
+        "**/*.{test,spec,fixture}.*",
+        "**/{test,tests,__tests__,fixture,fixtures,__fixtures__,scripts}/**",
+        "**/build.{js,ts,mjs,mts}"
+      ],
+      "rules": {
+        "host-boundary/no-host-display-size": "error"
+      }
+    },
     {
       "files": ["**/*.test.ts"],
       "rules": {

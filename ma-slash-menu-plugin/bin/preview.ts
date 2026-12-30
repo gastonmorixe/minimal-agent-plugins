@@ -68,7 +68,7 @@ function state(opts: {
     selectedIndex: opts.selectedIndex ?? 0,
     scrollOffset: opts.scrollOffset ?? 0,
     maxRows: 5,
-    cols: opts.cols ?? Math.min(process.stdout.columns ?? 100, 120),
+    cols: opts.cols ?? 100,
     contextWindow: opts.contextWindow,
   }
 }

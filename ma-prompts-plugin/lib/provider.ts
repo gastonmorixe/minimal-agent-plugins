@@ -45,9 +45,9 @@ export function itemsFromLoad(result: LoadResult): Item[] {
 }
 
 /** A provider bound to the given store deps. */
-export function makePromptsProvider(deps: StoreDeps): Provider {
+export function makePromptsProvider(deps: StoreDeps) {
   return {
     id: "prompts",
     list: () => itemsFromLoad(loadPrompts(deps)),
-  }
+  } satisfies Provider
 }

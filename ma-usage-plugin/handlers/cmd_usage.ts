@@ -24,14 +24,10 @@ import { parseUsagePeriod, USAGE_PERIODS } from "@minimal-agent/core/plugin-api/
 import type { CommandContext, CommandResult } from "../lib/host-types.ts"
 import { DEFAULT_PERIOD_INDEX, renderOverlayFrame } from "../lib/overlay.ts"
 import { openOverlay, USAGE_OVERLAY_OWNER } from "../lib/state.ts"
+import { terminalCols } from "../lib/style.ts"
 import { renderUsageReport } from "../lib/usage-render.ts"
 
 const MAX_ROWS = 6
-
-function terminalCols(): number {
-  const c = (process.stdout as { columns?: number }).columns
-  return typeof c === "number" && c > 0 ? c : 80
-}
 
 /**
  * Command handler for `/usage`: toggles or renders the token-usage overlay

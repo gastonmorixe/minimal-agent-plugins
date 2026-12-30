@@ -11,7 +11,7 @@ import { join } from "node:path"
 
 import { afterEach, describe, expect, it } from "bun:test"
 
-import handle from "./handler.ts"
+import handle, { footerPartsV1 } from "./handler.ts"
 import type { LiveAreaHandlerContext } from "./host-types.ts"
 
 const KEYS = [
@@ -90,6 +90,86 @@ describe("the footer reads the live target at each draw", () => {
     const line = plain(await handle(context(asked)))
     expect(asked).toEqual(["m1", "m2"])
     expect(line).toContain("lbl-m2")
+  })
+})
+
+describe("legacy footer width", () => {
+  it("uses the current host width and subtracts the reservation on each draw", async () => {
+    process.env.MINIMAL_AGENT_MODEL = "resize-test"
+    const ctx = { ...context([]), tui: { columns: 160 }, footerReservedWidth: 9 }
+    const wide = plain(await handle(ctx))
+    expect(wide).toContain("lbl-resize-test")
+    ctx.tui.columns = 17
+    expect(Bun.stringWidth(plain(await handle(ctx)))).toBeLessThanOrEqual(8)
+    ctx.tui.columns = 160
+    expect(plain(await handle(ctx))).toBe(wide)
+  })
+
+  it("uses a finite fallback for absent or invalid host widths", async () => {
+    process.env.MINIMAL_AGENT_MODEL = "m".repeat(100)
+    const ctx = context([])
+    const fallback = plain(await handle(ctx))
+    expect(fallback.length).toBeGreaterThan(0)
+    expect(Bun.stringWidth(fallback)).toBeLessThanOrEqual(79)
+    for (const columns of [80, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const host = { ...ctx, tui: { columns } }
+      expect(plain(await handle(host))).toBe(fallback)
+    }
+  })
+})
+
+describe("footerPartsV1", () => {
+  it("returns null without session info, like the legacy handler", async () => {
+    const ctx = { abort: new AbortController().signal }
+    expect(await footerPartsV1(ctx)).toBeNull()
+    expect(await handle(ctx)).toBeNull()
+  })
+
+  it("reads the live target once per draw and leaves layout to the host", async () => {
+    const ctx = context([])
+    Object.defineProperty(ctx, "tui", {
+      get() {
+        throw new Error("The parts handler must not read the terminal width")
+      },
+    })
+    Object.defineProperty(ctx, "footerReservedWidth", {
+      get() {
+        throw new Error("The parts handler must not read the host reservation")
+      },
+    })
+    const api = ctx.host!.sessionInfo!
+    const calls: unknown[] = []
+    api.providerInfo = async (model, opts) => {
+      expect(opts?.signal).toBe(ctx.abort)
+      calls.push({ model, ...opts })
+      return {
+        modelLabel: `lbl-${model}`,
+        contextWindow: 200_000,
+        quota: { windows: [{ id: "5h", utilization: 0.25 }] },
+      }
+    }
+    const tokens = api.tokens
+    let reads = 0
+    api.tokens = () => {
+      reads++
+      return tokens()
+    }
+    process.env.MINIMAL_AGENT_PROVIDER = "sample"
+    process.env.MINIMAL_AGENT_CREDENTIAL_NAME = "work"
+    for (const effort of ["low", "high"]) {
+      process.env.MINIMAL_AGENT_MODEL = `m-${effort}[1m]`
+      process.env.MINIMAL_AGENT_EFFORT = effort
+      const parts = await footerPartsV1(ctx)
+      expect(parts?.map((part) => part.role).sort()).toEqual(["context", "model", "quota"])
+      const model = parts?.find((part) => part.role === "model")
+      expect(plain(model?.variants[0] ?? null)).toContain(`lbl-m-${effort}:${effort}`)
+    }
+    const opts = { providerId: "sample", credentialName: "work", signal: ctx.abort }
+    expect(calls).toEqual([
+      { model: "m-low", ...opts },
+      { model: "m-high", ...opts },
+    ])
+    expect(reads).toBe(2)
   })
 })
 

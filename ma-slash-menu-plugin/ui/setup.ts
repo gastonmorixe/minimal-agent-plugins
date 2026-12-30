@@ -7,9 +7,10 @@
 
 import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"
 
-import { slots } from "../lib/style-slots.ts"
+import { menuColumns, slots } from "../lib/style-slots.ts"
 
 /** Install the CLI terminal kit into the style slots. */
 export default function setup(ctx: UiSetupContext): void {
   slots.install(ctx.tui.kit)
+  menuColumns.bind(() => ctx.tui.columns)
 }

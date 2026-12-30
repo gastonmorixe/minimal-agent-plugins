@@ -26,7 +26,9 @@ export default async function heartbeat(ctx: LiveAreaHandlerContext): Promise<st
 
   // Real time for the due checks. The frame time for the status row text.
   const now = Date.now()
+  const columns = ctx.tui?.columns
   return runTick({
+    ...(columns !== undefined ? { columns } : {}),
     store: cronStoreForSession(sid, ctx.env),
     emit: (channel, payload) => ctx.emit?.(channel, payload),
     now,

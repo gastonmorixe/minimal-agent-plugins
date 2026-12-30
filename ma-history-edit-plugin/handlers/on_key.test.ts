@@ -18,7 +18,11 @@ describe("history-edit editor key hook", () => {
     const raw = key("EscapeEscape", "saved draft")
     onKey(raw, { emit: (channel, payload) => events.push([channel, payload]) })
     expect(raw.result.halt).toBe(true)
-    expect(events).toEqual([["command.run", { line: "/history-edit" }]])
+    expect(getState()).toMatchObject({ kind: "opening", draft: "saved draft" })
+    expect(events).toEqual([
+      ["editor.overlay.open", { owner: "history-edit" }],
+      ["command.run", { line: expect.stringMatching(/^\/history-edit open \d+$/) }],
+    ])
   })
 
   it("dispatches selected picker prompt on Enter without requiring sessionsWrite in the key hook", () => {
@@ -32,7 +36,9 @@ describe("history-edit editor key hook", () => {
     const enter = key("Enter")
     onKey(enter, { emit: (channel, payload) => events.push([channel, payload]) })
     expect(enter.result.halt).toBe(true)
-    expect(events).toEqual([["command.run", { line: "/history-edit stage u1 1" }]])
+    expect(events).toEqual([
+      ["command.run", { line: expect.stringMatching(/^\/history-edit stage u1 \d+$/) }],
+    ])
   })
 
   it("dedupes repeated Enter while a stage request is pending", () => {

@@ -1,12 +1,17 @@
-import { OWNER } from "../lib/runtime.ts"
+import type { EmitFn } from "../lib/host-types.ts"
+import { clearRewind } from "../lib/runtime.ts"
 import { completeCommittedEdit, getState } from "../lib/state.ts"
 
-/** Clears REWIND UI only after the host has enqueued the expanded replacement. */
+/** Clear only the accepted replacement, after the host enqueues it. */
 export default function onExpanded(ctx: {
-  emit: (channel: string, payload?: unknown) => void
+  emit: EmitFn
+  payload?: { prompt?: unknown; token?: unknown }
 }): void {
-  if (getState().kind !== "editing") return
-  ctx.emit("editor.prompt.clear", { owner: OWNER })
-  ctx.emit("editor.footer.set", { owner: OWNER, lines: [] })
+  const state = getState()
+  if (state.kind !== "committing" || state.phase !== "accepted") return
+  // Older hosts acknowledge only the expanded text.
+  if (ctx.payload?.prompt !== state.replacement) return
+  if (ctx.payload.token !== undefined && ctx.payload.token !== state.token) return
+  clearRewind(ctx.emit)
   completeCommittedEdit()
 }

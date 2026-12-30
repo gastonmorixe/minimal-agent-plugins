@@ -38,15 +38,10 @@ import { slots } from "./style.ts"
 const IMMINENT_MS = 60_000
 
 /**
- * Render the footer row (ANSI), or `null` when there are no tasks. `cols`
- * defaults to the live terminal width; tests pass it explicitly. The result is
- * always ≤ `cols` cells wide, so the live area never soft-wraps it.
+ * Render the footer within `cols` cells, or `null` when there are no tasks.
+ * Without a host width, show the compact countdown and task count.
  */
-export function formatStatusRow(
-  entries: CronEntry[],
-  now: number,
-  cols: number = process.stdout.columns ?? 80,
-): string | null {
+export function formatStatusRow(entries: CronEntry[], now: number, cols?: number): string | null {
   if (entries.length === 0) return null
 
   const sorted = [...entries].sort(
@@ -60,7 +55,7 @@ export function formatStatusRow(
   const color = imminent ? slots.palette.lime : slots.palette.gold
   const g = `${slots.codes.BOLD}${color}${GLYPH_TIME}${slots.codes.RESET}`
   const count = `${entries.length} task${entries.length === 1 ? "" : "s"}`
-  const fits = (s: string) => displayWidth(s) <= cols
+  const fits = (s: string) => cols === undefined || displayWidth(s) <= cols
 
   // No computable next fire (e.g. all one-shots already past): quiet count.
   if (soonestMs === null) {
@@ -73,7 +68,7 @@ export function formatStatusRow(
 
   // Richest lead: glyph + soonest id (in the glyph color) + countdown (dim).
   const lead = `${g} ${color}${soonest.id}${slots.codes.RESET} ${slots.codes.DIM}${when}${slots.codes.RESET}`
-  if (!fits(lead)) {
+  if (cols === undefined || !fits(lead)) {
     // Too narrow for the id: drop it. glyph + when + count → glyph + count → glyph.
     const a = `${g} ${slots.codes.DIM}${when} · ${count}${slots.codes.RESET}`
     if (fits(a)) return a

@@ -8,53 +8,47 @@ import onKey from "./on_key.ts"
 const noop = () => {}
 
 describe("/history-edit commit", () => {
-  it("returns expand only after a successful host-owned commit", async () => {
-    setState({
-      kind: "editing",
-      draft: "draft",
-      target: { userId: "u1", text: "original" },
-      ordinal: 1,
-      total: 2,
-      backupSid: "backup-01",
-      replacement: "revised",
-    })
-    const result = await cmdHistoryEdit({
-      argv: "commit",
+  const queued = {
+    kind: "committing" as const,
+    phase: "queued" as const,
+    token: 11,
+    draft: "draft",
+    target: { userId: "u1", text: "original" },
+    ordinal: 1,
+    total: 2,
+    backupSid: "backup-01",
+    replacement: "revised",
+  }
+
+  it("rejects an untagged commit and expands only after the matching host commit", async () => {
+    setState(queued)
+    const calls: unknown[] = []
+    const ctx = {
       emit: noop,
       agent: { sessionId: "active" },
       host: {
-        sessions: {
-          async window() {
-            return null
-          },
-        },
         sessionsWrite: {
           async beginHistoryEdit() {
             throw new Error("not used")
           },
-          async commitHistoryEdit(input) {
-            expect(input).toEqual({ targetUserId: "u1", backupSid: "backup-01" })
-            return { ok: true, droppedRecordCount: 2 }
+          async commitHistoryEdit(input: unknown) {
+            calls.push(input)
+            return { ok: true as const, droppedRecordCount: 2 }
           },
         },
       },
-    })
+    }
+    expect(await cmdHistoryEdit({ ...ctx, argv: "commit" })).toMatchObject({ kind: "error" })
+    expect(calls).toEqual([])
+    const result = await cmdHistoryEdit({ ...ctx, argv: "commit 11" })
+    expect(calls).toEqual([{ targetUserId: "u1", backupSid: "backup-01" }])
     expect(result).toEqual({ kind: "expand", prompt: "revised" })
   })
 
   it("retains the editing state and reports commit failures", async () => {
-    const editing = {
-      kind: "editing" as const,
-      draft: "draft",
-      target: { userId: "u1", text: "original" },
-      ordinal: 1,
-      total: 2,
-      backupSid: "backup-01",
-      replacement: "revised",
-    }
-    setState(editing)
+    setState(queued)
     const result = await cmdHistoryEdit({
-      argv: "commit",
+      argv: "commit 11",
       emit: noop,
       agent: { sessionId: "active" },
       host: {
@@ -78,6 +72,11 @@ describe("/history-edit commit", () => {
       },
     })
     expect(result).toEqual({ kind: "error", message: "reload unavailable" })
+    expect(getState()).toMatchObject({
+      kind: "editing",
+      draft: "draft",
+      target: { text: "revised" },
+    })
   })
 })
 

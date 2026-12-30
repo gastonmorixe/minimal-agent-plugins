@@ -11,13 +11,22 @@
  * @module handlers/on_buffer_changed
  */
 
-import { sigilStyleSpans, transition } from "../../ma-autocomplete-kit/src/index.ts"
+import { emitFooter } from "../../ma-autocomplete-kit/src/completion.ts"
+import { type Effect, sigilStyleSpans, transition } from "../../ma-autocomplete-kit/src/index.ts"
 import { loadPromptsConfig } from "../lib/config.ts"
 import type { EventHandlerContext } from "../lib/host-types.ts"
-import { getFsmState, getItems, providerFor, setFsmState, specFor } from "../lib/menu.ts"
+import {
+  getFsmState,
+  getItems,
+  menuColumns,
+  providerFor,
+  setFsmState,
+  specFor,
+} from "../lib/menu.ts"
 import { defaultDeps } from "../lib/store.ts"
 
 interface BufferChangedPayload {
+  suppressCompletions?: boolean
   text: string
   cursor: { row: number; col: number }
 }
@@ -27,8 +36,15 @@ function isPayload(v: unknown): v is BufferChangedPayload {
   return typeof (v as Record<string, unknown>).text === "string"
 }
 
-const handler = async (ctx: EventHandlerContext): Promise<void> => {
+const handler = (ctx: EventHandlerContext): void => {
   if (!isPayload(ctx.payload)) return
+  if (ctx.payload.suppressCompletions) {
+    if (getFsmState().kind !== "closed") {
+      setFsmState({ kind: "closed" })
+      emitFooter(ctx, "prompts", { kind: "clear-footer" })
+    }
+    return
+  }
 
   const config = loadPromptsConfig()
   if (!config.enabled) return
@@ -45,7 +61,7 @@ const handler = async (ctx: EventHandlerContext): Promise<void> => {
     maxBodyBytes: config.maxBodyBytes,
     maxPrompts: config.maxPrompts,
   })
-  const items = await getItems(providerFor(deps))
+  const items = getItems(providerFor(deps))
 
   const result = transition(
     state,
@@ -73,20 +89,10 @@ const handler = async (ctx: EventHandlerContext): Promise<void> => {
 }
 
 /** Buffer-changes only produce footer effects; keys own buffer/halt. */
-export function applyEffects(
-  effects: ReadonlyArray<{ kind: string; lines?: string[] }>,
-  ctx: EventHandlerContext,
-): void {
+export function applyEffects(effects: readonly Effect[], ctx: EventHandlerContext): void {
   for (const eff of effects) {
-    switch (eff.kind) {
-      case "paint-footer":
-        ctx.emit("editor.footer.set", { lines: eff.lines ?? [] })
-        break
-      case "clear-footer":
-        ctx.emit("editor.footer.set", { lines: [] })
-        break
-      default:
-        break
+    if (eff.kind === "paint-footer" || eff.kind === "clear-footer") {
+      emitFooter(ctx, "prompts", eff)
     }
   }
 }
@@ -101,11 +107,7 @@ function absoluteCursor(text: string, cursor: { row: number; col: number }): num
   return Math.max(0, Math.min(offset + cursor.col, text.length))
 }
 
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  if (typeof c === "number" && c > 0) return c
-  return 100
-}
+const terminalCols = menuColumns.current
 
 function resolveContextWindow(): number | undefined {
   const model = process.env.MINIMAL_AGENT_MODEL ?? ""

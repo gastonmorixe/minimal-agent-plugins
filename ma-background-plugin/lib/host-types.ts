@@ -99,6 +99,8 @@ export type TUIHandler = (ctx: TUIContext) => Promise<TUIResult>
  * string (the row to paint), `null` (clear the row), or throws (clear + log).
  */
 export interface LiveAreaHandlerContext {
+  /** Live width in cells, absent on headless hosts. */
+  readonly tui?: { readonly columns: number }
   /** Absolute path to the plugin's own directory. */
   packageDir: string
   /** The agent's current working directory. */

@@ -9,7 +9,12 @@ import { describe, expect, it } from "bun:test"
 import { stripAnsi } from "@minimal-agent/core/plugin-api/utils/term-width"
 
 import type { QuotaWindow, SessionTokens } from "./host-types.ts"
-import { DEFAULT_SEGMENT_ORDER, normalizeSegmentOrder, renderQuotaFooter } from "./render.ts"
+import {
+  DEFAULT_SEGMENT_ORDER,
+  normalizeSegmentOrder,
+  renderQuotaFooter,
+  renderQuotaParts,
+} from "./render.ts"
 
 const TOKENS: SessionTokens = {
   input: 0,
@@ -33,6 +38,90 @@ const baseOpts = {
   modelLabel: "anth-4.8",
   sid: "5d7ee448",
 } as const
+
+describe("renderQuotaParts", () => {
+  it("offers styled readings without applying host layout or identity", () => {
+    const windows = [{ ...WINDOWS[0]!, resetAtMs: 60_000 }, WINDOWS[1]!]
+    const opts = { ...baseOpts, now: () => 0, showOverage: true, overage: { active: false } }
+    const before = structuredClone(windows)
+    const parts = renderQuotaParts(windows, TOKENS, {
+      ...opts,
+      name: "Jacob",
+      cols: 0,
+      segments: ["sid"],
+    })
+    expect(windows).toEqual(before)
+    expect(parts.map((p) => p.role)).toEqual(["quota", "quota", "extra", "context", "model"])
+    expect(parts.map((p) => p.variants[0]).join("    ")).toBe(
+      renderQuotaFooter(windows, TOKENS, { ...opts, sid: undefined })!,
+    )
+    expect(parts.map((p) => stripAnsi(p.variants.at(-1)!))).toEqual([
+      "5h 21%",
+      "7d 8%",
+      "overage off",
+      "ctx 24k",
+      "anth-4.8",
+    ])
+    for (const { role, variants } of parts) {
+      const widths = variants.map((s) => Bun.stringWidth(stripAnsi(s)))
+      for (let i = 1; i < widths.length; i++) expect(widths[i]!).toBeLessThan(widths[i - 1]!)
+      if (role === "quota" || role === "context") {
+        expect(stripAnsi(variants[0]!)).toMatch(/[█▏▎▍▌▋▊▉░]{8}/)
+        expect(stripAnsi(variants[1]!)).toMatch(/ [█▏▎▍▌▋▊▉░]{4,7} /)
+      }
+    }
+  })
+
+  it("keeps the supplied model tag intact even at the shortest effort setting", () => {
+    const modelLabel = "oai-6.3-astra"
+    const variants = (effort?: string, label?: string) =>
+      renderQuotaParts([], TOKENS, {
+        showSession: false,
+        effort,
+        modelLabel: label,
+      })[0]!.variants.map((s) => stripAnsi(s))
+    expect(variants("high", modelLabel)).toEqual([
+      "oai-6.3-astra:high",
+      "oai-6.3-astra:hi",
+      modelLabel,
+    ])
+    expect(variants("max", modelLabel)).toEqual(["oai-6.3-astra:max", modelLabel])
+    expect(variants(undefined, modelLabel)).toEqual([modelLabel])
+    expect(variants("high")).toEqual(["effort high", "high", "hi"])
+  })
+
+  it("keeps context capacity, percentage and usage together without a bar", () => {
+    for (const estimated of [false, true]) {
+      const session = { ...TOKENS, contextSize: 562_800, contextSizeEstimated: estimated }
+      const [context] = renderQuotaParts([], session, { contextWindow: 1_051_000 })
+      const marker = estimated ? "~ " : ""
+      expect(context!.variants.slice(2).map((s) => stripAnsi(s))).toEqual([
+        `1.1M 54% ${marker}562.8k`,
+        `ctx ${marker}562.8k`,
+        `ctx ${marker}54%`,
+      ])
+    }
+  })
+
+  it("labels estimated usage without inventing a context limit or percentage", () => {
+    const parts = renderQuotaParts([], { ...TOKENS, contextSizeEstimated: true })
+    expect(parts.map((p) => p.role)).toEqual(["context"])
+    expect(parts[0]!.variants.map((s) => stripAnsi(s))).toEqual(["ctx ~ 24k"])
+  })
+
+  it("omits disabled or absent readings and avoids duplicate model variants", () => {
+    const opts = { showSession: false, overage: { active: false } }
+    expect(renderQuotaParts([], TOKENS, opts)).toEqual([])
+    const parts = renderQuotaParts([], TOKENS, {
+      ...opts,
+      showOverage: true,
+      overage: { active: true },
+      modelLabel: "auto",
+    })
+    expect(parts.map((p) => p.role)).toEqual(["model"])
+    expect(parts[0]!.variants.map((s) => stripAnsi(s))).toEqual(["auto"])
+  })
+})
 
 function order(out: string): { quota: number; context: number; model: number; sid: number } {
   const s = stripAnsi(out)

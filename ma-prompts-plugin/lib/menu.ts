@@ -15,14 +15,15 @@
 import {
   CLOSED,
   type Item,
-  type Provider,
   type State,
   type TriggerSpec,
 } from "../../ma-autocomplete-kit/src/index.ts"
+import { createMenuColumns } from "../../ma-autocomplete-kit/src/style-slots.ts"
 
 import type { PromptsConfig } from "./config.ts"
 import { makePromptsProvider } from "./provider.ts"
-import type { StoreDeps } from "./store.ts"
+
+export const menuColumns = createMenuColumns()
 
 /** Build the `&` trigger spec for the given sigil. */
 export function makePromptSpec(sigil: string): TriggerSpec {
@@ -33,6 +34,7 @@ export function makePromptSpec(sigil: string): TriggerSpec {
     tokenRe: new RegExp(`(^|[\\s([{])${s}([a-zA-Z0-9_-]*)$`),
     spanRe: new RegExp(`(^|[\\s([{])${s}([a-zA-Z0-9_-]*)`, "g"),
     categories: ["prm"],
+    title: "Prompts",
     enterVerb: "insert name",
     bodyVerb: "insert body",
     sigilColor: "lime",
@@ -61,15 +63,11 @@ export function setFsmState(next: State): void {
 }
 
 /** The provider for the configured store deps. */
-export function providerFor(deps: StoreDeps): Provider {
-  return makePromptsProvider(deps)
-}
+export const providerFor = makePromptsProvider
 
-/** Read the cached items, refreshing from the provider on first use. */
-export async function getItems(provider: Provider): Promise<readonly Item[]> {
-  if (cachedItems === null) {
-    cachedItems = await provider.list()
-  }
+/** The editor reads key results inline. Only read the store on a cache miss. */
+export function getItems(provider: ReturnType<typeof providerFor>): readonly Item[] {
+  cachedItems ??= provider.list()
   return cachedItems
 }
 /** Invalidate the item cache so the next read re-lists from disk. */

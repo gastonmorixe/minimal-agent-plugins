@@ -123,6 +123,8 @@ export interface TriggerSpec {
   armMode?: "key" | "buffer"
   /** Item categories this menu shows. Empty/undefined means all. */
   categories?: Category[]
+  /** Optional title for hosts that render a structured completion list. */
+  title?: string
   /** Footer verb for Enter. Default `"insert"`. */
   enterVerb?: string
   /** Footer verb for Alt+Enter (insert the body). Omit to hide the hint. */

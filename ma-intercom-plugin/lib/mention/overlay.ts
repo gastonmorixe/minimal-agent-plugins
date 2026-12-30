@@ -19,6 +19,7 @@
 
 import { LIVENESS_RANK } from "../liveness.ts"
 
+import { mentionCompletion } from "./completion.ts"
 import { fuzzyMatch, sortByScore } from "./fuzzy.ts"
 import { renderOverlay } from "./render.ts"
 import type { MentionOverlayState, PeerCandidate, ScoredPeer } from "./types.ts"
@@ -67,6 +68,7 @@ export type State =
       readonly tokenStart: number
       readonly tokenEnd: number
       readonly selectedIndex: number
+      readonly selectedSid?: string
       readonly scrollOffset: number
     }
 
@@ -83,7 +85,7 @@ export type Event =
 export type KeyName = "Tab" | "Enter" | "Escape" | "ArrowUp" | "ArrowDown"
 
 export type Effect =
-  | { kind: "paint-footer"; lines: string[] }
+  | { kind: "paint-footer"; lines: string[]; completion: ReturnType<typeof mentionCompletion> }
   | { kind: "clear-footer" }
   | { kind: "set-buffer"; text: string; cursor?: number }
   | { kind: "halt-key" }
@@ -138,20 +140,18 @@ function onBufferChanged(
     return { state: CLOSED, effects: [{ kind: "clear-footer" }] }
   }
 
-  const prevQuery = state.kind === "open" ? state.query : null
+  const same = state.kind === "open" && state.query === token.query && state.tokenStart === token.at
   const next: State = {
     kind: "open",
     query: token.query,
     tokenStart: token.at,
     tokenEnd: token.end,
-    selectedIndex: state.kind === "open" && prevQuery === token.query ? state.selectedIndex : 0,
-    scrollOffset: state.kind === "open" ? state.scrollOffset : 0,
+    selectedIndex: same ? state.selectedIndex : 0,
+    selectedSid: same ? state.selectedSid : undefined,
+    scrollOffset: same ? state.scrollOffset : 0,
   }
-
-  return {
-    state: next,
-    effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }],
-  }
+  const items = filteredPeers(next, ctx)
+  return paint(next, ctx, items, focusIndex(next, items))
 }
 
 // ---------------------------------------------------------------------------
@@ -161,64 +161,28 @@ function onBufferChanged(
 function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult {
   if (state.kind !== "open") return { state, effects: [] }
 
+  if (key === "Escape") {
+    return { state: CLOSED, effects: [{ kind: "clear-footer" }, { kind: "halt-key" }] }
+  }
   const items = filteredPeers(state, ctx)
-  if (items.length === 0) {
-    if (key === "Escape") {
-      return { state: CLOSED, effects: [{ kind: "clear-footer" }, { kind: "halt-key" }] }
-    }
-    return { state, effects: [] }
+  const index = focusIndex(state, items)
+  const selected = items[index]
+  if (!selected) return { state, effects: [] }
+
+  if (key === "ArrowDown" || key === "ArrowUp") {
+    const next =
+      key === "ArrowDown" ? Math.min(items.length - 1, index + 1) : Math.max(0, index - 1)
+    const result = paint(state, ctx, items, next)
+    result.effects.push({ kind: "halt-key" })
+    return result
   }
 
-  switch (key) {
-    case "ArrowDown": {
-      const idx = Math.min(items.length - 1, state.selectedIndex + 1)
-      const next = { ...state, selectedIndex: idx }
-      return {
-        state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
-      }
-    }
-    case "ArrowUp": {
-      const idx = Math.max(0, state.selectedIndex - 1)
-      const next = { ...state, selectedIndex: idx }
-      return {
-        state: next,
-        effects: [{ kind: "paint-footer", lines: paintLines(next, ctx) }, { kind: "halt-key" }],
-      }
-    }
-    case "Tab": {
-      const selected = items[state.selectedIndex]
-      if (!selected) return { state, effects: [{ kind: "halt-key" }] }
-      const completed = completeIntoBuffer(ctx.bufferText ?? "", state, selected.slug, true)
-      return {
-        state,
-        effects: [
-          { kind: "set-buffer", text: completed.text, cursor: completed.cursor },
-          { kind: "halt-key" },
-        ],
-      }
-    }
-    case "Enter": {
-      const selected = items[state.selectedIndex]
-      if (!selected) return { state, effects: [] }
-      // Complete WITHOUT trailing space and WITHOUT halt so submit fires
-      // with the completed @Name / @short.
-      const completed = completeIntoBuffer(ctx.bufferText ?? "", state, selected.slug, false)
-      return {
-        state: CLOSED,
-        effects: [
-          { kind: "clear-footer" },
-          { kind: "set-buffer", text: completed.text, cursor: completed.cursor },
-        ],
-      }
-    }
-    case "Escape": {
-      return {
-        state: CLOSED,
-        effects: [{ kind: "clear-footer" }, { kind: "halt-key" }],
-      }
-    }
-  }
+  // Enter lets the editor submit once. Tab stays in the draft after a space.
+  const tab = key === "Tab"
+  const completed = completeIntoBuffer(ctx.bufferText ?? "", state, selected.slug, tab)
+  const effects: Effect[] = [{ kind: "clear-footer" }, { kind: "set-buffer", ...completed }]
+  if (tab) effects.push({ kind: "halt-key" })
+  return { state: CLOSED, effects }
 }
 
 // ---------------------------------------------------------------------------
@@ -250,18 +214,8 @@ export function completeIntoBuffer(
  * line 1 of a multiline prompt.
  */
 export function offsetToRowCol(text: string, offset: number): { row: number; col: number } {
-  const clamped = Math.max(0, Math.min(offset, text.length))
-  if (clamped === 0) return { row: 0, col: 0 }
-  const lines = text.split("\n")
-  let remaining = clamped
-  for (let row = 0; row < lines.length; row++) {
-    const lineLen = lines[row]!.length
-    if (remaining <= lineLen) return { row, col: remaining }
-    // Consume this line plus the `\n` that joined it to the next.
-    remaining -= lineLen + 1
-  }
-  const last = Math.max(0, lines.length - 1)
-  return { row: last, col: lines[last]?.length ?? 0 }
+  const lines = text.slice(0, Math.max(0, offset)).split("\n")
+  return { row: lines.length - 1, col: Array.from(lines.at(-1) ?? "").length }
 }
 
 // ---------------------------------------------------------------------------
@@ -336,20 +290,32 @@ export function filteredPeers(
   return scored
 }
 
-/** Pure: state → paint lines. */
-function paintLines(state: Extract<State, { kind: "open" }>, ctx: TransitionCtx): string[] {
-  const items = filteredPeers(state, ctx)
-  const overlayState: MentionOverlayState = {
-    query: state.query,
-    tokenStart: state.tokenStart,
-    tokenEnd: state.tokenEnd,
+/** Keep the same peer in focus when a roster update changes its rank. */
+function focusIndex(state: Extract<State, { kind: "open" }>, items: ScoredPeer[]): number {
+  const index = items.findIndex((peer) => peer.sid === state.selectedSid)
+  return index >= 0 ? index : Math.min(state.selectedIndex, Math.max(0, items.length - 1))
+}
+
+/** Both views and the next key event use the same selection. */
+function paint(
+  state: Extract<State, { kind: "open" }>,
+  ctx: TransitionCtx,
+  items: ScoredPeer[],
+  selectedIndex: number,
+): TransitionResult {
+  const view: MentionOverlayState = {
+    ...state,
     items,
-    selectedIndex: Math.min(state.selectedIndex, Math.max(0, items.length - 1)),
-    scrollOffset: state.scrollOffset,
+    selectedIndex,
     maxRows: ctx.maxRows ?? 5,
     cols: ctx.cols,
   }
-  return renderOverlay(overlayState)
+  return {
+    state: { ...state, selectedIndex, selectedSid: items[selectedIndex]?.sid },
+    effects: [
+      { kind: "paint-footer", lines: renderOverlay(view), completion: mentionCompletion(view) },
+    ],
+  }
 }
 
 // Re-export for tests that want sortByScore without going through fuzzy.

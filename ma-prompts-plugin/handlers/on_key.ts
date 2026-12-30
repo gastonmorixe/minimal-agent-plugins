@@ -19,13 +19,27 @@
  * @module handlers/on_key
  */
 
-import { type KeyName, offsetToRowCol, transition } from "../../ma-autocomplete-kit/src/index.ts"
+import { emitFooter } from "../../ma-autocomplete-kit/src/completion.ts"
+import {
+  type Effect,
+  type KeyName,
+  offsetToRowCol,
+  transition,
+} from "../../ma-autocomplete-kit/src/index.ts"
 import { loadPromptsConfig } from "../lib/config.ts"
 import type { HookHandlerContext } from "../lib/host-types.ts"
-import { getFsmState, getItems, providerFor, setFsmState, specFor } from "../lib/menu.ts"
+import {
+  getFsmState,
+  getItems,
+  menuColumns,
+  providerFor,
+  setFsmState,
+  specFor,
+} from "../lib/menu.ts"
 import { defaultDeps } from "../lib/store.ts"
 
 interface EditorKeyPayload {
+  suppressCompletions?: boolean
   key: string
   buffer: string
   cursor: { row: number; col: number }
@@ -63,8 +77,16 @@ export function toFsmKey(key: string): KeyName | null {
   }
 }
 
-const handler = async (payload: unknown, ctx: HookHandlerContext): Promise<void> => {
+const handler = (payload: unknown, ctx: HookHandlerContext): void => {
   if (!isPayload(payload)) return
+  if (payload.suppressCompletions) {
+    if (getFsmState().kind !== "closed") {
+      setFsmState({ kind: "closed" })
+      emitFooter(ctx, "prompts", { kind: "clear-footer" })
+    }
+    return
+  }
+  if (payload.result.halt) return
 
   const config = loadPromptsConfig()
   if (!config.enabled) return
@@ -80,7 +102,7 @@ const handler = async (payload: unknown, ctx: HookHandlerContext): Promise<void>
     maxBodyBytes: config.maxBodyBytes,
     maxPrompts: config.maxPrompts,
   })
-  const items = await getItems(providerFor(deps))
+  const items = getItems(providerFor(deps))
   const result = transition(
     state,
     { kind: "key", name: key },
@@ -98,7 +120,7 @@ const handler = async (payload: unknown, ctx: HookHandlerContext): Promise<void>
 
 /** Imperative shell: apply FSM effects to the editor. */
 export function applyEffects(
-  effects: ReadonlyArray<{ kind: string; text?: string; cursor?: number; lines?: string[] }>,
+  effects: readonly Effect[],
   payload: EditorKeyPayload,
   ctx: HookHandlerContext,
 ): void {
@@ -107,32 +129,22 @@ export function applyEffects(
       case "halt-key":
         payload.result.halt = true
         break
-      case "set-buffer": {
-        payload.result.buffer = eff.text ?? payload.buffer
+      case "set-buffer":
+        // The editor applies the result once, after all key listeners return.
+        payload.result.buffer = eff.text
         if (typeof eff.cursor === "number") {
-          const cursor = offsetToRowCol(eff.text ?? "", eff.cursor)
-          payload.result.cursor = cursor
-          ctx.emit("editor.buffer.set", { text: eff.text, cursor })
+          payload.result.cursor = offsetToRowCol(eff.text, eff.cursor)
         }
         break
-      }
       case "paint-footer":
-        ctx.emit("editor.footer.set", { lines: eff.lines ?? [] })
-        break
       case "clear-footer":
-        ctx.emit("editor.footer.set", { lines: [] })
-        break
-      default:
+        emitFooter(ctx, "prompts", eff)
         break
     }
   }
 }
 
-function terminalCols(): number {
-  const c = (process.stdout as unknown as { columns?: number }).columns
-  if (typeof c === "number" && c > 0) return c
-  return 100
-}
+const terminalCols = menuColumns.current
 
 function resolveContextWindow(): number | undefined {
   const model = process.env.MINIMAL_AGENT_MODEL ?? ""

@@ -13,13 +13,38 @@ import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { loadSidebandOnly } from "@minimal-agent/core/host/sideband"
+import type { UiSetupContext } from "@minimal-agent/core/plugin-api/types/plugin"
 
+import { styleSlots } from "../../ma-autocomplete-kit/src/index.ts"
+import { TEST_TERMINAL_KIT } from "../../scripts/ui/test-terminal-kit.ts"
 import onBufferChanged from "../handlers/on_buffer_changed.ts"
 import onKey from "../handlers/on_key.ts"
 import onTurnWillStart from "../handlers/on_turn_will_start.ts"
 import type { EventHandlerContext, HookHandlerContext } from "../lib/host-types.ts"
 import { _resetForTests, getFsmState } from "../lib/menu.ts"
 import { createPrompt, defaultDeps } from "../lib/store.ts"
+import setup from "../ui/setup.ts"
+
+it("reads the host width on open and after a resize", async () => {
+  const tui = { kit: TEST_TERMINAL_KIT, columns: 42 }
+  setup({ tui } as UiSetupContext)
+  try {
+    const cursor = { row: 0, col: 4 }
+    const opened = eventCtx({ text: "&rev", cursor })
+    await onBufferChanged(opened.ctx)
+    const { ctx, emitted } = hookCtx()
+    tui.columns = 65
+    onKey({ key: "ArrowDown", buffer: "&rev", cursor, result: {} }, ctx)
+    const widths = [opened.emitted, emitted].map((events) => {
+      const footer = events.find(([channel]) => channel === "editor.footer.set")?.[1]
+      return Bun.stringWidth((footer as { lines: string[] }).lines.at(-2)!)
+    })
+    expect(widths).toEqual([41, 64])
+  } finally {
+    tui.columns = 100
+    styleSlots.reset()
+  }
+})
 
 let dir: string
 const savedHome = process.env.HOME
@@ -109,6 +134,74 @@ describe("menu arm path (real handlers)", () => {
     expect(getFsmState().kind).toBe("closed")
     const footer = emitted.find(([c]) => c === "editor.footer.set")
     expect((footer![1] as { lines: string[] }).lines).toEqual([])
+  })
+
+  it("sends display data on open and navigation, and clears only its source", async () => {
+    const cursor = { row: 0, col: 4 }
+    const opened = eventCtx({ text: "&rev", cursor })
+    await onBufferChanged(opened.ctx)
+    const { ctx, emitted } = hookCtx()
+    await onKey({ key: "ArrowDown", buffer: "&rev", cursor, result: {} }, ctx)
+    for (const events of [opened.emitted, emitted]) {
+      const footer = events.find(([channel]) => channel === "editor.footer.set")?.[1]
+      expect(footer).toMatchObject({
+        source: "prompts",
+        completion: {
+          title: "Prompts",
+          rows: [{ id: "prm:review-pr", label: "&review-pr", hint: "review a PR" }],
+          selected: 0,
+          actions: expect.arrayContaining([{ key: "Alt+Enter", verb: "insert body" }]),
+        },
+      })
+      expect(JSON.stringify(footer)).not.toContain("REVIEW THE PR CAREFULLY")
+      expect(JSON.stringify(footer)).not.toContain(dir)
+    }
+    await onKey({ key: "Escape", buffer: "&rev", cursor, result: {} }, ctx)
+    expect(emitted.at(-1)).toEqual(["editor.footer.set", { source: "prompts", lines: [] }])
+  })
+
+  it.each(["Enter", "Tab", "Alt+Enter", "ArrowUp", "ArrowDown", "Escape"])(
+    "handles %s before the editor reads the result",
+    async (key) => {
+      const cursor = { row: 0, col: 4 }
+      await onBufferChanged(eventCtx({ text: "&rev", cursor }).ctx)
+      const { ctx, emitted } = hookCtx()
+      const payload = { key, buffer: "&rev", cursor, result: {} as Record<string, unknown> }
+      onKey(payload, ctx)
+      expect(payload.result.halt).toBe(true)
+      if (key === "Enter" || key === "Tab" || key === "Alt+Enter") {
+        expect(payload.result.buffer).toBe(
+          key === "Alt+Enter" ? "REVIEW THE PR CAREFULLY" : "&review-pr ",
+        )
+        expect(getFsmState().kind).toBe("closed")
+        expect(emitted.some(([channel]) => channel === "editor.buffer.set")).toBe(false)
+      }
+    },
+  )
+
+  it("drops pending prompt results and passes keys through during history edits", async () => {
+    const cursor = { row: 0, col: 4 }
+    const pending = onBufferChanged(eventCtx({ text: "&rev", cursor }).ctx)
+    const edit = eventCtx({ text: "&rev", cursor, suppressCompletions: true })
+    await onBufferChanged(edit.ctx)
+    await pending
+    expect(getFsmState().kind).toBe("closed")
+    expect(edit.emitted).toContainEqual(["editor.footer.set", { source: "prompts", lines: [] }])
+    await onBufferChanged(eventCtx({ text: "&rev", cursor }).ctx)
+    const payload = { key: "Tab", buffer: "&rev", cursor, result: {}, suppressCompletions: true }
+    await onKey(payload, hookCtx().ctx)
+    expect(payload.result).toEqual({})
+    expect(getFsmState().kind).toBe("closed")
+  })
+
+  it("ignores Enter when a higher priority listener claimed it", async () => {
+    const cursor = { row: 0, col: 4 }
+    await onBufferChanged(eventCtx({ text: "&rev", cursor }).ctx)
+    const { ctx, emitted } = hookCtx()
+    const payload = { key: "Enter", buffer: "&rev", cursor, result: { halt: true } }
+    await onKey(payload, ctx)
+    expect(payload.result).toEqual({ halt: true })
+    expect(emitted).toHaveLength(0)
   })
 
   it("Enter on the open menu inserts the name and halts the key", async () => {

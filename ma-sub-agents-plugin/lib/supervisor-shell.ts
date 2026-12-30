@@ -90,7 +90,7 @@ export interface SupervisorDeps {
   readonly ansi: boolean
   readonly tokenBudget?: number
   readonly maxRows?: number
-  /** Terminal width for the widget. Default: `process.stdout.columns`, else 120. */
+  /** Width in cells for this frame, if supplied by the caller. */
   readonly columns?: number
   /** When set, publish presence rows (lead + fleet) into this mesh directory. */
   readonly presenceDir?: string
@@ -213,12 +213,11 @@ export function runSupervisor(deps: SupervisorDeps): string | null {
     }
   }
 
-  const columns = deps.columns ?? process.stdout.columns
   // The tick logic above uses the real time. The widget text uses the frame
   // time, so its clocks and its blink agree with the other live rows.
   const frameMs = frameNow({ nowMs: deps.frameNowMs }, now.getTime())
   return renderWidget(out.records, {
-    ...(columns ? { columns } : {}),
+    ...(deps.columns !== undefined ? { columns: deps.columns } : {}),
     ansi: deps.ansi,
     tick: deps.tick,
     nowMs: frameMs,

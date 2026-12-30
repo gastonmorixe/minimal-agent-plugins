@@ -461,6 +461,26 @@ describe("renderRoster — agent name in the list", () => {
     expect(out).toContain(`Jerry (d08087c1)`)
   })
 
+  test("display roster reads the live width and reserves room for the frame", () => {
+    const rows = [row({ activity: "x".repeat(200) })]
+    expect(renderRosterDisplay(rows)).toBe(renderRosterDisplay(rows, 94))
+    let columns = 50
+    const tui = {
+      kit: TEST_TERMINAL_KIT,
+      get columns() {
+        return columns
+      },
+    }
+    try {
+      setup({ tui } as UiSetupContext)
+      expect(renderRosterDisplay(rows)).toBe(renderRosterDisplay(rows, 44))
+      columns = 72
+      expect(renderRosterDisplay(rows)).toBe(renderRosterDisplay(rows, 66))
+    } finally {
+      setup({ tui: { kit: TEST_TERMINAL_KIT } } as UiSetupContext)
+    }
+  })
+
   test("display roster aligns columns and never wraps past the width", () => {
     const rows: RosterRow[] = [
       row({ name: "Rachel", short: "a59f47bf", activity: "x".repeat(200) }),

@@ -128,9 +128,11 @@ export type CommandResult =
 /**
  * Runtime context passed to a live-area slot handler (the heartbeat). Mirror of
  * the host's `LiveAreaHandlerContext`, narrowed to what schedule's heartbeat
- * reads: tick, emit, cwd, env, abort.
+ * reads.
  */
 export interface LiveAreaHandlerContext {
+  /** Live width in cells, absent on headless hosts. */
+  readonly tui?: { readonly columns: number }
   /** Absolute path to the plugin's own directory. */
   packageDir: string
   /** The agent's current working directory. */

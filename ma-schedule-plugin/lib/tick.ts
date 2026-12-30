@@ -28,6 +28,8 @@ export interface TickDeps {
    * Default: `now`.
    */
   displayNow?: number
+  /** Width in cells for this frame, if supplied by the caller. */
+  columns?: number
   /** True on the slot's first invocation (resume prune happens once). */
   firstTick: boolean
 }
@@ -64,5 +66,5 @@ export function runTick(deps: TickDeps): string | null {
   // task that is due but not fired yet shows as if it fired: a one-shot shows
   // no countdown, and a cron entry shows its next occurrence. The next tick
   // fires it. This lasts 400 ms at most, so the row keeps the frame time.
-  return formatStatusRow(entries, deps.displayNow ?? now)
+  return formatStatusRow(entries, deps.displayNow ?? now, deps.columns)
 }

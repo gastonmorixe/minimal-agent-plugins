@@ -35,10 +35,16 @@ export function mentionStyleSpans(
   const spans: BufferStyleSpan[] = []
   const re = new RegExp(TOKEN_RE.source, "g")
   let m: RegExpExecArray | null
+  let offset = 0
+  let at = 0
   while ((m = re.exec(text)) !== null) {
     const prefix = m[1] ?? ""
     const body = m[2] ?? ""
-    const at = m.index + prefix.length
+    // Advance once through the text. Editor spans count code points, not UTF-16 units.
+    while (offset < m.index + prefix.length) {
+      offset += text.codePointAt(offset)! > 0xffff ? 2 : 1
+      at++
+    }
     const end = at + 1 + body.length
 
     // Require at least one peer match for the body. Empty body highlights

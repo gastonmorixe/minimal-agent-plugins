@@ -64,7 +64,7 @@ export interface WidgetOptions {
    * of one frame agrees.
    */
   readonly nowMs: number
-  /** Terminal width. Default 80. */
+  /** Width in cells. Without a host width, do not clip the panel. */
   readonly cols?: number
   /**
    * Cells that the host keeps on the footer line (`ctx.footerReservedWidth`).
@@ -471,7 +471,7 @@ export function renderWidget(records: readonly JobRecord[], opts: WidgetOptions)
   if (jobs.length === 0) return null
 
   const live = opts.live ?? defaultLiveConfig()
-  const budget = Math.max(1, (opts.cols ?? 80) - Math.max(1, opts.reserved ?? 1))
+  const budget = Math.max(1, (opts.cols ?? Infinity) - Math.max(1, opts.reserved ?? 1))
   const maxRows = Math.max(2, opts.maxRows ?? MAX_ROWS)
   const rows: Row[] = jobs.map((r) => ({
     r,
