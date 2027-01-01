@@ -79,9 +79,16 @@ describe("manifest", () => {
     expect("enabled" in manifest).toBe(false)
     // startup.rows uses its own handler (handlers/startup-rows.test.ts).
     const all = [...phase1, "startup.rows"]
-    expect(manifest.headless.hooks.map((h) => h.channel)).toEqual(all)
+    // A second tool.didBatch listener (handlers/stop-after-end-run.integration.test.ts).
+    const second = "hooks_stop_after_end_run"
+    const hooks = manifest.headless.hooks.filter((h) => h.id !== second)
+    expect(manifest.headless.hooks.find((h) => h.id === second)).toMatchObject({
+      channel: "tool.didBatch",
+      priority: 0,
+    })
+    expect(hooks.map((h) => h.channel)).toEqual(all)
     expect(manifest.permissions).toEqual(all.map((c) => `hooks:${c}`))
-    for (const h of manifest.headless.hooks.filter((x) => x.channel !== "startup.rows")) {
+    for (const h of hooks.filter((x) => x.channel !== "startup.rows")) {
       expect(h.handler).toEqual({
         type: "module",
         path: "./handlers/dispatch.ts",

@@ -14,7 +14,7 @@
  * @module sub-agents/lib/handler-deps.test
  */
 
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
 
 import type { LiveAreaHandlerContext, TUIContext } from "../lib/host-types.ts"
 
@@ -23,6 +23,8 @@ import {
   serviceDepsFromCtx,
   supervisorDepsFromCtx,
 } from "./handler-deps.ts"
+import type { SupervisorDeps } from "./supervisor-shell.ts"
+import { type SubagentRecord, subagentId } from "./types.ts"
 
 const LEAD = "ba0ad20f-1111-4111-8111-111111111111"
 
@@ -500,27 +502,44 @@ describe("supervisorDepsFromCtx signals (grace phase)", () => {
     expect(supervisorDepsFromCtx(supCtx())?.frameNowMs).toBeUndefined()
   })
 
-  it("terminate sends SIGTERM and kill sends SIGKILL", () => {
+  const A1 = subagentId("A1")
+  const SID = "9c1a4f2e-0b3d-4a6c-8e1f-2d3c4b5a6978"
+  /** Deps whose store knows A1, with no file on the disk. */
+  function depsWithA1(): SupervisorDeps {
     const deps = supervisorDepsFromCtx(supCtx())
-    expect(deps?.terminate).toBeDefined()
-    const calls = withKillSpy(() => {
-      deps?.terminate?.(424_242)
-      deps?.kill(424_242)
-    })
-    expect(calls).toEqual([
-      [424_242, "SIGTERM"],
-      [424_242, "SIGKILL"],
-    ])
+    if (!deps) throw new Error("no supervisor deps")
+    spyOn(deps.store, "get").mockReturnValue({ id: A1, sid: SID } as unknown as SubagentRecord)
+    return deps
+  }
+
+  it("terminate sends SIGTERM and kill sends SIGKILL", () => {
+    const deps = depsWithA1()
+    const ps = spyOn(Bun, "spawnSync").mockReturnValue({
+      stdout: Buffer.from(`ma --session-id ${SID} --prompt x`),
+    } as unknown as ReturnType<typeof Bun.spawnSync>)
+    try {
+      const calls = withKillSpy(() => {
+        deps.terminate?.(424_242, A1)
+        deps.kill(424_242, A1)
+      })
+      // Signal 0 only asks if the process lives.
+      expect(calls.filter(([, sig]) => sig !== 0)).toEqual([
+        [424_242, "SIGTERM"],
+        [424_242, "SIGKILL"],
+      ])
+    } finally {
+      ps.mockRestore()
+    }
   })
 
   it("terminate does not throw when the pid is gone", () => {
-    const deps = supervisorDepsFromCtx(supCtx())
+    const deps = depsWithA1()
     const real = process.kill
     process.kill = (() => {
       throw new Error("ESRCH")
     }) as typeof process.kill
     try {
-      expect(() => deps?.terminate?.(424_242)).not.toThrow()
+      expect(() => deps.terminate?.(424_242, A1)).not.toThrow()
     } finally {
       process.kill = real
     }

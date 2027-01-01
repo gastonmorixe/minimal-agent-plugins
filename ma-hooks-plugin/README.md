@@ -293,9 +293,15 @@ the earliest source wins, so native beats Claude. Plugin copies stay separate.
 1. `turn.willStop` (Claude `Stop` and `SubagentStop`): a deny or
    `decision: "block"` halts with the reason, and the core loop continues the
    turn. The next call has `stopHookActive: true` (Claude `stop_hook_active`).
-2. `session.willStart` (Claude `SessionStart`): context only. A deny or exit 2
+2. A run that a `tool.didBatch` listener ends with `endRun` (a sub-agent that
+   reported its result) has no `turn.willStop`. The plugin runs the same stop
+   hooks one time there (`handlers/stop-after-end-run.ts`). The run is final,
+   so a deny does not continue it. The hooks get 3 s in total, and
+   `lastAssistantText` is empty. The listener has priority 0. Thus the
+   listener that sets `endRun` must have a priority of 1 or more.
+3. `session.willStart` (Claude `SessionStart`): context only. A deny or exit 2
    never blocks.
-3. Claude stdin carries `transcript_path`: `<agent home>/sessions/<sid>.jsonl`
+4. Claude stdin carries `transcript_path`: `<agent home>/sessions/<sid>.jsonl`
    (default `~/.minimal-agent/sessions/<sid>.jsonl`).
 
 ## Open items

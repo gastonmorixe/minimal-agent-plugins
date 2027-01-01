@@ -27,11 +27,23 @@ import { buildPresenceRows, writeLeadPresence } from "./presence.ts"
 import { type ProbeDeps, probeWorker, streamPathFor } from "./spawn.ts"
 import { type SubagentStore } from "./store.ts"
 import { type Effect, supervisorTick, type WorkerProbe } from "./supervisor.ts"
-import { isActive } from "./types.ts"
+import { isActive, type SubagentId } from "./types.ts"
 import { renderWidget } from "./widget.ts"
 
-/** Default flush window (ms) before killing a pid that already wrote its result sentinel. */
-export const SENTINEL_FLUSH_MS = 500
+/**
+ * How long (ms) the process of a finished worker can live before the SIGKILL.
+ * At its end the CLI saves a login refresh that still runs, for 25 s at most
+ * (`CREDENTIAL_REFRESH_END_WAIT_MS` in core). A kill in that time loses the
+ * login, which the worker shares with its lead.
+ */
+export const FINISHED_EXIT_WAIT_MS = 30_000
+
+/** The `stop` reasons of `supervisorTick` for a worker whose run ended by itself. */
+const FINISHED_REASONS: ReadonlySet<string> = new Set([
+  "result sentinel written",
+  "run finished",
+  "grace: run ended",
+])
 
 /**
  * Wrap a synchronous `kill` into a delayed stopper that gives a completed
@@ -60,20 +72,20 @@ export interface SupervisorDeps {
   /** Emit on the plugin bus (the heartbeat passes `ctx.emit`). */
   readonly emit: (channel: string, payload?: unknown) => void
   /** Kill a pid (SIGKILL: the grace ended, or the worker already reported). */
-  readonly kill: (pid: number) => void
+  readonly kill: (pid: number, id: SubagentId) => void
   /**
-   * Optional graceful/delayed stopper used only when `reason === "result sentinel written"`,
-   * letting the finished worker flush before SIGKILL. Falls back to `kill` when omitted.
+   * Stop the process of a finished worker: SIGKILL only when it still lives
+   * after `delayMs` ({@link FINISHED_EXIT_WAIT_MS}). It must return at once, so
+   * the tick does not wait. Falls back to `kill` when omitted. A limit (token
+   * budget, grace end) always uses `kill`.
    */
-  readonly stopAfterFlush?: (pid: number, delayMs: number) => void
-  /** Flush delay (ms) passed to {@link stopAfterFlush}. Default {@link SENTINEL_FLUSH_MS}. */
-  readonly sentinelFlushMs?: number
+  readonly stopAfterFlush?: (pid: number, delayMs: number, id: SubagentId) => void
   /**
    * Send SIGTERM to a pid at a limit, so the worker can report before the
    * grace ends. Optional: without it, no SIGTERM goes out, and the SIGKILL at
    * the grace end still reaps the worker.
    */
-  readonly terminate?: (pid: number) => void
+  readonly terminate?: (pid: number, id: SubagentId) => void
   /** Where child `.result.json` sentinels live. */
   readonly sessionsDir: string
   readonly leadSid: string
@@ -250,10 +262,10 @@ function runEffect(e: Effect, deps: SupervisorDeps): void {
       break
     case "stop":
       try {
-        if (e.reason === "result sentinel written" && deps.stopAfterFlush) {
-          deps.stopAfterFlush(e.pid, deps.sentinelFlushMs ?? SENTINEL_FLUSH_MS)
+        if (FINISHED_REASONS.has(e.reason) && deps.stopAfterFlush) {
+          deps.stopAfterFlush(e.pid, FINISHED_EXIT_WAIT_MS, e.id)
         } else {
-          deps.kill(e.pid)
+          deps.kill(e.pid, e.id)
         }
       } catch {
         // pid already gone — the next tick reaps it.
@@ -262,7 +274,7 @@ function runEffect(e: Effect, deps: SupervisorDeps): void {
     case "signal":
       // The reducer emits this once per worker (the `grace` marker latches it).
       try {
-        deps.terminate?.(e.pid)
+        deps.terminate?.(e.pid, e.id)
       } catch {
         // pid already gone — the next tick reaps it.
       }

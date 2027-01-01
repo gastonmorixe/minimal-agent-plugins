@@ -122,17 +122,21 @@ export class RunnerRegistry {
   /** Install the shared parent-exit fan-out once. */
   private ensureParentExitHook(): void {
     if (this.unsubscribeParentExit) return
-    this.unsubscribeParentExit = this.deps.onParentExit(() => {
-      // Graceful harness exit: close every pipe so each runner sees EOF and
-      // tears its job down promptly (rather than waiting on its own poll).
-      for (const live of this.runners.values()) {
-        try {
-          live.handle.closeStdin()
-        } catch {
-          // ignore
-        }
+    this.unsubscribeParentExit = this.deps.onParentExit(() => this.closePipes())
+  }
+
+  /**
+   * The session or the harness ends: close every pipe, so each runner sees EOF
+   * and stops its job promptly (rather than waiting on its own poll).
+   */
+  closePipes(): void {
+    for (const live of this.runners.values()) {
+      try {
+        live.handle.closeStdin()
+      } catch {
+        // ignore
       }
-    })
+    }
   }
 
   /** Drop the parent-exit hook when no runners remain (keeps listeners flat). */

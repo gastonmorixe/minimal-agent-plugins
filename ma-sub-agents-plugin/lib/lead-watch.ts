@@ -18,6 +18,9 @@
  * `process.ppid` is a live getter since Bun PR #29171, so case 2 sees the
  * reparent (https://github.com/oven-sh/bun/pull/29171).
  *
+ * A finished worker that still saves a login exits after the save
+ * (`login-save.ts`, given as `stay`).
+ *
  * The lead's own `agent.willStop` SIGKILL path is untouched: this watch only
  * adds a second, worker-side way out.
  *
@@ -94,13 +97,15 @@ export interface LeadWatchDeps {
   readonly isAlive: (pid: number) => boolean
   readonly ppid: () => number
   readonly exit: (code: number) => void
+  /** With the lead gone: true delays the exit to a later tick. It must have a limit. */
+  readonly stay: () => boolean
 }
 
 /** A running watch. */
 export interface LeadWatchHandle {
   readonly leadPid: number
   readonly intervalMs: number
-  /** Run one check now. Calls `exit` when the verdict is not `alive`. */
+  /** Run one check now. Calls `exit` when the verdict is not `alive`, unless `stay`. */
   readonly tick: () => LeadVerdict
   /** Stop the timer. */
   readonly stop: () => void
@@ -110,6 +115,7 @@ const realDeps: LeadWatchDeps = {
   isAlive: isPidAlive,
   ppid: () => process.ppid,
   exit: (code) => process.exit(code),
+  stay: () => false,
 }
 
 /** Start a watch on its own unref'd interval. */
@@ -121,7 +127,7 @@ export function startLeadWatch(
   const d: LeadWatchDeps = { ...realDeps, ...deps }
   const tick = (): LeadVerdict => {
     const verdict = decideLeadWatch({ leadPid, ppid: d.ppid(), leadAlive: d.isAlive(leadPid) })
-    if (verdict !== "alive") d.exit(LEAD_GONE_EXIT_CODE)
+    if (verdict !== "alive" && !d.stay()) d.exit(LEAD_GONE_EXIT_CODE)
     return verdict
   }
   const timer = setInterval(tick, intervalMs)

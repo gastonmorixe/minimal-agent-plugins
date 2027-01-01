@@ -172,6 +172,17 @@
           "export": "default"
         },
         "priority": 50
+      },
+      {
+        "id": "hooks_stop_after_end_run",
+        "channel": "tool.didBatch",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/stop-after-end-run.ts",
+          "export": "default"
+        },
+        "priority": 0,
+        "timeoutMs": 5000
       }
     ]
   }

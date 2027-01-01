@@ -491,6 +491,11 @@ function trackSubprocess(proc: BunSubprocess): void {
   }
 }
 
+/** True when this process spawned `pid`. */
+export function isTracked(pid: number): boolean {
+  return trackedSubprocesses.has(pid)
+}
+
 /** True when `pid` was spawned by this process and its exit is already confirmed. */
 export function isTrackedExited(pid: number): boolean {
   const entry = trackedSubprocesses.get(pid)
@@ -520,14 +525,14 @@ function sendSigkill(pid: number, proc?: BunSubprocess): void {
 
 /**
  * Wait up to `graceMs` for a tracked subprocess to exit before sending `SIGKILL`.
- * Falls back to `process.kill(pid, "SIGKILL")` when `pid` is not tracked.
- * Never signals a pid whose exit is already confirmed.
+ * Never signals a pid whose exit is already confirmed, or a pid that is not
+ * tracked: see `waitForOldProcess` for the worker of an earlier lead process.
  */
 export async function waitExitOrKill(pid: number, graceMs: number): Promise<void> {
-  if (isTrackedExited(pid)) return
   const entry = trackedSubprocesses.get(pid)
-  if (!entry?.proc.exited) {
-    sendSigkill(pid, entry?.proc)
+  if (!entry || isTrackedExited(pid)) return
+  if (!entry.proc.exited) {
+    sendSigkill(pid, entry.proc)
     return
   }
   let exited = false

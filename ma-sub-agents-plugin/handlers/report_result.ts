@@ -20,6 +20,7 @@ import { dirname } from "node:path"
 
 import { readBudgetEnv } from "../lib/budget-warning.ts"
 import type { ToolAvailability, TUIContext, TUIResult } from "../lib/host-types.ts"
+import { startLoginSave } from "../lib/login-save.ts"
 import {
   formatMailboxPush,
   formatMailLines,
@@ -38,6 +39,7 @@ import {
   serializeDigest,
   type UnappliedMail,
 } from "../lib/report.ts"
+import { markReported } from "../lib/reported.ts"
 import { ENV_EXPECT_ARTIFACTS, ENV_RESULT_PATH } from "../lib/spawn.ts"
 import { ENV_ID, ENV_LEAD } from "../lib/spawn-plan.ts"
 
@@ -366,6 +368,10 @@ export default async function reportResult(ctx: TUIContext): Promise<TUIResult> 
       is_error: true,
     }
   }
+
+  // From here the worker does no more work (see `lib/reported.ts`).
+  markReported(resultPath)
+  startLoginSave(ctx.env)
 
   const writtenNote = written.length > 0 ? ` Wrote ${written.length} required file(s).` : ""
   const artifactNote = artifacts.length > 0 ? ` Recorded ${artifacts.length} artifact path(s).` : ""

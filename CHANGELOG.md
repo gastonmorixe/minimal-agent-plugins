@@ -6,6 +6,56 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Fixed
+
+- `19:10:30 -0500` **`LockStatus clear-stale` keeps each lock that can still have an owner**
+  (`ma-file-lock-plugin`). Before, it removed each lock older than 5 minutes, each empty
+  or damaged lock and each lock that it could not read. Now a lock of a live process on this
+  computer stays at any age, if the lock has the start time of the process. A recent
+  incomplete lock shows as `in progress`, and a lock that cannot be read as `unreadable`.
+  The two stay. `clear` gives a WARNING in more cases, for example for a lock of a different
+  computer. Install this together with the core of the same release: an old `clear-stale`
+  can delete a lock that is in use. Restart old sessions after the update.
+- `19:10:30 -0500` **`LockStatus` no longer deletes your files that end in `.locked`**
+  (`ma-file-lock-plugin`). Before, `clear-stale` deleted a file such as `notes.locked`, and
+  `clear` did not check the content. Now the two keep each file that is not exactly a lock
+  record of minimal-agent or the cut start of one. This includes a lock of a different
+  harness, a symbolic link and a file with no read permission. `list` shows such a file as
+  `not a lock` or `unreadable`. `clear-stale` also keeps an old empty file and shows it as
+  `empty`. Only an explicit `clear` for that one file removes an empty file, at any age.
+- `19:10:30 -0500` **A refused `Edit` starts with its reason and a next step**
+  (`ma-core-tools-plugin`). For example: `[stale] Read the file again. Reconsider the edit.`
+  The codes in these texts are `missing_read`, `stale`, `absent`, `ambiguous`, `no_op` and
+  `invalid_input`. A program that compares the old text must change. The codes `no_op` and
+  `invalid_input` need the core of the same release.
+- `19:10:30 -0500` **The refusal texts of `Edit`, `Write` and `Read` name a step that can work**
+  (`ma-core-tools-plugin`, `ma-turn-recovery-plugin`). Before, some texts asked for a Read
+  that could not help. Now a text tells the model what to do when the file does not exist,
+  when Read cannot make a record for it, when a similar name is in use, and when the file has
+  CRLF line breaks. For a file that Edit and Write cannot change, the text says to ask the user.
+  The lock errors of `Edit` have the codes `lock_timeout`, `lock_error`, `lock_lost` and
+  `lock_aborted`. The text for a file above the Read limit names Grep and Bash, because
+  offset and limit fail there too. Most of these texts need the core of the same release.
+- **An Antigravity login refresh has 20 s, not 10 s** (`ma-llm-antigravity-plugin`). A slow
+  reply of the login server no longer ends the refresh early. Esc ends the wait of the turn,
+  and the refresh continues. The error for a damaged token reply shows only its status and
+  length, because a cut reply can hold a token.
+- **A finished sub-agent saves its refreshed login before it ends**
+  (`ma-sub-agents-plugin`). Before, the lead killed it 0.5 s after its report, or at once
+  when the lead ended, and a login refresh that still ran could be lost. Now it has 30 s
+  at most. After its report it starts no more tools or model requests, and a continue
+  waits until the old process has ended. It needs a core with `endRun`.
+- **A lead never kills a different process that got the pid of an old worker**
+  (`ma-sub-agents-plugin`). After a lead restart, each signal now checks the command line of
+  the process first. `SubAgentsStopAgent` gives an error when it cannot identify the process.
+- **The stop hooks of the user run after a sub-agent report**
+  (`ma-hooks-plugin`). `Stop` and `SubagentStop` run one time, for 3 s at most. The report
+  is final, so a hook cannot refuse that stop. They do not run when a `PostToolBatch` hook
+  blocks.
+- **Background jobs stop when the session ends, not when the process ends**
+  (`ma-background-plugin`). A job of a finished sub-agent no longer writes files while the
+  process saves a login.
+
 ## [0.1.4] - 2026-12-28
 
 ### Added

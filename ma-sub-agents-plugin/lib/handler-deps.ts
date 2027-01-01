@@ -13,6 +13,7 @@ import type { LiveAreaHandlerContext, TUIContext } from "../lib/host-types.ts"
 
 import { ENV_SUBAGENT_UNCLAMPED_TOOLS, inheritEnabled } from "./inherit-summary.ts"
 import { resolveDefinition } from "./library.ts"
+import { signalWorker, waitForOldProcess } from "./old-process.ts"
 import { presenceDir } from "./presence.ts"
 import { type PromptRender } from "./prompts.ts"
 import {
@@ -28,17 +29,11 @@ import {
   resolveTokenBudget,
 } from "./runtime.ts"
 import { type ServiceDeps } from "./service.ts"
-import {
-  isTrackedExited,
-  type ProbeDeps,
-  realProbeDeps,
-  realSpawnDeps,
-  waitExitOrKill,
-} from "./spawn.ts"
+import { isTracked, type ProbeDeps, realProbeDeps, realSpawnDeps, waitExitOrKill } from "./spawn.ts"
 import { ENV_LEAD } from "./spawn-plan.ts"
 import { SubagentStore } from "./store.ts"
 import { type SupervisorDeps } from "./supervisor-shell.ts"
-import { sessionId } from "./types.ts"
+import { type SubagentId, sessionId } from "./types.ts"
 
 /**
  * Resolve the default worker model, model/provider-AGNOSTICALLY.
@@ -273,6 +268,7 @@ export function serviceDepsFromCtx(ctx: TUIContext): ServiceDeps | null {
     defaultModel,
     newSid: () => randomUUID(),
     now: () => new Date(),
+    signal: ctx.abort,
     renderPrompt,
     resolveDefinition: (name) => resolveDefinition(name, renderPrompt),
     ...(recommendForRole ? { recommendForRole } : {}),
@@ -348,35 +344,34 @@ export function supervisorDepsFromCtx(ctx: LiveAreaHandlerContext): SupervisorDe
   if (!leadSid) return null
   const sessionsDir = resolveSessionsDir(ctx.env)
   const columns = ctx.tui?.columns
+  const store = new SubagentStore(leadSid, { dir: sessionsDir })
+  const signal = (pid: number, id: SubagentId, sig: "SIGTERM" | "SIGKILL"): void => {
+    const sid = store.get(id)?.sid
+    if (sid) signalWorker(pid, sid, sig)
+  }
   return {
     ...(columns !== undefined ? { columns } : {}),
-    store: new SubagentStore(leadSid, { dir: sessionsDir }),
+    store,
     probeDeps: cachedProbeDepsFor(sessionsDir, leadSid),
     emit: (channel, payload) => ctx.emit?.(channel, payload),
     // SIGKILL (not SIGTERM): a worker that has used Fetch may have installed
     // signal listeners that swallow SIGTERM. SIGKILL always reaps the bun
     // process; its detached obscura-worker then exits on stdin EOF.
-    kill: (pid) => {
-      if (isTrackedExited(pid)) return
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {
-        // already gone
+    kill: (pid, id) => signal(pid, id, "SIGKILL"),
+    stopAfterFlush: (pid, delayMs, id) => {
+      if (isTracked(pid)) {
+        void waitExitOrKill(pid, delayMs)
+        return
       }
-    },
-    stopAfterFlush: (pid, delayMs) => {
-      void waitExitOrKill(pid, delayMs)
+      // An earlier process of this lead started the worker. The pid can belong
+      // to a different process now, so this wait checks the command line.
+      const sid = store.get(id)?.sid
+      if (sid) void waitForOldProcess(pid, sid, { limitMs: delayMs })
     },
     // SIGTERM at a limit: the worker runs one final turn that calls
     // ReportResult, then exits. The SIGKILL above is the fallback at the grace
     // end (DEFAULT_GRACE_SEC), because the worker can swallow SIGTERM.
-    terminate: (pid) => {
-      try {
-        process.kill(pid, "SIGTERM")
-      } catch {
-        // already gone
-      }
-    },
+    terminate: (pid, id) => signal(pid, id, "SIGTERM"),
     sessionsDir,
     leadSid,
     // Real time for the tick logic, the mail and the presence writes.

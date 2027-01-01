@@ -21,6 +21,7 @@ import {
 import { readMesh } from "./presence.ts"
 import { type ProbeDeps } from "./spawn.ts"
 import { SubagentStore } from "./store.ts"
+import { parseStream } from "./stream.ts"
 import { DEFAULT_GRACE_SEC } from "./supervisor.ts"
 import { runSupervisor, type SupervisorDeps } from "./supervisor-shell.ts"
 import { type ResultDigest, type SubagentRecord, sessionId, subagentId } from "./types.ts"
@@ -282,6 +283,90 @@ describe("runSupervisor", () => {
     if (st?.kind === "failed") expect(st.error).toBe("timed out (budget deadline exceeded)")
     expect(late.killed).toEqual([4242])
     expect(terminated).toEqual([4242])
+  })
+
+  describe("the process end of a finished worker", () => {
+    const line = (body: string): string => `{${body},"sessionId":"s","seq":1,"ts":1}\n`
+    const ENDED = parseStream(
+      line('"type":"result","text":"Answer.","outcome":"completed","durationMs":5'),
+    )
+
+    /** One tick with worker A1 (pid 4242, alive) and what the shell did to its pid. */
+    function tick(probe: Partial<ProbeDeps>, rec: Partial<SubagentRecord> = {}) {
+      const store = new SubagentStore(LEAD, { dir })
+      store.upsert({ ...running("A1", 4242), ...rec })
+      const waits: [number, number][] = []
+      const deps = makeDeps(
+        store,
+        { pidAlive: () => true, readResult: () => undefined, ...probe },
+        { stopAfterFlush: (pid, ms) => waits.push([pid, ms]) },
+      )
+      runSupervisor(deps)
+      return { store, deps, waits, status: store.get("A1")?.status.kind }
+    }
+
+    it("a finished run is done at once, and its process gets 30 s to end", () => {
+      const { deps, waits, status } = tick({
+        readStream: () => ENDED,
+        readFinalText: () => "Answer.",
+      })
+      expect(status).toBe("done")
+      expect(deps.killed).toEqual([])
+      expect(waits).toEqual([[4242, 30_000]])
+      expect(deps.emitted.map((e) => e.channel)).toContain("subagent.didExit")
+    })
+
+    it("a reported result is done at once, and its process gets 30 s to end", () => {
+      const { deps, waits, status } = tick({ readResult: () => RESULT })
+      expect(status).toBe("done")
+      expect(deps.killed).toEqual([])
+      expect(waits).toEqual([[4242, 30_000]])
+    })
+
+    it("the next tick does not wait again and does not kill", () => {
+      const first = tick({ readResult: () => RESULT })
+      runSupervisor(first.deps)
+      expect(first.waits).toHaveLength(1)
+      expect(first.deps.killed).toEqual([])
+    })
+
+    it("a token budget keeps the kill at once", () => {
+      const spent = parseStream(
+        line(
+          '"type":"turn_completed","turn":1,"stopReason":"tool_use","usage":{"inputTokens":5,"outputTokens":50}',
+        ),
+      )
+      const { deps, waits, status } = tick(
+        { readStream: () => spent },
+        { budget: { maxTokens: 10 } },
+      )
+      expect(status).toBe("failed")
+      expect(deps.killed).toEqual([4242])
+      expect(waits).toEqual([])
+    })
+
+    it("a wrap-up that ended with no report also gets 30 s to end", () => {
+      const r = running("A1", 4242)
+      if (r.status.kind !== "running") throw new Error("expected running status")
+      const grace = { until: "2026-05-30T12:00:30.000Z", error: "timed out" }
+      const { deps, waits, status } = tick(
+        { readStream: () => ENDED },
+        { status: { ...r.status, grace } },
+      )
+      expect(status).toBe("failed")
+      expect(deps.killed).toEqual([])
+      expect(waits).toEqual([[4242, 30_000]])
+    })
+
+    it("the end of a deadline grace keeps the kill at once", () => {
+      const r = running("A1", 4242)
+      if (r.status.kind !== "running") throw new Error("expected running status")
+      const grace = { until: "2026-05-30T11:59:59.000Z", error: "timed out" }
+      const { deps, waits, status } = tick({}, { status: { ...r.status, grace } })
+      expect(status).toBe("failed")
+      expect(deps.killed).toEqual([4242])
+      expect(waits).toEqual([])
+    })
   })
 
   it("a worker that reports in the grace ends done, with no SIGKILL for the deadline", () => {

@@ -88,6 +88,14 @@ describe("sub-agents manifest contract", () => {
     expect(MANIFEST.permissions).toContain("hooks:agent.didStart")
   })
 
+  it("registers the two hooks that end the work of a worker after its report", () => {
+    const ids = MANIFEST.hooks?.map((h) => [h.channel, h.id])
+    expect(ids).toContainEqual(["tool.willInvoke", "deny_after_report"])
+    expect(ids).toContainEqual(["tool.didBatch", "end_after_report"])
+    expect(MANIFEST.permissions).toContain("hooks:tool.willInvoke")
+    expect(MANIFEST.permissions).toContain("hooks:tool.didBatch")
+  })
+
   it("has no system-prompt block: the delegation rules are in the SpawnAgent schema", () => {
     expect(existsSync(join(import.meta.dir, "PROMPT.md"))).toBe(false)
     const raw = JSON.parse(readFileSync(join(import.meta.dir, "manifest.json"), "utf-8")) as {

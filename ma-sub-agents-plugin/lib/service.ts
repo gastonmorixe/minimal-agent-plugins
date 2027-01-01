@@ -21,8 +21,10 @@ import {
   parseSubagentUnclampedToolsEnv,
   stripProviderSpecific,
 } from "./inherit-summary.ts"
+import { loginSavePid } from "./login-save.ts"
 import { initReaderCursor, mailboxPathFor } from "./mailbox.ts"
 import { clampMode } from "./mode-clamp.ts"
+import { waitForOldProcess } from "./old-process.ts"
 import { profilePathFor, writeStartupProfile } from "./profile-io.ts"
 import { type PromptRender, renderResultProtocol } from "./prompts.ts"
 import {
@@ -170,6 +172,8 @@ export interface ServiceDeps {
   /** Mint a fresh child session id (uuid). Injected for determinism in tests. */
   readonly newSid: () => string
   readonly now: () => Date
+  /** The abort of the tool call. It ends the wait of {@link resumeAgent} for the old process. */
+  readonly signal?: AbortSignal
   /** Render a prompt file of this plugin (from `ctx.prompts.render`). */
   readonly renderPrompt: PromptRender
   /** Resolve a named definition, or undefined. Injected (library discovery). */
@@ -675,13 +679,26 @@ function withoutLastPid(rec: SubagentRecord): SubagentRecord {
   return rest
 }
 
+/**
+ * The record after a signal to `pid`. A process that could not be identified can
+ * still live: the record keeps its pid, so a continue waits for its end.
+ */
+function afterSignal(
+  rec: SubagentRecord,
+  pid: number | undefined,
+  result: unknown,
+): SubagentRecord {
+  return result === "unknown" && pid !== undefined ? { ...rec, lastPid: pid } : withoutLastPid(rec)
+}
+
 /** Mark a worker stopped + signal its pid (idempotent on an already-terminal worker). */
 export function stopAgent(
   id: string,
   reason: string | undefined,
   deps: {
     store: SubagentStore
-    kill: (pid: number) => void
+    /** The result `"unknown"` (see `signalWorker`) keeps the pid in the record. */
+    kill: (pid: number, rec: SubagentRecord) => unknown
     now: () => Date
     emit?: (channel: string, payload?: unknown) => void
   },
@@ -689,16 +706,17 @@ export function stopAgent(
   const rec = deps.store.get(id)
   if (!rec) return err(`unknown sub-agent ${id}`)
   const pid = rec.status.kind === "running" ? rec.status.pid : rec.lastPid
+  let result: unknown
   if (typeof pid === "number" && pid > 0) {
     try {
-      deps.kill(pid)
+      result = deps.kill(pid, rec)
     } catch {
       // pid already gone — fall through
     }
   }
   if (rec.status.kind !== "running" && rec.status.kind !== "queued") {
     if (rec.lastPid !== undefined) {
-      const cleaned = withoutLastPid(rec)
+      const cleaned = afterSignal(rec, pid, result)
       deps.store.upsert(cleaned)
       return ok(cleaned)
     }
@@ -712,7 +730,7 @@ export function stopAgent(
     ...runningSpend(rec.status),
   }
   const stopped: SubagentRecord = {
-    ...withoutLastPid(rec),
+    ...afterSignal(rec, pid, result),
     status: stoppedStatus,
   }
   deps.store.upsert(stopped)
@@ -728,15 +746,21 @@ export function stopAgent(
  * Running/queued records are marked stopped and emit terminal effects (such as
  * linked task cancellation). Terminal records (especially `done` after
  * ReportResult) KEEP their status, reap `lastPid` once, and clear `lastPid` so
- * a recycled OS pid is never signaled later. Returns how many pids were signaled.
+ * a recycled OS pid is never signaled later. A worker that saves a login
+ * (`savesLogin`) is not signaled: its work ended, and it ends by itself after
+ * the save. When this lead did not see that end yet, the record stays
+ * `running`, so the next process of this lead reads the result.
+ * Returns how many pids were signaled.
  */
 export function stopAllAgents(
   reason: string,
   deps: {
     store: SubagentStore
-    kill: (pid: number) => void
+    /** The result `"unknown"` (see `signalWorker`) keeps the pid in the record. */
+    kill: (pid: number, rec: SubagentRecord) => unknown
     now: () => Date
     emit?: (channel: string, payload?: unknown) => void
+    savesLogin?: (rec: SubagentRecord, pid: number) => boolean
   },
 ): number {
   let signaled = 0
@@ -747,9 +771,16 @@ export function stopAllAgents(
   const next: SubagentRecord[] = []
   for (const rec of all) {
     const pid = rec.status.kind === "running" ? rec.status.pid : rec.lastPid
-    if (typeof pid === "number" && pid > 0) {
+    const hasPid = typeof pid === "number" && pid > 0
+    const spare = hasPid && deps.savesLogin?.(rec, pid) === true
+    if (spare && isActive(rec.status)) {
+      next.push(rec)
+      continue
+    }
+    let result: unknown
+    if (hasPid && !spare) {
       try {
-        deps.kill(pid)
+        result = deps.kill(pid, rec)
         signaled++
       } catch {
         // already gone
@@ -757,7 +788,7 @@ export function stopAllAgents(
     }
     if (!isActive(rec.status)) {
       if (rec.lastPid !== undefined) {
-        next.push(withoutLastPid(rec))
+        next.push(afterSignal(rec, pid, result))
         dirty = true
       } else {
         next.push(rec)
@@ -772,7 +803,7 @@ export function stopAllAgents(
       ...runningSpend(rec.status),
     }
     const stopped: SubagentRecord = {
-      ...withoutLastPid(rec),
+      ...afterSignal(rec, pid, result),
       status: stoppedStatus,
     }
     next.push(stopped)
@@ -784,24 +815,47 @@ export function stopAllAgents(
   return signaled
 }
 
+/** The record of a sub-agent that a continue can start again, or the reason why not. */
+function resumableRecord(id: string, store: SubagentStore): Result<SubagentRecord> {
+  const rec = store.get(id)
+  if (!rec) return err(`unknown sub-agent ${id}`)
+  if (isActive(rec.status)) {
+    return err(`sub-agent ${id} is already running. Post a message to it instead.`)
+  }
+  return ok(rec)
+}
+
 /**
  * Resume a terminal sub-agent (`done`, `incomplete`, `failed`, or `stopped`)
  * with a follow-up prompt. It resumes its own session in place
  * (`--resume-same-sid <childSid>`), so the continue keeps the history. The old
  * stream file moves aside first, so the new run gets a new stream.
+ *
+ * The process of a finished worker can still live, to save a login. It has the
+ * same session, result and control files, so the new run starts after its end.
  */
 export async function resumeAgent(
   id: string,
   followUp: string,
   deps: ServiceDeps,
 ): Promise<Result<SubagentRecord>> {
-  const rec = deps.store.get(id)
-  if (!rec) return err(`unknown sub-agent ${id}`)
-  if (isActive(rec.status)) {
-    return err(`sub-agent ${id} is already running. Post a message to it instead.`)
-  }
+  const old = resumableRecord(id, deps.store)
+  if (!old.ok) return old
   const text = followUp.trim()
   if (text.length === 0) return err("follow-up message is empty")
+
+  // The end of a lead clears `lastPid`, but not the marker of a worker that it did not kill.
+  const oldPid = old.value.lastPid ?? loginSavePid(deps.sessionsDir, old.value.sid)
+  if (oldPid !== undefined) {
+    const end = await waitForOldProcess(oldPid, old.value.sid, { signal: deps.signal })
+    if (end === "aborted") return err(`The continue of ${id} was stopped. ${id} did not start.`)
+    if (end === "alive") return err(`${id} is still ending. It did not start again. Try again.`)
+  }
+  // Read it again: a different continue can have started it during the wait.
+  // There is no more wait from here to the launch.
+  const current = resumableRecord(id, deps.store)
+  if (!current.ok) return current
+  const rec = current.value
 
   const childDepth = deps.depth + 1
   const { active, total } = counts(deps.store.all())
