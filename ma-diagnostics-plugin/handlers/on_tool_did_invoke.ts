@@ -18,7 +18,7 @@
  * @module plugins/diagnostics/handlers/on_tool_did_invoke
  */
 import { existsSync, readFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 import type { PluginLogger } from "@minimal-agent/core/plugin-api/types/plugin"
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
@@ -176,12 +176,16 @@ export default async function onToolDidInvoke(
   try {
     if (!payload || !payload.ok) return
     if (!FILE_MUTATING_TOOLS.has(payload.tool)) return
-    const filePath =
+    const givenPath =
       payload.filePath ??
       (typeof payload.input?.file_path === "string"
         ? (payload.input.file_path as string)
         : undefined)
-    if (!filePath || !existsSync(filePath)) return
+    if (!givenPath) return
+    // Edit and Write also accept a path relative to the process cwd. The tools
+    // start in the project root, where a relative root or binary is not found.
+    const filePath = resolve(givenPath)
+    if (!existsSync(filePath)) return
 
     const fallbackRoot = ctx.cwd || payload.cwd || process.cwd()
 

@@ -82,6 +82,9 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   window. OSC 2 changed only the window in iTerm2. The plugin now needs the permission
   `ui:osc:0` and the CLI of the same release: with an older CLI, the title does not change.
   The new CLI also keeps `working` in the tab after a `cd` of the agent.
+- `16:55:00 -0500` **TypeScript checks also run after an edit with a relative path**
+  (`ma-diagnostics-plugin`). Before, `tsc` could not start for a path such as
+  `worktrees/x/a.ts`. After some edits, the checks were off for that project.
 - `23:25:00 -0500` **A cut reply does not make title requests all day** (`ma-title-plugin`).
   The new core gives an error when an Anthropic, Chat or Antigravity server closes a reply
   before its end. The plugin read that error as a network fault and tried again with no

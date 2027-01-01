@@ -4,7 +4,7 @@
  * and `createPluginLogger`.
  */
 import { writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 import { afterAll, afterEach, describe, expect, it } from "bun:test"
 
@@ -22,7 +22,7 @@ import {
   waitFor,
 } from "../__fixtures__/lsp-harness.ts"
 
-import onToolDidInvoke from "./on_tool_did_invoke.ts"
+import onToolDidInvoke, { getActivePersistentProvidersDetailed } from "./on_tool_did_invoke.ts"
 
 const projects: FakeProject[] = []
 function project(options: FakeServerOptions): FakeProject {
@@ -129,4 +129,22 @@ describe("on_tool_did_invoke logging", () => {
     expect(payload.notes).toEqual([])
     expect(payload.findings).toEqual([])
   }, 40_000)
+})
+
+// Last: the handler reads its config one time, and the test above sets it.
+describe("on_tool_did_invoke file path", () => {
+  it("starts the server for a relative path, the same as for an absolute path", async () => {
+    const p = project({})
+    const { hooks, events } = hostHook("relative")
+    const payload = editPayload(p)
+    payload.filePath = relative(process.cwd(), p.file)
+    payload.input = { file_path: payload.filePath }
+    await hooks.emitChain("tool.didInvoke", payload)
+    expect(p.pids().map(alive)).toEqual([true])
+    expect(getActivePersistentProvidersDetailed()).toContainEqual({ id: "tsc", root: p.root })
+    // The absolute path uses the same server.
+    await hooks.emitChain("tool.didInvoke", editPayload(p))
+    expect(p.pids()).toHaveLength(1)
+    expect(events).toEqual([])
+  })
 })
