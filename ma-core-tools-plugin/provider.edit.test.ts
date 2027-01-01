@@ -87,6 +87,36 @@ describe("Edit recovery at the plugin entry", () => {
       `Write error: No current Read record for ${path}. Read the file first. Then call Write again.`,
     ],
     [
+      "Write when Read did not show some lines",
+      "tool_text.Write.not_read",
+      { path, state: "partial", unread: "6-5000" },
+      `Write error: Write replaces the full file, but you did not read all of it. Not read: lines 6 to 5000. Call Read with offset=5 and continue until you have read all of them. Then call Write again. For a small change, or if Read does not show these lines in full, use Edit. File: ${path}`,
+    ],
+    [
+      "Write when Read did not show one line",
+      "tool_text.Write.not_read",
+      { path, state: "partial", unread: "15" },
+      `Write error: Write replaces the full file, but you did not read all of it. Not read: line 15. Call Read with offset=14 and continue until you have read all of them. Then call Write again. For a small change, or if Read does not show these lines in full, use Edit. File: ${path}`,
+    ],
+    [
+      "Write when Read did not show many ranges",
+      "tool_text.Write.not_read",
+      { path, state: "partial", unread: "1-2,4,6-7,9,11", more: 3 },
+      `Write error: Write replaces the full file, but you did not read all of it. Not read: lines 1 to 2, 4, 6 to 7, 9, 11 and 3 more ranges. Call Read with offset=0 and continue until you have read all of them. Then call Write again. For a small change, or if Read does not show these lines in full, use Edit. File: ${path}`,
+    ],
+    [
+      "Write in the same answer as its Read",
+      "tool_text.Write.not_read",
+      { path, state: "same_answer" },
+      `Write error: Write replaces the full file, but you sent this Write before you saw the result of Read. Examine that result first. If the change is still correct, call Write again. File: ${path}`,
+    ],
+    [
+      "Write when Read cannot show a line",
+      "tool_text.Write.not_read",
+      { path, state: "cut", unread: "2" },
+      `Write error: Write replaces the full file, but Read cannot show all of it. Do not read it again. Use Edit to change the file. Not shown in full: line 2. File: ${path}`,
+    ],
+    [
       "Edit with LF text on a CRLF file",
       "tool_text.Edit.not_found",
       { path, crlf: true },

@@ -47,9 +47,9 @@ const PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     limit: "The number of lines to read.",
   },
   Write: {
-    file_path: "The full path of the file to write.",
-    content: "The text to write to the file. You can also use the alias `contents`.",
-    contents: "An alias for `content`. If `content` has a value, the tool ignores this alias.",
+    file_path: "The full path.",
+    content: "The text to write. Alias: `contents`.",
+    contents: "An alias for `content`. Ignored if `content` has a value.",
   },
   Edit: {
     file_path: "The full path.",

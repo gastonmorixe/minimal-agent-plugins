@@ -3,6 +3,15 @@
 Owns the model-facing text of the 8 built-in tools (Bash, Read, Write, Edit, Glob, Grep,
 FilesStats, Mode). Core keeps the tool code and the input schemas. The plugin is `required`.
 
+## Before replacing a file
+
+`Write` replaces the whole file. With file tracking, a partial `Read` is not enough.
+Read the missing lines of the same file version with `offset` and `limit`. Wait for
+those results before calling `Write` again. A new file needs no `Read`.
+
+For a small change, read the relevant lines and use `Edit` with the exact text.
+If the file changed, read it again. If neither tool can change the file, ask the user.
+
 ## Contributions
 
 - `provider.ts`: the one entry module of both contributions (it re-exports both factories).

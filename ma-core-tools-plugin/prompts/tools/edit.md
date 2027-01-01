@@ -1,1 +1,1 @@
-Replace text in a file.
+Read first. Replace file text.

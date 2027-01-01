@@ -343,6 +343,29 @@ function similarName(tool: "Edit" | "Write", start: string, path: string, simila
   return `${start} ${step} Exact name: ${similar}.${nameDifference(path, similar)} This file does not exist now: ${path}.`
 }
 
+/** Line ranges in words: `6-20,31` gives `lines 6 to 20, 31`. */
+function lineRanges(unread: string, more: number | undefined): string {
+  const rest = more === undefined ? "" : ` and ${more} more ${more === 1 ? "range" : "ranges"}`
+  const noun = /^\d+$/.test(unread) && rest === "" ? "line" : "lines"
+  return `${noun} ${unread.replaceAll("-", " to ").replaceAll(",", ", ")}${rest}`
+}
+
+/** Write replaces all lines, and the model did not see all of them. "" for a different state. */
+function notAllRead(f: SyntheticFacts, path: string): string {
+  const start = "Write error: Write replaces the full file, but"
+  if (f.state === "same_answer") {
+    return `${start} you sent this Write before you saw the result of Read. Examine that result first. If the change is still correct, call Write again. File: ${path}`
+  }
+  if (typeof f.unread !== "string") return ""
+  const ranges = lineRanges(f.unread, optNum(f, "more"))
+  if (f.state === "cut") {
+    return `${start} Read cannot show all of it. Do not read it again. Use Edit to change the file. Not shown in full: ${ranges}. File: ${path}`
+  }
+  if (f.state !== "partial") return ""
+  const offset = Number.parseInt(f.unread, 10) - 1
+  return `${start} you did not read all of it. Not read: ${ranges}. Call Read with offset=${offset} and continue until you have read all of them. Then call Write again. For a small change, or if Read does not show these lines in full, use Edit. File: ${path}`
+}
+
 /**
  * `tool_text.<Tool>.not_read`. With a `state` or `similar`, a Read of this path
  * cannot help, so the text names a different step. An old core sends none.
@@ -357,7 +380,8 @@ function notRead(tool: "Edit" | "Write") {
     }
     if (typeof f.similar === "string") return similarName(tool, start, path, f.similar)
     if (tool === "Write") {
-      return `${start} No current Read record for ${path}. Read the file first. Then call Write again.`
+      const usual = `${start} No current Read record for ${path}. Read the file first. Then call Write again.`
+      return notAllRead(f, path) || usual
     }
     if (f.state === "absent") {
       return `${start} Edit cannot change a file that does not exist. If the task needs the file, call Write to create it. The last Read found no file at ${path}.`

@@ -495,9 +495,9 @@ const STE_PARAMS: Record<string, Record<string, string>> = {
     limit: "The number of lines to read.",
   },
   Write: {
-    file_path: "The full path of the file to write.",
-    content: "The text to write to the file. You can also use the alias `contents`.",
-    contents: "An alias for `content`. If `content` has a value, the tool ignores this alias.",
+    file_path: "The full path.",
+    content: "The text to write. Alias: `contents`.",
+    contents: "An alias for `content`. Ignored if `content` has a value.",
   },
   Edit: {
     file_path: "The full path.",
@@ -553,8 +553,8 @@ const STE_TOOL_TOKENS: Record<string, string[]> = {
     "`limit`",
     "`offset` and `limit` apply to text only.",
   ],
-  Write: ["Write a file to the local filesystem."],
-  Edit: ["Replace text in a file."],
+  Write: ["replace a file in full", "use Read on all pages", "Wait for the results", "use Edit"],
+  Edit: ["Read first.", "Replace file text."],
   Glob: ["`find`, `fd` or `ls`", "`**/*.ts`", "`src/**/*.{js,ts}`", "100 paths", "sorted by name"],
   Grep: [
     "ripgrep",
@@ -592,9 +592,11 @@ const STE_TOOL_DESCRIPTIONS: Record<string, string> = {
     "The text output has a limit of ~64KB / 1000 lines. For a larger file, read pages with `offset` and `limit`. `offset` and `limit` apply to text only.",
   ].join("\n"),
   Write: [
-    "Write a file to the local filesystem. If the file is on the disk, the tool replaces it.",
+    "Write a new file or replace a file in full.",
+    "Before you replace a file, use Read on all pages. Wait for the results.",
+    "For small changes, use Edit.",
   ].join("\n"),
-  Edit: ["Replace text in a file."].join("\n"),
+  Edit: ["Read first. Replace file text."].join("\n"),
   Glob: [
     "Find files by name or path with a glob pattern, for example `**/*.ts` or `src/**/*.{js,ts}`. Do not use `find`, `fd` or `ls` in Bash for this task.",
     "",

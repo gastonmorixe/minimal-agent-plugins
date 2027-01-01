@@ -190,6 +190,11 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   memory of `SourceKitService` and memory that macOS compressed.
 - `00:52:00 -0500` **A host with its own SIGINT or SIGTERM handler gets the signal one time**
   (`ma-diagnostics-plugin`). Before, the plugin raised the signal again, so the handler ran twice.
+- `00:32:29 -0500` **`Write` tells the model which lines it still needs to read**
+  (`ma-core-tools-plugin`). Before replacing an existing file, read all its lines.
+  Separate pages count together. Wait for the last `Read` result before sending `Write`.
+  For a small change, use `Edit` after reading the relevant part. The tool descriptions
+  now explain the difference. These messages need the full-read check in core.
 - `19:10:30 -0500` **`LockStatus clear-stale` keeps each lock that can still have an owner**
   (`ma-file-lock-plugin`). Before, it removed each lock older than 5 minutes, each empty
   or damaged lock and each lock that it could not read. Now a lock of a live process on this
