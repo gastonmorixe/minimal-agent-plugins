@@ -8,6 +8,24 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `16:30:53 -0500` **Large images and files go to OpenAI one time, not in each request**
+  (`ma-llm-openai-plugin`, Responses API). When a request has 4 MB or more of media in
+  total, the plugin uploads each item of 100 KB or more and then sends only its file id. A
+  smaller request stays inline. `MINIMAL_AGENT_FILES_API_THRESHOLD_BYTES=<n>` uploads each
+  item of `n` bytes or more and turns off the rule for the total. If an upload fails or takes
+  more than 20 s, the item goes inline. If OpenAI does not have a file any more, the plugin
+  sends the bytes again in the same turn. With an API key, a file has a life of 24 h. With the
+  ChatGPT login, the upload is also on by default. **Warning:** these files stay on your
+  ChatGPT account, and we know no call that deletes them. To opt out, set
+  `MINIMAL_AGENT_OPENAI_CHATGPT_UPLOADS=0`. Each value other than `1`, `true`, `on` and `yes`
+  also turns these uploads off. Then all items of this login stay inline. Needs the core of
+  the same release.
+- `16:30:53 -0500` **Optional WebSocket for OpenAI Responses** (`ma-llm-openai-plugin`).
+  `MINIMAL_AGENT_OPENAI_WEBSOCKET=1` turns it on. The default is off. It sends only the new
+  items of a turn: with a history of 1 MB, a later turn sent about 5 KB. Our tests showed much
+  less data, but no clear gain in the total time of tool call turns. When a WebSocket send
+  fails before the reply starts, the plugin uses HTTP. The WebSocket does not use
+  `HTTPS_PROXY`. Needs the core of the same release.
 - `16:17:47 -0500` **Choose how the CLI queues recurring checks** (`ma-schedule-plugin`).
   Use `--delivery latest` (default) or `--delivery all` before the cadence in `/loop` or
   `/schedule`, or set `delivery` in `CronCreate`. The schedule list shows the policy.

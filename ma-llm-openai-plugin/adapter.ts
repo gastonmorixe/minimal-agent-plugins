@@ -10,6 +10,7 @@
  *                          `translateOpenAIResponsesStream`.
  *                          `stripCitationMarkers` then removes the
  *                          citation markers the model writes into its text.
+ *                          `sendResponses` selects HTTP or WebSocket.
  *
  * Like the Anthropic adapter, retry / watchdog / observer live one layer
  * up (provider-neutral); this file only knows the wire format. The
@@ -43,6 +44,7 @@ import {
 import { openAIApiKeyAuth, openAIOAuthLogin } from "./auth.ts"
 import { buildOpenAIChatBody } from "./chat/request-body.ts"
 import { type OpenAIChatChunk, translateOpenAIChatStream } from "./chat/response-stream.ts"
+import { recoverUnloadableFile } from "./file-stream-recovery.ts"
 import { buildOpenAIHeaders, isSharedSessionKey } from "./headers.ts"
 import { openAIMediaLimits } from "./input-formats.ts"
 import type { CanonicalRequest } from "./lib/canonical-request.ts"
@@ -53,6 +55,7 @@ import type {
   SurfaceId,
   ValidationResult,
 } from "./lib/host-types.ts"
+import { evictUploads, prepareMediaUploads, retryInlineAfterMissingFile } from "./media-upload.ts"
 import { findOpenAIModelByTags, registerOpenAIModels } from "./models.ts"
 import { stripCitationMarkers } from "./responses/citation-markers.ts"
 import {
@@ -66,6 +69,7 @@ import {
   translateOpenAIResponsesStream,
 } from "./responses/response-stream.ts"
 import { strictToolSchemas } from "./responses/strict-tools.ts"
+import { type SentResponses, sendResponses } from "./responses/ws-session.ts"
 import { fetchOpenAISessionInfo, setOpenAIRateLimits } from "./session-info.ts"
 import { openAIChatCompletionsCodec } from "./surface-codecs.ts"
 import { validateOpenAIRequest } from "./validate.ts"
@@ -215,66 +219,111 @@ export const openaiAdapter: ProviderAdapter &
       // `prompt_cache_key` only when the `session-id` header is present.
       // RunContext is the fallback for a request with no key of its own.
       const sessionKey = resolvePromptCacheKey(req, ctx.sessionId)
-      const body = buildOpenAIResponsesBody(req, model, {
-        // The local summary of core has no session identity, so it gets no
-        // cached prefix. Its body keeps the top-level `instructions`.
-        instructionsAsDeveloperItem: isOAuth && !isSharedSessionKey(sessionKey),
-      })
-      if (sessionKey) body.prompt_cache_key = sessionKey
-      if (isOAuth) {
-        body.store = false
-        delete body.max_output_tokens
-      }
-      // Invariant: `previous_response_id` only works when the server kept the
-      // prior turn (`store:true`). With `store:false` (the default, and forced
-      // on OAuth/ChatGPT-Codex) there is no server-side chain to resume, so a
-      // stray pointer would 400 or silently desync. Strip it rather than ship
-      // a request that can't succeed. See request-body.ts (maps previousResponseId)
-      // and validate.ts (gates it on serverSideHistory).
-      if (body.store !== true && body.previous_response_id !== undefined) {
-        delete body.previous_response_id
-        ctx.debug?.kv("previous_response_id", "dropped (store!=true)")
-      }
-      // The `x-codex-turn-state` of a response is not sent back. Codex forbids
-      // the token in a different user turn, and RunContext has no turn id.
-      const headers = buildOpenAIHeaders({
-        auth,
-        ...(isOAuth ? { accept: "text/event-stream", sessionId: sessionKey } : {}),
-      })
-      const url = openAIUrl(auth, RESPONSES_PATH, RESPONSES_URL, CHATGPT_CODEX_RESPONSES_PATH)
-      ctx.debug?.header(`POST ${url}`)
-      ctx.debug?.kv("model", body.model)
-      ctx.debug?.kv("surface", "responses")
-      ctx.debug?.headers(headers)
-      ctx.debug?.body(body)
+      // Much inline media goes up as files first. Only the wire copy gets file
+      // ids: `req` (and the transcript) keeps the base64.
+      let uploads = await prepareMediaUploads(req, model, auth, networkClient, ctx.debug)
 
-      const response = await networkClient.request({
-        label: "openai.responses",
-        method: "POST",
-        url,
-        headers,
-        body: JSON.stringify(body),
-        signal: req.signal,
-      })
-      if (!response.ok) {
+      /** Build and send one attempt. `forceHttp` does not try the WebSocket. */
+      const send = (wireReq: CanonicalRequest, forceHttp = false) => {
+        const body = buildOpenAIResponsesBody(wireReq, model, {
+          // The local summary of core has no session identity, so it gets no
+          // cached prefix. Its body keeps the top-level `instructions`.
+          instructionsAsDeveloperItem: isOAuth && !isSharedSessionKey(sessionKey),
+        })
+        if (sessionKey) body.prompt_cache_key = sessionKey
+        if (isOAuth) {
+          body.store = false
+          delete body.max_output_tokens
+        }
+        // Invariant: `previous_response_id` only works when the server kept the
+        // prior turn (`store:true`). With `store:false` (the default, and forced
+        // on OAuth/ChatGPT-Codex) there is no server-side chain to resume, so a
+        // stray pointer would 400 or silently desync. Strip it rather than ship
+        // a request that can't succeed. See request-body.ts (maps previousResponseId)
+        // and validate.ts (gates it on serverSideHistory).
+        if (body.store !== true && body.previous_response_id !== undefined) {
+          delete body.previous_response_id
+          ctx.debug?.kv("previous_response_id", "dropped (store!=true)")
+        }
+        // The `x-codex-turn-state` of a response is not sent back. Codex forbids
+        // the token in a different user turn, and RunContext has no turn id.
+        const headers = buildOpenAIHeaders({
+          auth,
+          ...(isOAuth ? { accept: "text/event-stream", sessionId: sessionKey } : {}),
+        })
+        const url = openAIUrl(auth, RESPONSES_PATH, RESPONSES_URL, CHATGPT_CODEX_RESPONSES_PATH)
+        ctx.debug?.header(`POST ${url}`)
+        ctx.debug?.kv("model", body.model)
+        ctx.debug?.kv("surface", "responses")
+        ctx.debug?.headers(headers)
+        ctx.debug?.body(body)
+
+        return sendResponses({ body, headers, url, ctx, req, networkClient, forceHttp })
+      }
+
+      let { response, tap } = await send(uploads.req)
+      // An uploaded file can be deleted or expired. First send the files that the
+      // error names inline. If one more file is missing, send all files inline.
+      // Thus a run sends 3 requests at most. With the WebSocket it is 4: a failed
+      // WebSocket send can go again by HTTP before these retries.
+      for (const all of [false, true]) {
+        if (response.ok) break
         const text = await response.text()
-        throw taggedHttpError("OpenAI Responses API", response.status, text, response.headers)
+        const retry = retryInlineAfterMissingFile(req, uploads, response.status, text, all)
+        if (!retry) {
+          throw taggedHttpError("OpenAI Responses API", response.status, text, response.headers)
+        }
+        ctx.debug?.kv("files.retry", all ? "all inline" : "inline after missing file id")
+        uploads = retry
+        ;({ response, tap } = await send(retry.req, true))
       }
-      // Capture rate-limit headers for the status-bar footer. Best-effort +
-      // non-throwing; no behavior change to the stream below.
-      setOpenAIRateLimits(response.headers)
-      if (!response.body) {
-        throw new Error("OpenAI Responses API: empty response body for stream")
+
+      /** The events of one reply. `watch` can go around the parsed wire events. */
+      const read = async (
+        { response, tap }: SentResponses,
+        watch?: (
+          events: AsyncIterable<OpenAIResponsesEvent>,
+        ) => AsyncIterable<OpenAIResponsesEvent>,
+      ): Promise<AsyncIterable<CanonicalEvent>> => {
+        if (!response.ok) {
+          const text = await response.text()
+          throw taggedHttpError("OpenAI Responses API", response.status, text, response.headers)
+        }
+        // Capture rate-limit headers for the status-bar footer. Best-effort +
+        // non-throwing; no behavior change to the stream below.
+        setOpenAIRateLimits(response.headers)
+        if (!response.body) {
+          throw new Error("OpenAI Responses API: empty response body for stream")
+        }
+        let frameLost = false
+        const parsed = parseResponses(response.body, req.signal, () => {
+          frameLost = true
+        })
+        const events = tap(watch ? watch(parsed) : parsed, () => frameLost)
+        // The strip runs on canonical events, after the network client handed
+        // the raw bytes to its observers. The net-dbg capture keeps the markers.
+        return stripCitationMarkers(
+          translateOpenAIResponsesStream(
+            events,
+            strictToolSchemas(req.tools ?? []),
+            () => frameLost,
+          ),
+        )
       }
-      let frameLost = false
-      const events = parseResponses(response.body, req.signal, () => {
-        frameLost = true
+
+      const sent = { response, tap }
+      if (!isOAuth || uploads.used.size === 0) {
+        yield* await read(sent)
+        return
+      }
+      yield* recoverUnloadableFile({
+        read: (watch) => read(sent, watch),
+        evict: () => evictUploads(uploads),
+        resend: async () => {
+          ctx.debug?.kv("files.retry", "all inline after a stream error")
+          return read(await send(req, true))
+        },
       })
-      // The strip runs on canonical events, after the network client handed
-      // the raw bytes to its observers. The net-dbg capture keeps the markers.
-      yield* stripCitationMarkers(
-        translateOpenAIResponsesStream(events, strictToolSchemas(req.tools ?? []), () => frameLost),
-      )
       return
     }
 

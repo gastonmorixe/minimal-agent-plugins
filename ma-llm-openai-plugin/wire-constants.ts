@@ -21,12 +21,19 @@ export const OPENAI_BASE_URL = "https://api.openai.com"
 export const CHAT_COMPLETIONS_PATH = "/v1/chat/completions"
 export const RESPONSES_PATH = "/v1/responses"
 export const RESPONSES_COMPACT_PATH = "/v1/responses/compact"
+export const FILES_PATH = "/v1/files"
 export const CHATGPT_CODEX_RESPONSES_PATH = "/responses"
 export const CHATGPT_CODEX_RESPONSES_COMPACT_PATH = "/responses/compact"
 
 export const CHAT_COMPLETIONS_URL = `${OPENAI_BASE_URL}${CHAT_COMPLETIONS_PATH}`
 export const RESPONSES_URL = `${OPENAI_BASE_URL}${RESPONSES_PATH}`
 export const RESPONSES_COMPACT_URL = `${OPENAI_BASE_URL}${RESPONSES_COMPACT_PATH}`
+/** Files API. API key only: the ChatGPT login uses {@link CHATGPT_FILES_URL}. */
+export const FILES_URL = `${OPENAI_BASE_URL}${FILES_PATH}`
+
+export const CHATGPT_ORIGIN = "https://chatgpt.com"
+/** File backend of the ChatGPT login. */
+export const CHATGPT_FILES_URL = `${CHATGPT_ORIGIN}/backend-api/files`
 
 /**
  * User-Agent the adapter advertises. Mirrors what the official OpenAI
