@@ -63,9 +63,12 @@ export const ANTIGRAVITY_OAUTH = {
 
 /**
  * The longest refresh request. The host holds the refresh lock of the
- * credential during the request, and other sessions wait 30 s for it.
+ * credential during the request, and other sessions wait 30 s for it. After
+ * that they refresh without the lock, with the same refresh token. The host
+ * waits 25 s for an active refresh at its end. So 20 s leaves time for the
+ * save in both.
  */
-const REFRESH_TIMEOUT_MS = 10_000
+const REFRESH_TIMEOUT_MS = 20_000
 
 /** The provider reads the client id and secret from the environment when set. */
 function clientId(): string {
@@ -139,12 +142,25 @@ interface GoogleTokenResponse {
   error_description?: string
 }
 
-async function readJson(response: { text(): Promise<string> }): Promise<GoogleTokenResponse> {
+/**
+ * Read a token reply. The error of a reply that is not a JSON object has no
+ * part of the reply: a cut reply can hold a token.
+ */
+async function readJson(response: {
+  readonly status: number
+  text(): Promise<string>
+}): Promise<GoogleTokenResponse> {
   const raw = await response.text()
+  let json: unknown
   try {
-    return JSON.parse(raw) as GoogleTokenResponse
+    json = JSON.parse(raw)
   } catch {
-    return { error: "invalid_response", error_description: raw.slice(0, 200) }
+    // The error below tells it.
+  }
+  if (json && typeof json === "object" && !Array.isArray(json)) return json as GoogleTokenResponse
+  return {
+    error: "invalid_response",
+    error_description: `the token reply is not a JSON object (status ${response.status}, ${raw.length} characters)`,
   }
 }
 

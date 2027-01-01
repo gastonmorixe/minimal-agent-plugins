@@ -134,7 +134,11 @@ function primeSignal(caller?: AbortSignal): AbortSignal {
 }
 
 /** Start `work` and wait for it until `signal` aborts. `work` itself continues. */
-async function untilAborted<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
+export async function untilAborted<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (!signal) return work()
   signal.throwIfAborted()
   const { promise: aborted, reject } = Promise.withResolvers<never>()
   const onAbort = (): void => reject(signal.reason)

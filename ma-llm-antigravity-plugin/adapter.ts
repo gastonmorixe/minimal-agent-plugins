@@ -66,6 +66,7 @@ import {
   accumulateAntigravityUsage,
   fetchAntigravitySessionInfo,
   primeAntigravitySessionInfo,
+  untilAborted,
 } from "./session-info.ts"
 import { validateAntigravityRequest } from "./validate.ts"
 import { ANTIGRAVITY_API_BASE, antigravityUserAgent, STREAM_PATH } from "./wire-constants.ts"
@@ -121,18 +122,19 @@ const refreshInFlight = new Map<string, Promise<{ token: string }>>()
  * one refresh.
  *
  * A failed refresh is not fatal here: the turn goes on with the old token, and
- * the host 401 path makes the last attempt.
+ * the host 401 path makes the last attempt. An abort of `signal` throws at
+ * once: it ends the wait of this turn, and the refresh continues.
  */
 export async function refreshIfExpiring(
   auth: ProviderAuth,
   debug?: RunContext["debug"],
+  signal?: AbortSignal,
 ): Promise<void> {
   if (auth.kind !== "oauth" || !auth.refresh || !auth.token) return
   if (!tokenNeedsRefresh(auth.token)) return
   const old = auth.token
-  let pending = refreshInFlight.get(old)
-  if (!pending) {
-    pending = auth.refresh()
+  const pending = refreshInFlight.get(old) ?? auth.refresh()
+  if (!refreshInFlight.has(old)) {
     refreshInFlight.set(old, pending)
     pending.then(
       () => refreshInFlight.delete(old),
@@ -140,9 +142,10 @@ export async function refreshIfExpiring(
     )
   }
   try {
-    const next = await pending
+    const next = await untilAborted(() => pending, signal)
     if (next.token) auth.token = next.token
   } catch (err) {
+    signal?.throwIfAborted()
     debug?.kv("proactive refresh failed", err instanceof Error ? err.message : String(err))
   }
 }
@@ -248,7 +251,7 @@ export const antigravityAdapter: ProviderAdapterView &
     }
     const networkClient = ctx.networkClient as NetworkClient
 
-    await refreshIfExpiring(auth, ctx.debug)
+    await refreshIfExpiring(auth, ctx.debug, req.signal)
 
     const project = await resolveProject({
       token: auth.kind === "oauth" ? auth.token : undefined,

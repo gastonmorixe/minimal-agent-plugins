@@ -349,6 +349,47 @@ describe("proactive token refresh", () => {
     expect(auth.token).toBe(old)
   })
 
+  test("an abort ends the turn at once, and the refresh continues", async () => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<{ token: string }>()
+    let calls = 0
+    const auth = storedAuth(Date.now() - 1_000, () => {
+      calls += 1
+      started.resolve()
+      return reply.promise
+    })
+    const old = auth.token
+    const { client, requests } = fakeNetwork([SIGNED_CALL])
+    const user = new AbortController()
+    const run = antigravityAdapter.run(
+      {
+        ...request([{ role: "user", content: [{ type: "text", text: "hi" }] }]),
+        signal: user.signal,
+      },
+      MODEL as never,
+      { auth, sessionId: "sess-a", networkClient: client } as never,
+    )
+    const ended = run[Symbol.asyncIterator]()
+      .next()
+      .then(
+        () => "answered",
+        (err: Error) => err.name,
+      )
+    await started.promise
+    user.abort()
+    expect(await Promise.race([ended, Bun.sleep(1_000).then(() => "still waits")])).toBe(
+      "AbortError",
+    )
+    expect(requests).toEqual([])
+    // A second turn with the old token joins the refresh that still runs.
+    const joined = refreshIfExpiring(auth)
+    reply.resolve({ token: "fresh" })
+    await joined
+    expect(calls).toBe(1)
+    expect(auth.token).toBe("fresh")
+    expect(auth.token).not.toBe(old)
+  })
+
   test("an auth with no refresh callback is left as is", async () => {
     const auth = { kind: "oauth" as const, token: "tok" }
     await refreshIfExpiring(auth)

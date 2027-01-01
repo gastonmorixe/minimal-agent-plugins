@@ -229,6 +229,59 @@ describe("refreshTokens", () => {
   })
 })
 
+describe("a token reply that is not a JSON object", () => {
+  const TOKEN = "synthetic-secret-token"
+  /** Bodies that hold a token: a cut reply, and JSON values with no fields. */
+  const BODIES = [`{"access_token":"${TOKEN}","expi`, TOKEN, `"${TOKEN}"`, `["${TOKEN}"]`, "null"]
+
+  function rawNetwork(body: string, status: number): NetworkClient {
+    return {
+      request: async () => ({
+        status,
+        ok: status < 300,
+        headers: new Headers(),
+        text: async () => body,
+      }),
+    } as unknown as NetworkClient
+  }
+
+  /** The error with all its own fields and its causes, as a log can print them. */
+  function printed(err: unknown): string {
+    return `${String(err)}\n${Bun.inspect(err)}\n${JSON.stringify(err, Object.getOwnPropertyNames(err as object))}`
+  }
+
+  for (const body of BODIES) {
+    for (const status of [200, 502]) {
+      test(`gives only the status and the length: ${status} ${body.slice(0, 16)}`, async () => {
+        const { exchangeCode } = await import("./oauth-login.ts")
+        const networkClient = rawNetwork(body, status)
+        const attempts = [
+          () => refreshTokens({ refreshToken: "synthetic-refresh", networkClient }),
+          () =>
+            exchangeCode({
+              code: "synthetic-code",
+              redirectUri: "http://localhost:1/auth/callback",
+              verifier: "synthetic-verifier",
+              networkClient,
+            }),
+        ]
+        for (const attempt of attempts) {
+          const err = await attempt().then(
+            () => undefined,
+            (e: unknown) => e,
+          )
+          expect(err).toBeInstanceOf(Error)
+          expect((err as Error).message).toEndWith(
+            `the token reply is not a JSON object (status ${status}, ${body.length} characters)`,
+          )
+          // The stack of `Bun.inspect` shows source lines of the product, not of this test.
+          expect(printed(err)).not.toContain(TOKEN)
+        }
+      })
+    }
+  }
+})
+
 describe("antigravityOAuthLogin", () => {
   test("has the credential identity the host stores", () => {
     expect(antigravityOAuthLogin.serviceId).toBe("antigravity-oauth")
@@ -283,6 +336,43 @@ describe("antigravityOAuthLogin", () => {
     expect(tokenNeedsRefresh("unknown")).toBe(false)
   })
 
+  test("refreshCredential keeps a token reply that comes after 12 s", async () => {
+    const secrets = antigravitySecretsToBag({
+      tokenType: "oauth",
+      accessToken: "token",
+      refreshToken: "refresh",
+      expiresAt: 1,
+    })
+    // A fake clock: the time moves only in the fake request.
+    let now = 0
+    const limits: { at: number; end: AbortController }[] = []
+    const spy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const end = new AbortController()
+      limits.push({ at: now + ms, end })
+      return end.signal
+    })
+    const { client } = fakeNetwork([
+      { json: { access_token: "new-token", refresh_token: "new-refresh", expires_in: 3600 } },
+    ])
+    const networkClient = {
+      request: async (input: NetworkRequestInput) => {
+        now += 12_000
+        for (const l of limits) if (l.at <= now) l.end.abort()
+        input.signal?.throwIfAborted()
+        return client.request(input)
+      },
+    } as NetworkClient
+    try {
+      const written = await antigravityOAuthLogin.refreshCredential?.(secrets, { networkClient })
+      expect(written?.credential.secrets).toMatchObject({
+        accessToken: "new-token",
+        refreshToken: "new-refresh",
+      })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   test("refreshCredential ends a request that hangs when the host gives no signal", async () => {
     const secrets = antigravitySecretsToBag({
       tokenType: "oauth",
@@ -310,7 +400,7 @@ describe("antigravityOAuthLogin", () => {
       await expect(refresh?.(secrets, { networkClient })).rejects.toMatchObject({
         name: "TimeoutError",
       })
-      expect(limits).toEqual([10_000])
+      expect(limits).toEqual([20_000])
 
       // A signal of the host replaces the limit.
       const host = new AbortController()
