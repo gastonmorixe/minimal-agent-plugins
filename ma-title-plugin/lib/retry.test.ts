@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test"
 
+import { CUT_STREAM_TEXT } from "../../node_modules/@minimal-agent/core/src/sdk/schema-enforcement.ts"
 import { pluginSideband } from "../../tests/support/sideband.ts"
 
 import { defaultTitleConfig } from "./config.ts"
@@ -23,6 +24,18 @@ import type { PromptSubmittedPayload, RunModeFact } from "./host-types.ts"
 import { BACKOFF_TABLE_MS, backoffMs, classifyFailure, type FailureInput } from "./retry.ts"
 
 const sb = await pluginSideband()
+
+// `transient` has no count limit, so new words in core must not look like a network error.
+test("the cut text of the installed core is final", () => {
+  const cut: FailureInput = {
+    kind: "result",
+    stopReason: "error",
+    reason: "transport",
+    detail: CUT_STREAM_TEXT,
+  }
+  expect(classifyFailure(cut)).toBe("final")
+})
+
 const SID = "ba0ad20f-0000-4000-8000-666ff6ccaa5b"
 const REPL: RunModeFact = { mode: "repl", interactive: true }
 const MIN = 60_000
@@ -91,6 +104,12 @@ describe("classifyFailure: the real core values (llm-side.ts)", () => {
     [
       "transport truncated stream",
       result("error", "transport", "stream ended without message_stop after 3.0s"),
+      "final",
+    ],
+    // Core `CUT_STREAM_TEXT`. `transient` here gives retries with no count limit.
+    [
+      "transport cut stream",
+      result("error", "transport", "the stream was cut before its end"),
       "final",
     ],
     ["transport unknown text", result("error", "transport", "something odd"), "final"],

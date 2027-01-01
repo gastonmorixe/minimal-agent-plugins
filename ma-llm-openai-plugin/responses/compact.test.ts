@@ -16,7 +16,6 @@ import {
   compactOutputToMessages,
   openAICompactUrl,
   REMOTE_CHECKPOINT_PROSE,
-  REMOTE_EMPTY_CHECKPOINT_PROSE,
 } from "./compact.ts"
 
 // The real codec and kinds: the checkpoint tag is rendered with the session API.
@@ -95,11 +94,15 @@ describe("compactOutputToMessages", () => {
     expect(msgs[1].content).toBe("summary")
   })
 
-  it("returns an empty-marker when output is empty", () => {
-    const msgs = compactOutputToMessages([], sb)
-    expect(sb.find(msgs[0].content, { kinds: ["compaction"] })[0]?.attrs).toEqual({
-      kind: "remote-empty",
-    })
+  it("gives no message when no item is usable: core then keeps the history", () => {
+    for (const output of [
+      [],
+      [{ type: "function_call" }, { type: "reasoning" }, { type: "message", role: "developer" }],
+      [{ type: "compaction" }],
+      [{ type: "compaction", encrypted_content: "" }],
+    ]) {
+      expect(compactOutputToMessages(output, sb)).toEqual([])
+    }
   })
 
   it("with no codec (NO_SIDEBAND) the checkpoint is the prose alone (the core rule)", () => {
@@ -108,16 +111,12 @@ describe("compactOutputToMessages", () => {
       expect(
         compactOutputToMessages([{ type: "compaction", encrypted_content: "e" }], api),
       ).toEqual([{ role: "user", content: REMOTE_CHECKPOINT_PROSE }])
-      expect(compactOutputToMessages([], api)).toEqual([
-        { role: "user", content: REMOTE_EMPTY_CHECKPOINT_PROSE },
-      ])
     }
   })
 
   it("with no compaction kind (its plugin is off) the checkpoint is the prose alone", () => {
     const noKind = { ...sb, kindInfo: () => undefined } as typeof sb
-    expect(compactOutputToMessages([{ type: "compaction" }], noKind)[0]?.content).toBe(
-      REMOTE_CHECKPOINT_PROSE,
-    )
+    const item = { type: "compaction", encrypted_content: "e" }
+    expect(compactOutputToMessages([item], noKind)[0]?.content).toBe(REMOTE_CHECKPOINT_PROSE)
   })
 })

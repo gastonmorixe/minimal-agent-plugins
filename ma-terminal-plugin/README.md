@@ -35,7 +35,8 @@ one completed its work or has an error.
   limit, does not count: it is usually a server. Then the end of the turn shows.
 - The texts are fixed. They never contain a prompt, a path or an error text.
 - `Turn ended` is a neutral end. The plugin shows it when core does not tell
-  if the turn completed its work.
+  if the turn completed its work: with an older core, or when a completed turn
+  has no stop reason.
 
 The progress bar is for terminals that do not support program status. The
 plugin sends it again each 5 s while the agent works or waits, because some

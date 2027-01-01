@@ -191,7 +191,11 @@ export const cursorAdapter: ProviderAdapterView = {
         networkClient,
       })
 
-      yield* translateCursorStream(chunks, { modelId: model.id, cancel: () => stop.abort() })
+      yield* translateCursorStream(chunks, {
+        modelId: model.id,
+        cancel: () => stop.abort(),
+        signal: req.signal,
+      })
     } finally {
       scheduleCursorQuotaRefresh(token, networkClient)
     }

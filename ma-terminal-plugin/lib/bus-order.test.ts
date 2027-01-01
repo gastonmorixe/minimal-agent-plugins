@@ -43,7 +43,7 @@ describe("a turn end and the end of the work in the same tick", () => {
     expect(await lastStatus("turn.aborted", { ok: false, aborted: true })).toBe("idle: Ready")
   })
 
-  test("a present core with no outcome shows a neutral end", async () => {
+  test("an older core with no outcome shows a neutral end", async () => {
     expect(await lastStatus("turn.didEnd", { ok: true })).toBe("idle: Turn ended")
   })
 

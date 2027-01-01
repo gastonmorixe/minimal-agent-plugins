@@ -7,7 +7,15 @@
  * so no test reads or writes the real `~/.minimal-agent/`.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -67,6 +75,15 @@ const BULLETS = [
 ]
 
 const SUMMARY_BODY = "## Summary\n\n- Use bun. Check exit codes. No force push."
+
+/** Core `reject("transport", ...)` for a side call whose stream was cut. */
+const CUT_SIDE: Partial<LlmSideResult> = {
+  text: "",
+  stopReason: "error",
+  reason: "transport",
+  detail: "the stream was cut before its end",
+  usage: { inputTokens: 0, outputTokens: 0 },
+}
 
 function writeMemory(bullets = BULLETS): string {
   const text = `${bullets.map((b) => formatBullet({ ...b, ts: null, sid: null })).join("\n")}\n`
@@ -364,6 +381,41 @@ describe("runSummaryJob: backoff after a failed paid call", () => {
     expect((await runSummaryJob(jobOpts({ host: good.host }))).reason).toBe("backoff")
     writeMemory([...BULLETS, { id: "a4-0004", body: "Read the SPEC before the code." }])
     expect((await runSummaryJob(jobOpts({ host: good.host }))).wrote).toBe(true)
+  })
+
+  it("a cut stream keeps the old summary and the dirty mark, and sets the backoff", async () => {
+    writeMemory()
+    const old = "## Summary\n\n- Old summary, with no newline at the end."
+    writeFileSync(summaryPath, old)
+    const scope = { scope: "project", cwd: "/work/proj", sid: "sid-1" } as const
+    markDirty(scope)
+    let t = 1_000_000
+    const now = () => t
+
+    const cut = fakeHost({ result: CUT_SIDE })
+    const r1 = await runSummaryJob(jobOpts({ host: cut.host, now }))
+    expect(readFileSync(summaryPath, "utf-8")).toBe(old)
+    expect(r1).toMatchObject({ wrote: false, reason: "send-failed", strategy: "side-call" })
+    // No temporary file and no lock file.
+    expect(readdirSync(join(home, "mem")).sort()).toEqual(["memory.md", "memory.summary.md"])
+    expect(isDirty(scope)).toBe(true)
+    expect(cut.calls).toHaveLength(1)
+
+    // One ms before the end of the 30 min: nothing is sent.
+    expect(FAILED_SEND_BACKOFF_MS).toBe(30 * 60 * 1000)
+    const good = fakeHost()
+    t += FAILED_SEND_BACKOFF_MS - 1
+    expect((await runSummaryJob(jobOpts({ host: good.host, now }))).reason).toBe("backoff")
+    expect(good.calls).toHaveLength(0)
+    expect(readFileSync(summaryPath, "utf-8")).toBe(old)
+    expect(isDirty(scope)).toBe(true)
+
+    t += 1
+    const r3 = await runSummaryJob(jobOpts({ host: good.host, now }))
+    expect(r3).toEqual({ wrote: true, strategy: "side-call" })
+    expect(good.calls).toHaveLength(1)
+    expect(readFileSync(summaryPath, "utf-8").endsWith(`${SUMMARY_BODY}\n`)).toBe(true)
+    expect(isDirty(scope)).toBe(false)
   })
 
   it("a refusal before the send sets no backoff", async () => {

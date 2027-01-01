@@ -635,7 +635,7 @@ describe("a server request that gets no reply has a deadline", () => {
       }
       const all = Array.fromAsync(translateCursorStream(chunks(), { modelId: "m", clock }))
       if (end) await expect(all).rejects.toBe(reason)
-      else expect(await all).toEqual([])
+      else expect(await all).toMatchObject([{ upstreamType: "cursor_empty_stream" }])
       expect(clock.pending).toBe(0)
     }
   })

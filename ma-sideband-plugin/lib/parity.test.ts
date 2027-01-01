@@ -422,15 +422,17 @@ describe("parity: plugin emitters (called)", () => {
       formatPeerMentionXml({ sid: "s1", body: "@s1" }, sb),
     )
   })
-  test("openai compaction remote and remote-empty (enc encoded by the caller)", () => {
+  test("openai compaction remote (enc encoded by the caller)", () => {
     const [withEnc] = compactOutputToMessages([{ type: "compaction", encrypted_content: SP }], sb)
     expect(r(D.compaction, { kind: "remote", enc: encodeURIComponent(SP) })).toBe(
       line1(withEnc!.content),
     )
-    const [noEnc] = compactOutputToMessages([{ type: "compaction" }], sb)
-    expect(r(D.compaction, { kind: "remote" })).toBe(line1(noEnc!.content))
-    const [empty] = compactOutputToMessages([], sb)
-    expect(r(D.compaction, { kind: "remote-empty" })).toBe(line1(empty!.content))
+  })
+  // No code writes this kind now. Old session files have it.
+  test("old openai checkpoint with no item: the same bytes", () => {
+    expect(r(D.compaction, { kind: "remote-empty" })).toBe(
+      '<ma::context::compaction kind="remote-empty" />',
+    )
   })
 })
 

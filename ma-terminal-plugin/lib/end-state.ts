@@ -1,9 +1,9 @@
 /**
  * Reads the end of a turn (SPEC 5.3).
  *
- * This is the only file that knows the names of the end fields. They are not
- * in a released core yet, so the payload is `unknown` and each field has a
- * guard. If a name changes, change only this file.
+ * This is the only file that knows the names of the end fields. An older core
+ * does not send them, so the payload is `unknown` and each field has a guard.
+ * If a name changes, change only this file.
  *
  * Do not use the name of the channel: `turn.aborted` also carries a throw.
  *

@@ -55,7 +55,11 @@ import type {
 } from "./lib/host-types.ts"
 import { findOpenAIModelByTags, registerOpenAIModels } from "./models.ts"
 import { stripCitationMarkers } from "./responses/citation-markers.ts"
-import { callOpenAIResponsesCompact, compactOutputToMessages } from "./responses/compact.ts"
+import {
+  callOpenAIResponsesCompact,
+  compactOutputToMessages,
+  REMOTE_COMPACT_ENABLED,
+} from "./responses/compact.ts"
 import { buildOpenAIResponsesBody, resolvePromptCacheKey } from "./responses/request-body.ts"
 import {
   type OpenAIResponsesEvent,
@@ -402,7 +406,10 @@ export function bootstrapOpenAI(ctx?: ProviderSetupContext): void {
   if (!ctx?.models || !ctx.providers) return
   registerOpenAIModels(ctx.models)
   ctx.surfaceCodecs?.register(openAIChatCompletionsCodec)
-  ctx.providers.register(openaiAdapter)
+  // With no `compact` method, core writes the summary with the model.
+  ctx.providers.register(
+    REMOTE_COMPACT_ENABLED ? openaiAdapter : { ...openaiAdapter, compact: undefined },
+  )
 }
 
 /** This provider packaged for the {@link ProviderPlugin} registry. */

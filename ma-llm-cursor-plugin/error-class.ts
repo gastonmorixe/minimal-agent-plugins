@@ -9,6 +9,7 @@
  * @module error-class
  */
 
+import type { StreamErrorEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import {
   classifyUpstreamError,
   type ErrorClass,
@@ -50,6 +51,51 @@ export function connectEndStreamCause(
   message: string,
 ): Error & ErrorClassFields {
   return tagUpstreamError(new Error(message), classifyConnectCode(code))
+}
+
+/**
+ * The error of a reply that closed before `turn_ended`. Core keeps partial text
+ * and continues, and runs complete tool calls one time. With none of them it
+ * sends the request again. With `limited` the error has a provider code, and
+ * core limits these retries: each can be a billed reply with no answer. After a
+ * lost connection core drops this limit, but not with `endSeen`: the end frame
+ * came, so the server ended the reply.
+ */
+export function cutStreamError(limited: boolean, endSeen = false): StreamErrorEvent {
+  const cause = new Error("Cursor closed the connection before the turn ended.")
+  const hint = "The server sent no answer. Try again, or change the prompt."
+  const code = "no_answer"
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: "stream_closed_without_terminal",
+    cause: limited
+      ? Object.assign(cause, { code, unknownProviderCode: code, hint, endSeen })
+      : cause,
+  }
+}
+
+/**
+ * The error of a reply with no output at all. Cursor answers HTTP 200 and then
+ * closes at once when the account is at its usage limit.
+ */
+export function emptyStreamError(): StreamErrorEvent {
+  return {
+    type: "stream_error",
+    retryable: false,
+    category: "api",
+    upstreamType: "cursor_empty_stream",
+    // Usually the usage limit: retrying the same request does not help.
+    cause: tagUpstreamError(
+      new Error(
+        "Cursor closed the stream with no content (HTTP 200, zero frames of output). " +
+          "This usually means the account hit its usage limit or the request was rejected. " +
+          "Check cursor.com usage, or try another Cursor credential.",
+      ),
+      { errorClass: "permanent" },
+    ),
+  }
 }
 
 /** The error for a non-2xx `AgentService/Run` response. */

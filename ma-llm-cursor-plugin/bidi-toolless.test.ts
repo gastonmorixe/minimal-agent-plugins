@@ -14,6 +14,7 @@ import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonica
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { useOfflineFetch } from "./__fixtures__/offline-fetch.ts"
 import { cursorAdapter } from "./adapter.ts"
 import { runCursorBidi, shouldUseCursorBidi } from "./bidi-run.ts"
@@ -37,6 +38,8 @@ import {
   getRepeatedMsg,
 } from "./proto/wire.ts"
 import { CURSOR_STREAM_CONTENT_TYPE, CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 const model = {
   id: "cursor-auto",

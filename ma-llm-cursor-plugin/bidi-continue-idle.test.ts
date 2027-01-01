@@ -16,11 +16,14 @@ import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 import { pluginSideband } from "../tests/support/sideband.ts"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { runCursorBidi } from "./bidi-run.ts"
 import { connectFrameProto } from "./connect/stream.ts"
 import { resetCursorBidiSessionsForTests } from "./cursor-bidi-session.ts"
 import type { NetworkClient, NetworkResponse } from "./lib/net-types.ts"
 import { concat, encMsg, encString, encVarintField } from "./proto/wire.ts"
+
+useNoCarryFiles()
 
 function mcpExecFrame(opts: { id: number; toolCallId: string; toolName: string }): Uint8Array {
   const mcpArgs = concat(

@@ -184,7 +184,7 @@ describe("Anthropic arguments that are not a JSON object", () => {
 
   it("a stream that is cut inside a call runs no call of that block", async () => {
     const cut = START + open(0) + args(0, '{"n":1}')
-    await expect(assemble(events(cut))).rejects.toThrow("before a tool call was complete")
+    await expect(assemble(events(cut))).rejects.toThrow("closed without message_stop")
   })
 })
 

@@ -27,6 +27,7 @@ import type {
   CanonicalEvent,
   CanonicalUsage,
   StopReason,
+  StreamErrorEvent,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 
 import { parseGoogleError, taggedAntigravityError } from "./error-class.ts"
@@ -57,6 +58,12 @@ export interface GeminiSseFrame {
       content?: { role?: string; parts?: GeminiPart[] }
       finishReason?: string
     }>
+    /**
+     * Why the server refused the prompt. The public Gemini API documents this
+     * field. No real Antigravity frame with it is known, so its place in this
+     * envelope is an assumption.
+     */
+    promptFeedback?: { blockReason?: string }
     usageMetadata?: GeminiUsageMetadata
     modelVersion?: string
     responseId?: string
@@ -104,6 +111,85 @@ function toUsage(raw: GeminiUsageMetadata | undefined): CanonicalUsage {
   return usage
 }
 
+/** A block or finish reason that is an enum value to show, never a free text or the enum default. */
+function reasonToShow(value: unknown): string | undefined {
+  if (typeof value !== "string" || !/^[A-Z][A-Z_]{0,39}$/.test(value)) return undefined
+  return value.endsWith("_UNSPECIFIED") ? undefined : value
+}
+
+/**
+ * The error of a stream that ended with no finish reason. Core keeps the text
+ * and the complete tool calls that arrived, or sends the request again.
+ */
+function closedStreamError(cause: Error): StreamErrorEvent {
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: "stream_closed_without_terminal",
+    cause,
+  }
+}
+
+/**
+ * The error of a reply that has frames and no candidate. With a block reason
+ * it is permanent. With none, the same request can give the same reply again,
+ * so the error has a provider code and core limits the retries. At that limit
+ * core replaces the message in its `error` event, but keeps the hint.
+ */
+function noCandidateError(blockReason: string | undefined): StreamErrorEvent {
+  if (blockReason !== undefined) {
+    const cause = new Error(`The Antigravity server blocked the prompt (${blockReason})`)
+    const code = "prompt_blocked"
+    Object.assign(cause, { code, errorClass: "permanent" })
+    return { type: "stream_error", retryable: false, category: "api", upstreamType: code, cause }
+  }
+  const cause = new Error(
+    "The Antigravity server answered with no content, possibly a blocked prompt",
+  )
+  const hint =
+    "The server sent no content. It possibly blocked the prompt: change the prompt, or try again."
+  const code = "no_candidate"
+  return closedStreamError(Object.assign(cause, { code, unknownProviderCode: code, hint }))
+}
+
+/**
+ * The error of a reply with thoughts, no answer and no finish reason. The same
+ * request can give the same reply again, and each try is billed, so the error
+ * has a provider code and core limits the retries. A connection that breaks
+ * with a RST, or with a FIN in a chunked body, throws in the reader and does
+ * not come here: its retries have no limit. A clean FIN on an HTTP/1.1 body
+ * with no length and no chunked framing looks the same as a normal server
+ * end, so after a thought it comes here and gets the limit.
+ */
+function noAnswerError(): StreamErrorEvent {
+  const cause = new Error("Antigravity stream closed without a finish reason")
+  const hint = "The server sent only thoughts and no answer. Try again, or change the prompt."
+  const code = "no_answer"
+  return closedStreamError(Object.assign(cause, { code, unknownProviderCode: code, hint }))
+}
+
+/**
+ * The error of a reply with no answer that ended with a finish reason that is
+ * not a normal end, for example `MALFORMED_FUNCTION_CALL`. The provider code
+ * has the reason, and core limits the retries. The stream did end, so this is
+ * not a closed stream: core must not continue from a blank text.
+ */
+function finishReasonError(finish: string): StreamErrorEvent {
+  const reason = reasonToShow(finish) ?? "unknown"
+  const code = `finish_reason_${reason.toLowerCase()}`
+  const cause = Object.assign(
+    new Error(`The Antigravity server ended the reply with no answer (${reason})`),
+    {
+      code,
+      unknownProviderCode: code,
+      errorClass: "transient",
+      hint: `The server ended the reply with no answer. Finish reason: ${reason}. Try again, or change the prompt.`,
+    },
+  )
+  return { type: "stream_error", retryable: true, category: "api", upstreamType: code, cause }
+}
+
 /** A tool call the frame stream emitted, for the stop reason. */
 interface ToolCall {
   id: string
@@ -121,7 +207,8 @@ interface ToolCall {
  * @param frames - Parsed JSON objects of the SSE `data:` lines.
  * @param opts - Model id, id minter and signature sink.
  * @yields Canonical events of one assistant message, ending with
- *   `message_delta` and `message_stop`.
+ *   `message_delta` and `message_stop`, or with `stream_error` when the
+ *   stream had no finish reason, or had no answer and an abnormal one.
  */
 export async function* translateAntigravityStream(
   frames: AsyncIterable<GeminiSseFrame>,
@@ -134,7 +221,14 @@ export async function* translateAntigravityStream(
   const toolCalls: ToolCall[] = []
   let stopReason: StopReason | null = null
   let usage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
-  let messageId = ""
+  let sawFrame = false
+  let sawCandidate = false
+  /** True after a tool call, or a text that is not blank. A thought is not an answer. */
+  let sawAnswer = false
+  /** The last finish reason, when it is not a normal end. */
+  let abnormalEnd: string | undefined
+  let sawUsage = false
+  let blockReason: string | undefined
   let minted = 0
   // A random stream tag keeps a fallback id unique across turns, so two turns
   // never share a key in the signature cache.
@@ -159,19 +253,26 @@ export async function* translateAntigravityStream(
       const status = frame.error.code ?? (quotaName ? 429 : 500)
       throw taggedAntigravityError(status, JSON.stringify(frame.error), null)
     }
+    sawFrame = true
     const response = frame.response
     if (!response) continue
 
     if (!started) {
       started = true
-      messageId = response.responseId ?? `antigravity-${Date.now()}`
+      const messageId = response.responseId ?? `antigravity-${Date.now()}`
       yield { type: "message_start", messageId, modelId: opts.modelId, initialUsage: usage }
     }
-    if (response.usageMetadata) usage = toUsage(response.usageMetadata)
+    if (response.usageMetadata) {
+      usage = toUsage(response.usageMetadata)
+      sawUsage = true
+    }
 
     const candidate = response.candidates?.[0]
+    blockReason ??= reasonToShow(response.promptFeedback?.blockReason)
     for (const part of candidate?.content?.parts ?? []) {
       if (part.functionCall) {
+        sawCandidate = true
+        sawAnswer = true
         for (const event of closeBlocks()) yield event
         const name = part.functionCall.name ?? "tool"
         const id =
@@ -188,6 +289,7 @@ export async function* translateAntigravityStream(
       }
       if (typeof part.text !== "string") continue
       if (part.text.length === 0) continue
+      sawCandidate = true
 
       if (part.thought) {
         if (openText !== null) {
@@ -202,6 +304,7 @@ export async function* translateAntigravityStream(
         continue
       }
 
+      if (part.text.trim().length > 0) sawAnswer = true
       if (openThinking !== null) {
         yield { type: "thinking_stop", index: openThinking }
         openThinking = null
@@ -213,20 +316,40 @@ export async function* translateAntigravityStream(
       yield { type: "text_delta", index: openText, text: part.text }
     }
 
-    const finish = candidate?.finishReason
+    // The default value of the enum is not an end, as in `geminiReplyComplete`.
+    const reason = candidate?.finishReason
+    const finish = reason === "FINISH_REASON_UNSPECIFIED" ? undefined : reason
+    // A candidate with no call, no text and no end says nothing: it is not an
+    // answer. A part with only a signature is also not an answer.
     if (finish) {
-      stopReason = FINISH_REASONS[finish] ?? "end_turn"
+      sawCandidate = true
+      const known = FINISH_REASONS[finish]
+      abnormalEnd = known === undefined || known === "error" ? finish : undefined
+      stopReason = known ?? "end_turn"
       if (stopReason === "end_turn" && toolCalls.length > 0) stopReason = "tool_use"
     }
   }
 
-  if (!started) {
-    messageId = `antigravity-${Date.now()}`
-    yield { type: "message_start", messageId, modelId: opts.modelId, initialUsage: usage }
-  }
   for (const event of closeBlocks()) yield event
-  if (stopReason === null) stopReason = toolCalls.length > 0 ? "tool_use" : "end_turn"
+  // Lost data comes first: core must not run the calls of a damaged batch.
   const lost = toolCalls.length > 0 && opts.frameLost?.() === true
+  if (abnormalEnd !== undefined && !sawAnswer) {
+    // Core ends the turn as "completed" for each end with no tool call.
+    if (sawUsage) yield { type: "message_delta", stopReason: null, usage }
+    yield finishReasonError(abnormalEnd)
+    return
+  }
+  if (stopReason === null) {
+    if (!lost) {
+      // The tokens are billed. A null reason and no `message_stop`: not complete.
+      if (sawUsage) yield { type: "message_delta", stopReason: null, usage }
+      if (sawFrame && !sawCandidate) yield noCandidateError(blockReason)
+      else if (sawCandidate && !sawAnswer) yield noAnswerError()
+      else yield closedStreamError(new Error("Antigravity stream closed without a finish reason"))
+      return
+    }
+    stopReason = "tool_use"
+  }
   yield { type: "message_delta", stopReason, ...(lost ? { lostToolData: true } : {}), usage }
   yield { type: "message_stop" }
 }
@@ -249,10 +372,25 @@ export function stripJsonFence(text: string): string {
 }
 
 /**
+ * The error of a JSON schema reply that was cut after text. The provider code
+ * makes core send the full request again, a limited number of times.
+ */
+function cutJsonError(): StreamErrorEvent {
+  const cause = new Error("The JSON reply was cut before its end")
+  const hint = "The server did not send the full JSON reply. Try again, or ask for a shorter reply."
+  const code = "json_reply_cut"
+  return closedStreamError(Object.assign(cause, { code, unknownProviderCode: code, hint }))
+}
+
+/**
  * The events of a JSON schema call: the text of the turn goes out as one
  * text block with the fence removed ({@link stripJsonFence}). Thinking and
  * tool events pass through. The text block opens at the index of the first
  * text event, and closes before `message_delta`.
+ *
+ * The text of a reply that is cut, or that lost a tool call, is dropped with no
+ * text block. With a text block, core asks the model to continue, and the end
+ * of a JSON can then look like a complete reply. See {@link cutJsonError}.
  */
 export async function* unfenceJsonText(
   events: AsyncIterable<CanonicalEvent>,
@@ -269,7 +407,15 @@ export async function* unfenceJsonText(
       continue
     }
     if (ev.type === "text_stop") continue
-    if (ev.type === "message_delta" && textIndex !== null) {
+    if (ev.type === "stream_error" && textIndex !== null) {
+      // An error with a finish reason is not a cut: keep its reason.
+      yield ev.upstreamType === "stream_closed_without_terminal" ? cutJsonError() : ev
+      continue
+    }
+    const dropped =
+      ev.type === "message_delta" &&
+      (ev.stopReason === null || (ev.lostToolData === true && ev.stopReason === "tool_use"))
+    if (ev.type === "message_delta" && !dropped && textIndex !== null) {
       yield { type: "text_start", index: textIndex }
       yield { type: "text_delta", index: textIndex, text: stripJsonFence(text) }
       yield { type: "text_stop", index: textIndex }

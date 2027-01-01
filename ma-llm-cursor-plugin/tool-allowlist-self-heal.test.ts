@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { cursorAdapter } from "./adapter.ts"
 import { cursorCaps } from "./capabilities.ts"
 import { connectFrameProto } from "./connect/stream.ts"
@@ -22,6 +23,8 @@ import type { NetworkClient, NetworkRequestInput, NetworkResponse } from "./lib/
 import { encMsg, encString } from "./proto/wire.ts"
 import { withToolAllowlistSelfHeal } from "./tool-allowlist-self-heal.ts"
 import { CURSOR_STREAM_CONTENT_TYPE, CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 const model = {
   id: "cursor-auto",

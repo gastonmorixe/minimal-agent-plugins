@@ -230,13 +230,38 @@ function compactSummarySystem(facts: SyntheticFacts): string {
   return focus === undefined ? base : `${base}\n\nFocus for this compaction (verbatim): ${focus}`
 }
 
+/** An optional count fact: absent gives 0. A non-number throws. */
+function optNum(kind: SyntheticKind, facts: SyntheticFacts, key: string): number {
+  return facts[key] === undefined ? 0 : num(kind, facts, key)
+}
+
+/** What the summary does not have, and where the transcript is. "" when nothing is missing. */
+function summaryLossLine(k: SyntheticKind, facts: SyntheticFacts): string {
+  const messages = optNum(k, facts, "omittedMessages")
+  const chars = optNum(k, facts, "missingChars")
+  const parts: string[] = []
+  if (messages > 0) parts.push(`${messages} older message${messages === 1 ? "" : "s"}`)
+  if (chars > 0) {
+    const where = messages > 0 ? "another" : "a"
+    parts.push(`${chars} character${chars === 1 ? "" : "s"} from the middle of ${where} message`)
+  }
+  if (parts.length === 0) return ""
+  const path = optStr(k, facts, "transcriptPath")
+  const they = messages + chars === 1 ? "It" : "They"
+  const file =
+    path === undefined
+      ? ""
+      : ` The full transcript is in this file: ${path}. Read it when you need a missing detail.`
+  return `\nThe summary does not include ${parts.join(" and ")}. ${they} did not fit in the summary request.${file}\n`
+}
+
 /** `compact.local_checkpoint`: the checkpoint prose after the tag line. */
 function compactLocalCheckpoint(facts: SyntheticFacts): string {
   const k: SyntheticKind = "compact.local_checkpoint"
   const focus = optStr(k, facts, "focus")
   const summary = optStr(k, facts, "summary") ?? fill(compactLocalStubMd)
   const focusLine = focus === undefined ? "" : `\nFocus (verbatim): ${focus}\n`
-  return `## Context checkpoint\n${focusLine}\n${summary}`
+  return `## Context checkpoint\n${focusLine}${summaryLossLine(k, facts)}\n${summary}`
 }
 
 /** One schema error `i` of the flat indexed facts (`path.i`, `rule.i`, ...). */

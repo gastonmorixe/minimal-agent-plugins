@@ -12,6 +12,7 @@
  * | completed | error                            | end_turn + notice + `_meta` |
  * | truncated | (none) + max_tokens_capped        | max_tokens |
  * | truncated | (none) + stream_interrupted_capped | end_turn + `_meta` reason (core's own notice is already sent) |
+ * | truncated | any + reply_incomplete           | end_turn (context window: max_tokens) + `_meta` reason |
  * | aborted   | any                              | cancelled (never a JSON-RPC error) |
  * | failed    | -                                | JSON-RPC error, error text sent first |
  * | waiting   | -                                | JSON-RPC error, error text sent first |
@@ -92,9 +93,12 @@ export function decideStopReason(inputs: StopInputs): StopDecision {
     case "refused":
       return { kind: "reply", stopReason: "refusal" }
     case "truncated":
-      return cause.reason === "max_tokens"
-        ? { kind: "reply", stopReason: "max_tokens" }
-        : { kind: "reply", stopReason: "end_turn", meta: { [META_REASON]: "interrupted_text" } }
+      if (cause.reason === "max_tokens") return { kind: "reply", stopReason: "max_tokens" }
+      return {
+        kind: "reply",
+        stopReason: cause.reason === "context_window_exceeded" ? "max_tokens" : "end_turn",
+        meta: { [META_REASON]: cause.reason },
+      }
     case "aborted":
       return { kind: "reply", stopReason: "cancelled" }
     case "failed": {
@@ -187,8 +191,10 @@ function fromProviderStopReason(reason: ProviderStopReason): StopDecision {
     case null:
       return { kind: "reply", stopReason: "end_turn" }
     default: {
+      // A new reason of a provider at run time: core completed the turn.
       const _exhaustive: never = reason
-      throw new Error(`unhandled provider stop reason: ${String(_exhaustive)}`)
+      const meta = { [META_STOP_REASON]: String(_exhaustive) }
+      return { kind: "reply", stopReason: "end_turn", meta }
     }
   }
 }

@@ -133,6 +133,24 @@ describe("translateAntigravityStream tool calls", () => {
     expect(events.some((ev) => ev.type === "thinking_signature")).toBe(false)
   })
 
+  it("sends the signature of a call with no text and no end to signatureSink", async () => {
+    const functionCall = { id: "call_a", name: "Demo", args: {} }
+    const parts = [{ thoughtSignature: "alone" }, { functionCall, thoughtSignature: "of_call" }]
+    const source = (async function* () {
+      yield { response: { candidates: [{ content: { parts } }] } }
+    })()
+    const seen: Array<[string, string]> = []
+    const signatureSink = (id: string, sig: string) => void seen.push([id, sig])
+    const events = await Array.fromAsync(
+      translateAntigravityStream(source, { modelId: "m", signatureSink }),
+    )
+    expect(seen).toEqual([["call_a", "of_call"]])
+    expect(events.at(-1)).toMatchObject({
+      type: "stream_error",
+      cause: { message: "Antigravity stream closed without a finish reason" },
+    })
+  })
+
   it("emits two calls for a parallel batch and reports stop reason tool_use", async () => {
     const events = await collect("stream-tool-parallel.sse")
     const starts = events.filter((ev) => ev.type === "tool_use_start")
@@ -282,13 +300,19 @@ describe("translateAntigravityStream errors", () => {
     expect(err.resetAt).toBeGreaterThanOrEqual(before + 10_800_000)
   })
 
-  it("produces a valid message even when the stream carries no frame", async () => {
+  it("reports a closed stream when the stream carries no frame", async () => {
     const events: CanonicalEvent[] = []
     for await (const ev of translateAntigravityStream((async function* () {})(), {
       modelId: "gemini-4-neon",
     })) {
       events.push(ev)
     }
-    expect(types(events)).toEqual(["message_start", "message_delta", "message_stop"])
+    expect(events).toMatchObject([
+      {
+        type: "stream_error",
+        retryable: true,
+        upstreamType: "stream_closed_without_terminal",
+      },
+    ])
   })
 })

@@ -30,6 +30,7 @@ import { describe, expect, test } from "bun:test"
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import type { ProviderAuth, RunContext } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { useOfflineFetch } from "./__fixtures__/offline-fetch.ts"
 import { cursorAdapter } from "./adapter.ts"
 import { cursorCaps } from "./capabilities.ts"
@@ -37,6 +38,8 @@ import { agentRunUrl } from "./connect/hosts.ts"
 import { connectStreamPost } from "./connect/stream.ts"
 import type { NetworkClient, NetworkRequestInput, NetworkResponse } from "./lib/net-types.ts"
 import { CURSOR_STREAM_CONTENT_TYPE, CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 const ZERO_PRICING = {
   inputUSD: 0,

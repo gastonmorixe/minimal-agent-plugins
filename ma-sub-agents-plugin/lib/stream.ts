@@ -60,6 +60,12 @@ export interface StreamResult {
   readonly text: string
   readonly outcome: string
   readonly stopReason: string | null
+  /**
+   * Why the last reply of a `truncated` run is not complete. `interrupted_text`
+   * is a cut stream. Absent for the output limit, a SIGTERM and an older CLI. A
+   * newer CLI can send a value that is not known here.
+   */
+  readonly truncatedReason?: string
   readonly durationMs: number
   readonly inputTokens: number
   readonly outputTokens: number
@@ -142,11 +148,15 @@ export interface StreamState {
   lastActivity?: string
   /** Tail of the text block being streamed right now (from `text_delta`). */
   liveText: string
-  /** The text items of the newest model response (reset per turn). */
+  /** The text items of the newest answer (reset per turn, but not when a turn continues it). */
   turnTexts: string[]
+  /** The next turn continues the answer: the output limit or a cut stream ended the last one. */
+  continued?: boolean
   /** The newest non-empty assistant response text (the distill fallback). */
   lastResponseText?: string
   lastNotice?: string
+  /** What ended the newest turn before its answer was complete (a `*_capped` notice). */
+  cappedBy?: "max_tokens" | "stream"
   error?: StreamError
   /** `run_finished.outcome`. */
   outcome?: string
@@ -264,6 +274,7 @@ interface MaybeLine {
   turn?: number
   usage?: MaybeUsage
   stopReason?: string | null
+  truncatedReason?: string
   // item_* / tool_result
   itemType?: string
   id?: string
@@ -275,7 +286,7 @@ interface MaybeLine {
   outputSummary?: string
   durationMs?: number
   // notice / error / run_finished / result
-  notice?: { kind?: string; message?: string; severity?: string }
+  notice?: { kind?: string; message?: string; severity?: string; droppedToolCall?: boolean }
   message?: string
   code?: string
   hint?: string
@@ -362,7 +373,9 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
       break
     case "turn_started":
       s.turns = Math.max(s.turns, num(e.turn))
-      s.turnTexts = []
+      if (!s.continued) s.turnTexts = []
+      s.continued = false
+      delete s.cappedBy
       s.liveText = ""
       s.phase = "waiting"
       break
@@ -456,6 +469,13 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
       break
     }
     case "notice": {
+      const kind = e.notice?.kind
+      if (kind === "max_tokens_continuing" || kind === "stream_interrupted_continuing") {
+        // The text before a dropped tool call is not a piece. An older core has no such field.
+        s.continued = e.notice?.droppedToolCall !== true
+      }
+      if (kind === "max_tokens_capped") s.cappedBy = "max_tokens"
+      if (kind === "stream_interrupted_capped") s.cappedBy = "stream"
       const msg = e.notice?.message ?? e.notice?.kind
       if (typeof msg === "string" && msg) {
         s.lastNotice = oneLine(msg, 160)
@@ -487,6 +507,9 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
         text: typeof e.text === "string" ? e.text : "",
         outcome,
         stopReason: typeof e.stopReason === "string" ? e.stopReason : null,
+        ...(typeof e.truncatedReason === "string" && e.truncatedReason
+          ? { truncatedReason: e.truncatedReason }
+          : {}),
         durationMs: num(e.durationMs),
         inputTokens: num(u.inputTokens),
         outputTokens: num(u.outputTokens),
@@ -605,6 +628,51 @@ export function streamFailure(s: StreamState): string | undefined {
     return `${oneLine(s.error.message, 220)}${hint}`
   }
   return outcome === "aborted" ? "run aborted" : "run failed"
+}
+
+/** The cause for each `truncatedReason` of the `result` line. */
+const TRUNCATION_CAUSES: ReadonlyMap<string, string> = new Map([
+  ["interrupted_text", "the model stream was cut before the answer was complete"],
+  ["response_incomplete", "the provider ended the reply before it was complete"],
+  ["pause_turn", "the provider paused the turn before the answer was complete"],
+  [
+    "context_window_exceeded",
+    "the context window of the model was full before the answer was complete",
+  ],
+])
+
+/** A reason code that is short and safe to show. */
+const REASON_CODE = /^\w{1,40}$/
+
+/** The cause for a reason of the `result` line. A reason that is not known gets a general text. */
+function reasonCause(reason: string): string {
+  const code = REASON_CODE.test(reason) ? ` (${reason})` : ""
+  return TRUNCATION_CAUSES.get(reason) ?? `the run ended before its answer was complete${code}`
+}
+
+/**
+ * Why the answer of a run is not complete, when its `result` line has the
+ * outcome `truncated`, else `undefined`. The reason of the line goes first. With
+ * no reason and no sign of the output limit or of a cut, a stop ended the run
+ * (for example a SIGTERM and its final turn).
+ * The text can be from an earlier reply: {@link streamFinalText} uses it when
+ * the final reply has none.
+ */
+export function streamTruncation(s: StreamState): string | undefined {
+  if (s.result?.outcome !== "truncated") return undefined
+  const { truncatedReason } = s.result
+  // The notice goes first: an older CLI can send the stop reason of an earlier turn.
+  const by = s.cappedBy ?? (s.result.stopReason === "max_tokens" ? "max_tokens" : undefined)
+  const cause =
+    truncatedReason !== undefined
+      ? reasonCause(truncatedReason)
+      : by === "max_tokens"
+        ? "the answer was cut at the output limit"
+        : by === "stream"
+          ? reasonCause("interrupted_text")
+          : "the run was stopped before its answer was complete"
+  const earlier = !s.result.text.trim() && s.lastResponseText !== undefined
+  return earlier ? `${cause}. The text is from an earlier reply` : cause
 }
 
 /** Human lines for `AgentOutput`: `HH:MM:SS → Bash: bun test`. */

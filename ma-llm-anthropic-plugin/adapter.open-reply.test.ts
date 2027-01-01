@@ -87,4 +87,56 @@ describe("005: an Anthropic reply that is complete", () => {
     expect(r.requests).toBe(2)
     expect(r.response?.text).toBe("hi")
   }, 15_000)
+
+  it("keeps the text of a clean close before message_stop, with no chain id", async () => {
+    const r = await turn([...MESSAGES_REPLY.slice(0, 3), "END"], MESSAGES_REPLY)
+    expect(r.error).toBeUndefined()
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({
+      text: "hi",
+      stopDetails: { type: "stream_closed_without_terminal" },
+    })
+    const history = [
+      { role: "assistant" as const, content: [{ type: "text" as const, text: "hi" }] },
+    ]
+    expect(previousMessageIdFor(history)).toBeNull()
+  }, 15_000)
+
+  it("is complete after a clean close that comes after the stop reason", async () => {
+    const r = await turn([...MESSAGES_REPLY.slice(0, 5), "END"], MESSAGES_REPLY)
+    expect(r.error).toBeUndefined()
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({ text: "hi", stopReason: "end_turn", stopDetails: null })
+  }, 15_000)
+
+  it("is an abort when the user stops it after the stop reason, also with a clean close", async () => {
+    const r = await runTurn({
+      adapter: anthropicAdapter,
+      model,
+      auth: OAUTH,
+      scripts: [MESSAGES_REPLY.slice(0, 5), MESSAGES_REPLY],
+      abortAfterTextMs: 50,
+      abortAsEnd: true,
+    })
+    expect(r.error).toMatchObject({ name: "AbortError" })
+    expect(r.response).toBeUndefined()
+    expect(r.requests).toBe(1)
+  }, 15_000)
+
+  it("is a cut when the message_stop frame is not complete", async () => {
+    const r = await turn([...MESSAGES_REPLY.slice(0, 5), 'data: {"type":"mess', "END"])
+    expect(r.error).toBeUndefined()
+    expect(r.requests).toBe(1)
+    expect(r.response).toMatchObject({
+      text: "hi",
+      stopDetails: { type: "stream_closed_without_terminal" },
+    })
+  }, 15_000)
+
+  it("is sent again after a clean close with no output", async () => {
+    const r = await turn([...MESSAGES_REPLY.slice(0, 1), "END"], MESSAGES_REPLY)
+    expect(r.error).toBeUndefined()
+    expect(r.requests).toBe(2)
+    expect(r.response?.text).toBe("hi")
+  }, 15_000)
 })

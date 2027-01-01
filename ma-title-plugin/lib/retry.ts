@@ -119,13 +119,20 @@ const TRANSIENT_TEXT =
  */
 const BILLING_TEXT = /insufficient_quota|billing|quota_exceeded/i
 
+/**
+ * A reply that the server closed before its end. Each request can be billed and
+ * can end the same way, so it uses an attempt. {@link TRANSIENT_TEXT} also
+ * matches these texts. Only the text comes from core: there is no code.
+ */
+const CUT_TEXT = /^(Anthropic|Chat|Antigravity) stream closed with/
+
 /** The HTTP status in an adapter error text (`<label> <status>: <body>`). */
 const STATUS_TEXT = /(?:^|\s)([1-5]\d\d):/
 
 /** The class of an error text (a `transport` detail or a thrown message). */
 function classifyText(text: string): FailureClass {
   if (text === "") return "final"
-  if (BILLING_TEXT.test(text)) return "final"
+  if (BILLING_TEXT.test(text) || CUT_TEXT.test(text)) return "final"
   const status = STATUS_TEXT.exec(text)?.[1]
   if (status !== undefined) {
     const n = Number(status)

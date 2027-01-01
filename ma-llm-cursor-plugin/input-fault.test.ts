@@ -19,6 +19,7 @@ import {
   value,
   wrongLength,
 } from "./__fixtures__/input-frames.ts"
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import {
   call,
   frame,
@@ -33,6 +34,8 @@ import { decodeAgentServerExec, findUnsupportedExec } from "./proto/exec-server-
 import { decodeInteractionQuery } from "./proto/interaction-query.ts"
 import { decodeKvServerMessage } from "./proto/kv.ts"
 import { concat, encKey, encMsg, encString, encVarint, encVarintField } from "./proto/wire.ts"
+
+useNoCarryFiles()
 
 const END = frame(TURN_ENDED)
 /** A valid request of each native kind that MA runs. */

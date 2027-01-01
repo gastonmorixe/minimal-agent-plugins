@@ -71,7 +71,7 @@ export function waitNoticeFor(status: StatusFields): AcpNotice | undefined {
   const { phase, nextDelayMs, resetAt } = status
   if (phase !== "retrying" && phase !== "waiting_for_quota") return undefined
   if (nextDelayMs === undefined || !(nextDelayMs > 0)) return undefined
-  const cause = status.cause ?? "error"
+  const cause = status.detail ? "the server sent an empty reply" : (status.cause ?? "error")
   const number = status.attempt === undefined ? "" : ` (try ${status.attempt})`
   const wait = formatWait(nextDelayMs)
   if (phase === "waiting_for_quota") {

@@ -573,7 +573,7 @@
                 "type": "string"
               },
               "mode": {
-                "description": "- `tail`: keep the last messages, with no summary.\n- `local`: write a checkpoint summary.\n- `remote`: use the provider endpoint. If not possible, write a checkpoint without a summary.",
+                "description": "- `tail`: keep the last messages, with no summary.\n- `local`: write a checkpoint summary.\n- `remote`: use the provider endpoint. If not possible, do the same as `local`.",
                 "enum": [
                   "tail",
                   "local",

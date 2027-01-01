@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { runCursorBidi } from "./bidi-run.ts"
 import { connectFrameProto, parseConnectFrames } from "./connect/stream.ts"
 import { resetCursorBidiSessionsForTests } from "./cursor-bidi-session.ts"
@@ -26,6 +27,8 @@ import {
   getFirstString,
   getFirstVarint,
 } from "./proto/wire.ts"
+
+useNoCarryFiles()
 
 function execFrameBody(fieldNo: number, args: Uint8Array): Uint8Array {
   return concat(encVarintField(1, 3), encMsg(19, encString(1, "span")), encMsg(fieldNo, args))

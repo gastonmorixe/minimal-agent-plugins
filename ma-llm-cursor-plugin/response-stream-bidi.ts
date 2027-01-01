@@ -21,8 +21,14 @@ import {
   type CursorUsageState,
   cursorUsageReceipts,
   cursorUsageToCanonical,
+  hasTokenCount,
 } from "./cursor-usage.ts"
-import { classifyConnectCode, connectEndStreamCause } from "./error-class.ts"
+import {
+  classifyConnectCode,
+  connectEndStreamCause,
+  cutStreamError,
+  emptyStreamError,
+} from "./error-class.ts"
 import { extractServerTextEvents, parseConnectEndStreamError } from "./proto/agent-run.ts"
 import {
   type DecodedExecMcpArgs,
@@ -136,6 +142,10 @@ export class CursorBidiEnvelopeTranslator {
   private readonly execNumbers = new Map<number, HostCall | Uint8Array>()
   /** A tool result went on the wire, so the server must end with `turn_ended`. */
   private continued = false
+  /** Text or thinking arrived in this attempt. */
+  private sawOutput = false
+  /** A token count arrived in this attempt, and the host did not get it yet. */
+  private sawUsage = false
 
   constructor(private readonly opts: TranslateCursorBidiOpts) {
     this.messageId = opts.messageId ?? crypto.randomUUID()
@@ -167,6 +177,8 @@ export class CursorBidiEnvelopeTranslator {
   /** Clear the pause after the result of the pending exec went on the wire. */
   clearAfterMcpReply(): void {
     this.noteResultSent()
+    this.sawOutput = false
+    this.sawUsage = false
     this.pendingExec = undefined
     this.pendingToolIndex = undefined
     this.pendingToolId = undefined
@@ -196,7 +208,7 @@ export class CursorBidiEnvelopeTranslator {
         })
         return { events, streamEnded: true, pauseForToolUse: false }
       }
-      events.push(...this.finishOnClose())
+      events.push(...this.finishOnClose(false, true))
       return { events, streamEnded: true, pauseForToolUse: false }
     }
 
@@ -260,7 +272,7 @@ export class CursorBidiEnvelopeTranslator {
     return { events: [], streamEnded: false, pauseForToolUse: false, reply }
   }
 
-  /** Emit terminal events when the envelope stream ends without turn_ended. */
+  /** Emit the events of a normal end, also with no `turn_ended` (an abort). */
   finishIfStarted(): CanonicalEvent[] {
     if (!this.started) return []
     return this.finish(this.sawToolUse ? "tool_use" : "end_turn")
@@ -272,48 +284,24 @@ export class CursorBidiEnvelopeTranslator {
    * turn. Cursor answers HTTP 200 and then closes at once when the account is
    * at its usage limit, so the user saw "no reply, no error".
    *
-   * After a tool result, a close with no `turn_ended` is an error also when
-   * there is output. An abort by the host (`aborted`) is not an error.
+   * With output, or after a tool result, a close with no `turn_ended` is a cut
+   * reply: a retryable error. A retry opens a new Run, and the results of the
+   * completed tools are in its history, so the host does not run them again.
+   * An abort by the host (`aborted`) is not an error. `endSeen`: the end frame came.
    */
-  finishOnClose(aborted = false): CanonicalEvent[] {
-    if (this.continued && !aborted) {
-      return [...this.closeText(), ...this.closeThinking(), this.closedEarlyError()]
+  finishOnClose(aborted = false, endSeen = false): CanonicalEvent[] {
+    if ((this.continued || this.started) && !aborted) {
+      // The tokens are billed. A null reason and no `message_stop`: not complete.
+      const usage = cursorUsageToCanonical(this.usageState)
+      return [
+        ...this.closeText(),
+        ...this.closeThinking(),
+        ...(this.sawUsage ? [{ type: "message_delta" as const, stopReason: null, usage }] : []),
+        cutStreamError(this.sawOutput, endSeen),
+      ]
     }
     if (this.started || this.sawToolUse) return this.finishIfStarted()
-    return [this.emptyStreamError()]
-  }
-
-  /**
-   * The host keeps partial text and continues from it. With no text it sends
-   * the request again. That opens a new Run, and the results of the completed
-   * tools are in its history, so the host does not run them again.
-   */
-  private closedEarlyError(): CanonicalEvent {
-    return {
-      type: "stream_error",
-      retryable: true,
-      category: "api",
-      upstreamType: "stream_closed_without_terminal",
-      cause: new Error("Cursor closed the connection after a tool result, before the turn ended."),
-    }
-  }
-
-  private emptyStreamError(): CanonicalEvent {
-    return {
-      type: "stream_error",
-      retryable: false,
-      category: "api",
-      upstreamType: "cursor_empty_stream",
-      // Usually the usage limit: retrying the same request does not help.
-      cause: tagUpstreamError(
-        new Error(
-          "Cursor closed the stream with no content (HTTP 200, zero frames of output). " +
-            "This usually means the account hit its usage limit or the request was rejected. " +
-            "Check cursor.com usage, or try another Cursor credential.",
-        ),
-        { errorClass: "permanent" },
-      ),
-    }
+    return [emptyStreamError()]
   }
 
   private openMessage(): CanonicalEvent[] {
@@ -509,6 +497,7 @@ export class CursorBidiEnvelopeTranslator {
     let pauseForToolUse = false
     for (const ev of extractServerTextEvents(payload)) {
       applyCursorUsageEvent(this.usageState, ev)
+      this.sawUsage ||= hasTokenCount(ev)
       if (
         ev.kind === "heartbeat" ||
         ev.kind === "token_delta" ||
@@ -534,6 +523,7 @@ export class CursorBidiEnvelopeTranslator {
         continue
       }
       if (ev.kind === "text_delta" && ev.text) {
+        this.sawOutput = true
         events.push(...this.openMessage())
         events.push(...this.closeThinking())
         if (!this.textOpen) {
@@ -543,6 +533,7 @@ export class CursorBidiEnvelopeTranslator {
         }
         events.push({ type: "text_delta", index: this.textIndex, text: ev.text })
       } else if (ev.kind === "thinking_delta" && ev.text) {
+        this.sawOutput = true
         events.push(...this.openMessage())
         events.push(...this.closeText())
         if (!this.thinkingOpen) {

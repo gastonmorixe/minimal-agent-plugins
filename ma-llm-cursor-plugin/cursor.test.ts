@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { useOfflineFetch } from "./__fixtures__/offline-fetch.ts"
 import { cursorAdapter, cursorProviderPlugin } from "./adapter.ts"
 import { buildCursorApiKeyCredential, cursorApiKeyAuth, readCursorApiKey } from "./auth.ts"
@@ -26,6 +27,8 @@ import {
   getFirstVarint,
 } from "./proto/wire.ts"
 import { CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 describe("cursor wire model id aliases", () => {
   test("auto display slug resolves to default for AgentService/Run", () => {

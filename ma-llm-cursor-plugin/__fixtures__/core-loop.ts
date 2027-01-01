@@ -41,7 +41,7 @@ function networkOf(server: FakeCursorServer): NetworkClient {
           status: res.status,
           headers: res.headers as Headers,
           body: res.body,
-          transport: { id: "fake", protocol: "h2" },
+          transport: { id: "fake", protocol: "h2", endIsSure: true },
         })
         return Object.assign(out, { writeRequestBody, endRequestBody })
       },

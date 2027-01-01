@@ -31,6 +31,14 @@ import {
   type OpenAIResponsesRequestBody,
 } from "./request-body.ts"
 
+/**
+ * The one switch of the remote compaction. Off: the encrypted item goes back
+ * as text, not as a `compaction` input item, so the model loses the old
+ * context. Set it to true only when the next request sends the item itself.
+ * Open cases: blank `encrypted_content`, a message item that is `incomplete`, zero-width text.
+ */
+export const REMOTE_COMPACT_ENABLED: boolean = false
+
 /** Wire body for POST /responses/compact (subset of Responses request). */
 export interface OpenAIResponsesCompactBody {
   model: string
@@ -61,6 +69,26 @@ export type OpenAICompactOutputItem =
 
 export interface OpenAICompactResponse {
   output: OpenAICompactOutputItem[]
+  /** Absent in a plain compaction answer. Only `completed` is a good end. */
+  status?: unknown
+  error?: unknown
+  incomplete_details?: unknown
+}
+
+/** A short code that is safe to show, with a comma before it, or `""`. */
+function codeText(facts: unknown, key: "code" | "reason"): string {
+  const code = (facts as Record<string, unknown> | null | undefined)?.[key]
+  return typeof code === "string" && /^[\w.-]{1,64}$/.test(code) ? `, ${code}` : ""
+}
+
+/** Throw when the answer has an error or an end that is not `completed`. */
+function assertCompleteAnswer(answer: OpenAICompactResponse | null): void {
+  const { status, error, incomplete_details: details } = answer ?? {}
+  const badStatus = status !== undefined && status !== null && status !== "completed"
+  if (!badStatus && !error && !details) return
+  const end = codeText({ code: badStatus ? status : undefined }, "code")
+  const cause = codeText(error, "code") || codeText(details, "reason")
+  throw new Error(`OpenAI Responses Compact API: the answer is not complete${end}${cause}`)
 }
 
 /**
@@ -98,7 +126,7 @@ export function openAICompactUrl(auth: ProviderAuth): string {
 
 /**
  * Call the remote compact endpoint and return parsed `output` items.
- * Throws on non-2xx or malformed JSON.
+ * Throws on non-2xx, malformed JSON, or an answer that is not complete.
  */
 export async function callOpenAIResponsesCompact(opts: {
   req: CanonicalRequest
@@ -139,6 +167,7 @@ export async function callOpenAIResponsesCompact(opts: {
   } catch {
     throw new Error(`OpenAI Responses Compact API: invalid JSON body`)
   }
+  assertCompleteAnswer(parsed as OpenAICompactResponse | null)
   const output = (parsed as OpenAICompactResponse | null)?.output
   if (!Array.isArray(output)) {
     throw new Error(`OpenAI Responses Compact API: missing output array`)
@@ -151,8 +180,6 @@ export async function callOpenAIResponsesCompact(opts: {
  * old tag template; now the tag comes from the sideband API.
  */
 export const REMOTE_CHECKPOINT_PROSE = "[context compacted by provider]"
-/** The checkpoint prose when the endpoint keeps no item. */
-export const REMOTE_EMPTY_CHECKPOINT_PROSE = "[context compacted by provider: no retained items]"
 
 /** The sideband kind of the checkpoint tag (declared by ma-turn-recovery-plugin). */
 const COMPACTION_KIND = "compaction"
@@ -165,7 +192,7 @@ const COMPACTION_KIND = "compaction"
  */
 function checkpointText(
   sb: SidebandApi | undefined,
-  attrs: { kind: "remote" | "remote-empty"; enc?: string },
+  attrs: { kind: "remote"; enc: string },
   prose: string,
 ): string {
   const tag =
@@ -181,7 +208,10 @@ function checkpointText(
  *
  * - encrypted compaction items → one system-visible checkpoint string
  * - message items with text → role-preserving text messages
- * - everything else dropped (tools, triggers, developer wrappers)
+ * - everything else dropped (tools, triggers, developer wrappers, a
+ *   compaction item with no `encrypted_content`)
+ *
+ * An empty list means "no usable item": core then does not use the answer.
  *
  * @param output - The compact endpoint output items.
  * @param sb - The session sideband API (`RunContext.sideband`). It renders
@@ -200,11 +230,12 @@ export function compactOutputToMessages(
         typeof (item as { encrypted_content?: unknown }).encrypted_content === "string"
           ? (item as { encrypted_content: string }).encrypted_content
           : ""
+      if (enc === "") continue
       // Keep encrypted blob so a future encoder can rehydrate wire items.
       // Also give the model a readable checkpoint line.
       const marker = checkpointText(
         sb,
-        enc ? { kind: "remote", enc: encodeURIComponent(enc) } : { kind: "remote" },
+        { kind: "remote", enc: encodeURIComponent(enc) },
         REMOTE_CHECKPOINT_PROSE,
       )
       out.push({ role: "user", content: marker })
@@ -224,12 +255,6 @@ export function compactOutputToMessages(
       continue
     }
     // Drop function_call / outputs / compaction_trigger / other.
-  }
-  if (out.length === 0) {
-    out.push({
-      role: "user",
-      content: checkpointText(sb, { kind: "remote-empty" }, REMOTE_EMPTY_CHECKPOINT_PROSE),
-    })
   }
   return out
 }

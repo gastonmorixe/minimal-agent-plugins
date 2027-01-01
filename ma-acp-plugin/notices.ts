@@ -90,6 +90,16 @@ export function noticeTitle(notice: TurnNotice): string {
       return "Stop hook limit reached"
     case "media_stripped":
       return "Media input replaced with text"
+    case "reply_incomplete":
+      return "Reply incomplete"
+    case "stop_reason_unknown":
+      return "Unknown stop reason"
+    case "context_cut_no_summary":
+      return "Context full, older messages removed"
+    case "summary_input_cut":
+      return "Summary without some older messages"
+    case "compaction_failed":
+      return "Automatic compaction failed"
     default: {
       const _exhaustive: never = notice
       throw new Error(`unknown notice kind: ${JSON.stringify(_exhaustive)}`)

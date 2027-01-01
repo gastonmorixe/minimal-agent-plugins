@@ -36,7 +36,9 @@ Today core asks this plugin for `tool_result.handler_error` only. The other thre
 ## Compaction text
 
 The plugin also owns the 3 `compact.*` kinds (15d.2): `compact.summary_system` `{focus?}`,
-`compact.tail_checkpoint` `{retained}` and `compact.local_checkpoint` `{focus?, summary?}`. The texts are in
+`compact.tail_checkpoint` `{retained}` and `compact.local_checkpoint`
+`{focus?, summary?, omittedMessages?, missingChars?, transcriptPath?}`. The last three facts say what the
+summary does not have, and add one paragraph before the summary. The texts are in
 `prompts/compact-*.md`. They are a byte-equal move of the old core text, pinned by
 `provider.compact.parity.test.ts` against `tests/text-parity/fixtures/compact.json`. Core keeps the
 `<ma::context::compaction kind="..." />` tag line and does not call these kinds yet (15d.3b).

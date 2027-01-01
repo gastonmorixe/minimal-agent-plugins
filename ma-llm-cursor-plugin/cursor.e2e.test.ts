@@ -16,6 +16,7 @@ import { describe, expect, test } from "bun:test"
 import type { ProviderAuth } from "@minimal-agent/core/plugin-api/llm/provider-auth"
 import { parseJsonc } from "@minimal-agent/core/plugin-api/utils/jsonc"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { cursorAdapter } from "./adapter.ts"
 import { CURSOR_API_KEY_AUTH, readCursorApiKey } from "./auth.ts"
 import { cursorCaps } from "./capabilities.ts"
@@ -25,6 +26,8 @@ import type { NetworkClient } from "./lib/net-types.ts"
 import type { AuthSecretBag } from "./lib/provider-plugin.ts"
 import { CURSOR_OAUTH, readCursorOAuthAuth } from "./oauth-login.ts"
 import { CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 const skip = !process.env.E2E
 

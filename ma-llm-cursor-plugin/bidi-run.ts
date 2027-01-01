@@ -215,6 +215,10 @@ function bidiSessionKeyFor(req: CanonicalRequest, sessionId: string): string {
 const errorClassOf = (error: unknown): unknown =>
   (error as { errorClass?: unknown } | null | undefined)?.errorClass
 
+/** True for an error whose retries core limits. */
+const hasProviderCode = (error: unknown): boolean =>
+  (error as { unknownProviderCode?: unknown } | null | undefined)?.unknownProviderCode !== undefined
+
 /** True when the user stopped the turn, or the host stopped this attempt. */
 const isAborted = (opts: CursorBidiRunOpts, turn: CursorTurn): boolean =>
   Boolean(opts.signal?.aborted || turn.signal?.aborted)
@@ -256,7 +260,6 @@ export async function* runCursorBidi(
   if (withTools) watchCursorTurn(turn, () => stopTurn(turn))
   const attempt = ++turn.attempt
 
-  let sawText = false
   let next: "ended" | "retry" | "unknown" = "unknown"
   /** What core does after a fault: `errorClass` is the class on the error. */
   const afterFault = (errorClass: unknown, retryable: boolean) => {
@@ -266,11 +269,11 @@ export async function* runCursorBidi(
   }
   try {
     for await (const event of attemptCursorBidi(req, opts, turn, continues)) {
-      if (event.type === "text_delta" && event.text) sawText = true
       if (event.type === "stream_error" && !isAborted(opts, turn)) {
         next = afterFault(errorClassOf(event.cause), event.retryable)
-        // Core keeps partial text and goes on or stops, with no retry.
-        if (sawText && event.upstreamType === "stream_closed_without_terminal") next = "unknown"
+        // A cut reply with output: core keeps its text, or limits the retries.
+        // It does not tell when it stops.
+        if (hasProviderCode(event.cause)) next = "unknown"
         yield event
         return
       }

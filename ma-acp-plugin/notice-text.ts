@@ -6,7 +6,7 @@
  * @module notice-text
  */
 
-import type { NoticeTarget, TurnNotice } from "@minimal-agent/core/sdk/turn-notice"
+import type { NoticeTarget, SummaryCutFacts, TurnNotice } from "@minimal-agent/core/sdk/turn-notice"
 
 /** One value of the target that a switch changed. */
 export interface TargetChangeText {
@@ -47,6 +47,33 @@ export function targetChanges(notice: {
   return rows
     .filter(([, a, b]) => a !== b)
     .map(([label, a, b]) => ({ label, from: text(label, a), to: text(label, b) }))
+}
+
+/** Where the older messages are after a compaction. */
+function transcriptText({
+  transcriptSaved,
+  sessionId,
+}: Pick<SummaryCutFacts, "transcriptSaved" | "sessionId">): string {
+  if (!transcriptSaved) {
+    return "This session has no session file, so the older messages are not saved."
+  }
+  const file = sessionId === undefined ? "the session file" : `the session file ${sessionId}.jsonl`
+  return `The full transcript is in ${file}.`
+}
+
+/** The messages and characters that a summary does not have, as words. */
+function summaryLossText(omittedMessages: number, missingChars: number): string {
+  const parts: string[] = []
+  if (omittedMessages > 0) {
+    parts.push(`${omittedMessages} older message${omittedMessages === 1 ? "" : "s"}`)
+  }
+  if (missingChars > 0) {
+    const where = omittedMessages > 0 ? "another" : "a"
+    parts.push(
+      `${missingChars} character${missingChars === 1 ? "" : "s"} from the middle of ${where} message`,
+    )
+  }
+  return parts.join(" and ")
 }
 
 /** One-line, style-free description of a notice, for the ACP `description` field. */
@@ -103,6 +130,33 @@ export function noticeDescription(notice: TurnNotice): string {
       return `[stop hook] A turn.willStop hook blocked the stop more than ${notice.cap} times in a row; ended the turn.`
     case "media_stripped":
       return `[media] Model "${notice.model}" rejected media input; replaced ${notice.count} media block(s) with text and resent the turn.`
+    case "reply_incomplete":
+      if (notice.reason === "context_window_exceeded") {
+        return "[reply] The context window of the model is full, so the reply is incomplete. Compact the history or start a new session."
+      }
+      if (notice.reason === "pause_turn") {
+        return "[reply] The provider paused the turn, so the reply is incomplete. Send a message to continue."
+      }
+      return `[reply] The provider ended the reply before it was complete (${notice.detail ?? "no reason given"}).`
+    case "stop_reason_unknown": {
+      const reason =
+        notice.stopReason === null
+          ? "no stop reason"
+          : `an unknown stop reason (${JSON.stringify(notice.stopReason)})`
+      return `[reply] The provider ended the reply with ${reason}. The reply is possibly incomplete.`
+    }
+    // The same words as the CLI (`compactionNoticeText`).
+    case "context_cut_no_summary": {
+      const n = notice.keptMessages
+      const kept = n === 1 ? "only the last message" : `only the last ${n} messages`
+      return `[context] The context was full. The older messages were removed from the model's view with no summary: the model now gets ${n === 0 ? "none of them" : kept}. ${transcriptText(notice)}`
+    }
+    case "summary_input_cut": {
+      const loss = summaryLossText(notice.omittedMessages, notice.missingChars)
+      return `[context] The history was too long for one summary. The model no longer sees ${loss}. ${transcriptText(notice)}`
+    }
+    case "compaction_failed":
+      return `[context] The automatic compaction got no complete summary (${notice.type ?? notice.category}). The history did not change, and the run continues.`
     default: {
       const _exhaustive: never = notice
       throw new Error(`unknown notice kind: ${JSON.stringify(_exhaustive)}`)

@@ -229,12 +229,16 @@ export async function summarize(
     if (res.stopReason === "timeout") {
       throw new SummarizeError("timeout", `LLM call exceeded ${timeoutMs}ms`, { sent: true })
     }
-    if (res.stopReason !== "end_turn" && res.stopReason !== "max_tokens") {
+    // A cut reply with text: the length checks below decide. A refusal here makes
+    // the job pay again after each wait, with no end.
+    const cutText = res.partialText
+    // `unknown`: the server gave no stop reason. The length checks below decide.
+    if (cutText === undefined && !["end_turn", "max_tokens", "unknown"].includes(res.stopReason)) {
       const why = res.reason ?? res.stopReason
       const sent = !PRE_SEND_REASONS.has(res.reason ?? "")
       throw new SummarizeError("send-failed", `LLM side call stopped: ${why}`, { sent })
     }
-    output = res.text
+    output = cutText ?? res.text
     provider = res.provider
     model = res.model || opts.model
   } catch (e) {

@@ -13,6 +13,7 @@ import {
   isContractMiss,
   type Progress,
   SALVAGE_MAX_CHARS,
+  SELF_REPORTED_INCOMPLETE,
   type SubagentRecord,
   type SubagentStatus,
 } from "./types.ts"
@@ -183,6 +184,15 @@ export function resultText(r: SubagentRecord): string {
   )
 }
 
+/** Says that the salvaged text is clipped, and where the full text is. */
+function clippedNote(r: SubagentRecord): string {
+  const clipped =
+    (r.status.kind === "failed" || r.status.kind === "incomplete") && r.status.salvageClipped
+  return clipped
+    ? ` The text is clipped at ${SALVAGE_MAX_CHARS} characters. For the full text, read the stream file ${r.sid}.stream.ndjson in the sessions folder.`
+    : ""
+}
+
 function baseResultText(r: SubagentRecord): string {
   switch (r.status.kind) {
     case "done": {
@@ -198,6 +208,14 @@ function baseResultText(r: SubagentRecord): string {
       const spent = r.status.tokens
         ? ` (spent ${fmtSpend(r.status)} · ${r.status.tools} tool calls)`
         : ""
+      if (
+        r.status.salvage &&
+        !isContractMiss(r.status.reason) &&
+        r.status.reason !== SELF_REPORTED_INCOMPLETE
+      ) {
+        // The run was truncated. The worker reported nothing, so do not say it did.
+        return `Warning: sub-agent ${r.id} (${r.type}) finished INCOMPLETE: ${r.status.reason}${spent}. This is not a clean success. It wrote no result sentinel. Its last text is below. It is not verified and not complete.${clippedNote(r)} Read it before you decide whether a re-run is needed.\n\n--- salvaged findings ---\n${r.status.salvage}`
+      }
       if (r.status.salvage && !isContractMiss(r.status.reason)) {
         // The worker said it could not finish (an INCOMPLETE sentinel). No
         // required file is in question, so do not claim one is missing.
@@ -216,16 +234,13 @@ function baseResultText(r: SubagentRecord): string {
           r.status.artifacts && r.status.artifacts.length > 0
             ? `\nclaimed artifacts (VERIFY — at least one is missing/empty): ${r.status.artifacts.join(", ")}`
             : ""
-        return `Warning: sub-agent ${r.id} (${r.type}) finished INCOMPLETE. Deliverable contract not met: ${r.status.reason}${spent}. The required file does not exist, so this is not a clean success. But its findings were salvaged from the worker's summary below. Read them before you decide whether a re-run is needed. Often you can use this directly or write the file yourself from it.\n\n--- salvaged findings ---\n${r.status.salvage}${arts}`
+        return `Warning: sub-agent ${r.id} (${r.type}) finished INCOMPLETE. Deliverable contract not met: ${r.status.reason}${spent}. The required file does not exist, so this is not a clean success. But its findings were salvaged from the worker's summary below.${clippedNote(r)} Read them before you decide whether a re-run is needed. Often you can use this directly or write the file yourself from it.\n\n--- salvaged findings ---\n${r.status.salvage}${arts}`
       }
-      return `Warning: sub-agent ${r.id} (${r.type}) finished WITHOUT a deliverable: ${r.status.reason}. This is not a success. The worker exited cleanly but produced no result summary${spent}. Treat the work as unverified: inspect its log/transcript, and re-spawn with a clearer task (and, if it was a file-producing job, set expectArtifacts) if you still need it.`
+      return `Warning: sub-agent ${r.id} (${r.type}) finished WITHOUT a deliverable: ${r.status.reason}. This is not a success. The worker produced no result summary${spent}. Treat the work as unverified: inspect its log/transcript, and re-spawn with a clearer task (and, if it was a file-producing job, set expectArtifacts) if you still need it.`
     }
     case "failed":
       if (r.status.salvage) {
-        const clipped = r.status.salvageClipped
-          ? ` The text is clipped at ${SALVAGE_MAX_CHARS} characters. For the full text, read the stream file ${r.sid}.stream.ndjson in the sessions folder.`
-          : ""
-        return `Sub-agent ${r.id} (${r.type}) failed: ${r.status.error}. It wrote no result sentinel. Its final message is below. It is not verified and possibly not complete.${clipped} Read it before you decide whether a re-run is necessary.\n\n--- salvaged findings ---\n${r.status.salvage}`
+        return `Sub-agent ${r.id} (${r.type}) failed: ${r.status.error}. It wrote no result sentinel. Its final message is below. It is not verified and possibly not complete.${clippedNote(r)} Read it before you decide whether a re-run is necessary.\n\n--- salvaged findings ---\n${r.status.salvage}`
       }
       return `Sub-agent ${r.id} failed: ${r.status.error}. No result was recorded on the fleet status. If you still need the work, re-spawn with a clearer task or a different model (or inspect the worker's session log/result sentinel on disk if one was written before the failure).`
     case "stopped":

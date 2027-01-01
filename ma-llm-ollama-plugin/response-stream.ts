@@ -32,7 +32,9 @@ import type {
   CanonicalEvent,
   CanonicalUsage,
   StopReason,
+  StreamErrorEvent,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
+import { JsonBodyDetector } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 type ToolUseStop = Extract<CanonicalEvent, { type: "tool_use_stop" }>
 
@@ -87,12 +89,16 @@ export interface ParseNdjsonOptions<T> {
   signal?: AbortSignal
   /** Called for each line that is not valid JSON. It can hold a tool call. */
   onMalformed?: () => void
+  /** Called at the end of a body that was one answer as JSON on many lines. */
+  onJsonBody?: () => void
 }
 
 /** Options for {@link translateOllamaStream}. */
 export interface TranslateOllamaOptions {
   /** True when the parser skipped a malformed line. Then no tool call of the reply runs. */
   frameLost?: () => boolean
+  /** True when the body was one JSON answer on many lines and not a stream. */
+  jsonBody?: () => boolean
 }
 
 /** The wait for a clean end of the body after the final line. */
@@ -137,8 +143,11 @@ export async function* parseNdjson<T>(
   const MAX_BUFFER_LENGTH = 5 * 1024 * 1024 // 5MB guard against a runaway line
   let eof = false
   let complete = false
+  let parsed = false
+  const json = new JsonBodyDetector()
 
   const emit = function* (line: string, onMalformed = opts.onMalformed): Generator<T> {
+    if (!parsed) json.line(line)
     const trimmed = line.trim()
     if (!trimmed) return
     let value: T
@@ -148,6 +157,7 @@ export async function* parseNdjson<T>(
       onMalformed?.()
       return
     }
+    parsed = true
     yield value
   }
 
@@ -204,6 +214,10 @@ export async function* parseNdjson<T>(
         }
       }
     }
+    // Only a clear answer counts. An error, or JSON in a shape that is not known
+    // here, can be a rate limit, so it stays an empty reply with no retry limit.
+    const body = parsed ? undefined : (json.end()?.jsonBody as OllamaChatChunk | undefined)
+    if (!body?.error && (body?.done === true || messageOf(body))) opts.onJsonBody?.()
     if (complete && !eof) {
       eof = await drain(reader)
       if (opts.signal?.aborted) throw opts.signal.reason
@@ -253,6 +267,8 @@ export async function* parseNdjson<T>(
  *   `tool_use_input_delta` carries the full JSON).
  * - `done:true` to a final `message_delta` with stop reason + usage, then
  *   `message_stop`.
+ * - A stream with no `done:true` to {@link cutStreamError}: it is incomplete, also
+ *   with HTTP 200 (https://docs.ollama.com/api/errors).
  * - A lost line in a reply with a tool call to `lostToolData`: no call runs.
  * - An inline `error` string to a retryable-classified `stream_error`.
  *
@@ -269,6 +285,8 @@ export async function* translateOllamaStream(
   let stopReason: StopReason | null = null
   let usage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let sawToolCall = false
+  /** True after output tokens, or a message field with a value, also one not known here. */
+  let answered = false
   let ended = false
   const loss = () => (sawToolCall && opts.frameLost?.() ? { lostToolData: true } : {})
   // Monotonic counter for minting clean, regex-safe tool-call ids. Spans the
@@ -286,7 +304,7 @@ export async function* translateOllamaStream(
         upstreamType: "ollama_error",
         cause: new Error(chunk.error),
       }
-      continue
+      return
     }
 
     if (!started) {
@@ -299,7 +317,10 @@ export async function* translateOllamaStream(
       }
     }
 
-    const msg = chunk.message
+    const msg = messageOf(chunk)
+    const values = Object.values({ ...msg, role: undefined })
+    answered ||=
+      (chunk.eval_count ?? 0) > 0 || values.some((v) => (Array.isArray(v) ? v.length : v))
     if (msg) {
       // Thinking trace.
       if (typeof msg.thinking === "string" && msg.thinking.length > 0) {
@@ -364,23 +385,72 @@ export async function* translateOllamaStream(
         textIndex = null
       }
       ended = true
-      yield { type: "message_delta", stopReason, ...loss(), usage }
+      // An unknown `done_reason`: the text is complete enough for a summary.
+      const use = stopReason === "error" ? { partialTextFor: "request" as const } : {}
+      yield { type: "message_delta", stopReason, ...use, ...loss(), usage }
       yield { type: "message_stop" }
     }
   }
   if (ended) return
 
-  // Close any still-open blocks defensively (stream ended without done:true).
+  // The stream ended with no `done:true`.
   if (thinkingIndex !== null) yield { type: "thinking_stop", index: thinkingIndex }
   if (textIndex !== null) yield { type: "text_stop", index: textIndex }
 
-  yield { type: "message_delta", stopReason, ...loss(), usage }
+  const lost = loss()
+  if (!lost.lostToolData) {
+    const error = cutStreamError(answered || opts.jsonBody?.() === true)
+    // A side call sends no tools, so its text is usable, also after a call.
+    yield sawToolCall ? { ...error, partialTextFor: "request" } : error
+    return
+  }
+  // Lost data comes first: core must not run the calls of a damaged batch.
+  yield { type: "message_delta", stopReason, ...lost, usage }
   yield { type: "message_stop" }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The error of a stream that ended with no `done:true`. Core keeps partial text
+ * and continues, and runs complete tool calls one time. With only a thought or
+ * output tokens it sends the request again. The same request can end the same way, so the error
+ * has a provider code and core limits these retries.
+ *
+ * With no content at all (`answered` is false), the reply looks the same as a
+ * server that restarts. It is then a connection fault with no provider code:
+ * core retries with no limit, and the wait grows from 2 s. `retryDetail` makes
+ * the retry status name the cause.
+ */
+function cutStreamError(answered: boolean): StreamErrorEvent {
+  const empty = "The server sent an empty reply"
+  const cause = new Error(
+    answered ? "The Ollama stream ended before the reply was complete (no done: true)." : empty,
+  )
+  const code = "no_answer"
+  const hint = answered
+    ? "The server sent no answer. Try again, or change the prompt."
+    : `${empty}. If this continues, check the URL and the server.`
+  return {
+    type: "stream_error",
+    retryable: true,
+    category: "api",
+    upstreamType: "stream_closed_without_terminal",
+    cause: Object.assign(
+      cause,
+      { hint },
+      answered ? { code, unknownProviderCode: code } : { retryDetail: "empty_reply" },
+    ),
+  }
+}
+
+/** The message of an answer. An error can have a text or a list in this field. */
+function messageOf(chunk: OllamaChatChunk | undefined): OllamaChatChunk["message"] {
+  const message = chunk?.message
+  return message && typeof message === "object" && !Array.isArray(message) ? message : undefined
+}
 
 /**
  * The argument text of a call, and the fields of its stop event. The server
@@ -415,13 +485,14 @@ function mapUsage(chunk: OllamaChatChunk): CanonicalUsage {
 /**
  * Map Ollama's `done_reason` onto a canonical stop reason. Ollama uses `"stop"`
  * (natural end) and `"length"` (hit num_predict); tool calls flip the stop
- * reason to `tool_use` at the call site. Defaults to `end_turn`.
+ * reason to `tool_use` at the call site. A reply that only loads or unloads the
+ * model has `"load"` or `"unload"`. An unknown value is `error`.
  */
 function mapDoneReason(reason: string | undefined): StopReason {
   switch (reason) {
     case "length":
       return "max_tokens"
     default:
-      return "end_turn"
+      return ["stop", "load", "unload", "", undefined].includes(reason) ? "end_turn" : "error"
   }
 }

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { runCursorBidi } from "./bidi-run.ts"
 import { connectFrameProto, parseConnectFrames } from "./connect/stream.ts"
 import { resetCursorBidiSessionsForTests } from "./cursor-bidi-session.ts"
@@ -29,6 +30,8 @@ import {
   getRepeatedMsg,
   getRepeatedString,
 } from "./proto/wire.ts"
+
+useNoCarryFiles()
 
 /** Live frame shape (probe 2026-09-28): 19 span_context, 36 mcp_state_exec_args, 55 bool. */
 function mcpStateExecBody(opts: { id?: number; ids: string[]; kickOnly?: boolean }): Uint8Array {

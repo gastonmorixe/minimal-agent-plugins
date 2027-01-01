@@ -242,6 +242,8 @@ const STOP_NOTICE_KINDS: ReadonlySet<TurnNotice["kind"]> = new Set([
   "content_filter",
   "max_tokens_capped",
   "stream_interrupted_capped",
+  "reply_incomplete",
+  "stop_reason_unknown",
 ])
 
 /** Create the encoder for one ACP session. */
@@ -426,6 +428,8 @@ export function createSessionEncoder(options: SessionEncoderOptions): SessionEnc
   const finishTurn = (outcome: StopInputs["outcome"]): TurnReply => {
     let decision: StopDecision
     const counted = promptUsage
+    // The notice of core already told the user about this stop reason.
+    const told = lastNotice?.kind === "stop_reason_unknown"
     try {
       decision = decideStopReason({ outcome, lastStopReason, lastNotice, lastError })
     } finally {
@@ -436,7 +440,7 @@ export function createSessionEncoder(options: SessionEncoderOptions): SessionEnc
       promptUsage = emptyPromptUsage()
       waitNoticer.reset()
     }
-    if (decision.notice) sendNotice(decision.notice)
+    if (decision.notice && !(told && outcome === "completed")) sendNotice(decision.notice)
     if (decision.kind === "error") {
       return { kind: "error", code: decision.code, message: decision.message }
     }

@@ -292,7 +292,10 @@ The codec puts a core error class on each failure. Core decides on the repeat. T
 | SSE `error` frame: a rate limit, or not transient in core  | From core   | `classifyUpstreamError` decides, for example `insufficient_quota` is `permanent`.                        |
 | SSE `error` frame with any other code                      | `transient` | Retry on the mid-stream curve: at least 1 s, exponential, 60 s ceiling. Core has no attempt limit.       |
 | EOF with no `finish_reason` and no `delta.done`, with text | None        | Core keeps the text and continues the turn one time. A second cut in a row ends the turn as `truncated`. |
-| EOF with no `finish_reason` and no `delta.done`, no text   | `transient` | Retry with backoff.                                                                                      |
+| The same, with reasoning, output tokens or only `[DONE]`   | `transient` | At most 3 retries with backoff (code `no_answer`). Then the turn waits for the host.                     |
+| A JSON answer (with `choices`) in place of a stream        | `transient` | The same limit and code. The hint says that the server did not send a stream.                            |
+| A JSON error body with HTTP 200                            | From core   | The same as an error frame on plain Chat. Only the class and a safe code name are shown.                 |
+| An empty body, only keepalives, or any other JSON body     | `transient` | Retry with no limit, from 2 s to 60 s. The status says that the server sent an empty reply.              |
 
 The SSE `error` rows apply before the reply is complete. The reply is complete at the first `finish_reason` or `[DONE]`. After that, an error frame, a transport error or a watchdog limit ends the stream: the codec keeps the reply, commits nothing, and the next turn continues from the last committed prefix. A user abort of `req.signal` still throws. `[DONE]` with no `finish_reason` and no `delta.done` gives the `EOF` rows of the table.
 

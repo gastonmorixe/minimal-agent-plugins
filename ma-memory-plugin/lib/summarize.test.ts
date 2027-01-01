@@ -59,6 +59,37 @@ const INPUT_600 = "- ".concat(
 const LONG_ENOUGH_RESPONSE =
   "## Cluster A\n- takeaway one. Sources: #abc1, #abc2\n- takeaway two. Sources: #abc3\n## Cluster B\n- takeaway three. Sources: #abc4, #abc5, #abc6\n"
 
+describe("summarize: a cut reply", () => {
+  const run = (over: Partial<LlmSideResult>) =>
+    summarize(
+      INPUT_600,
+      { model: "m", scope: "project" },
+      {
+        render,
+        requestFn: async () =>
+          sideResult("", { stopReason: "error", reason: "transport", ...over }),
+      },
+    ).catch((e: unknown) => e)
+
+  it("the text before the cut is the output", async () => {
+    expect(await run({ partialText: LONG_ENOUGH_RESPONSE })).toEqual({
+      text: LONG_ENOUGH_RESPONSE.trim(),
+      provider: "anthropic",
+      model: "claude-haiku-test",
+    })
+  })
+
+  it("the length checks apply to it", async () => {
+    expect(await run({ partialText: "x" })).toMatchObject({ kind: "too-short", sent: true })
+    const long = "y".repeat(INPUT_600.length + 1)
+    expect(await run({ partialText: long })).toMatchObject({ kind: "too-long", sent: true })
+  })
+
+  it("an older core gives no such text: a failed paid call", async () => {
+    expect(await run({})).toMatchObject({ kind: "send-failed", sent: true })
+  })
+})
+
 describe("summarize: happy path", () => {
   it("sends the memoryMd as the user text", async () => {
     const { requestFn, calls } = captureArgs(LONG_ENOUGH_RESPONSE)

@@ -17,8 +17,7 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   title to the session title and the agent name. It also tells the terminal the directory of
   the agent. Where the terminal does not support program status (OSC 7501), it can show a
   progress bar and send a notification. On by default in the REPL. Needs the CLI and the core
-  of the same release. Known limits: a good end shows `Turn ended`, not `Finished`, until core
-  sends the outcome of a turn. The README has all limits, and tells which private data a
+  of the same release. The README has the known limits, and tells which private data a
   terminal gets. After a turn, the terminal shows `Waiting for 2 background tasks` while
   sub-agents or background jobs run. `ma-sub-agents-plugin` and `ma-background-plugin` send
   this count (`background.didChange`). A job with a time limit of more than 1 hour, or with no
@@ -29,6 +28,141 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `23:25:00 -0500` **A cut reply does not make title requests all day** (`ma-title-plugin`).
+  The new core gives an error when an Anthropic, Chat or Antigravity server closes a reply
+  before its end. The plugin read that error as a network fault and tried again with no
+  limit. Now it uses an attempt, as in the last release: 2 requests, then no title.
+- `20:30:00 -0500` **A cut memory summary is not paid again and again** (`ma-memory-plugin`).
+  When the server cuts a summary after some text, the plugin saves that text, as in 0.1.4. So
+  a saved summary can be incomplete.
+  `side-call` saves it only if it passes the length checks. `cold-fork` saves each text that
+  is not blank. Without this, the new core gives an error for a cut reply, and the plugin
+  sends the paid request again after each 30 minute wait. After an error frame of a Chat
+  server the old summary stays, and the plugin sends the paid request again after each wait.
+  Version 0.1.4 saved such a text. But `cold-fork` still uses the text, as before, after
+  the `finish_reason` `error` or `network_error`. If `network_error` is in the error
+  frame itself, the old summary stays. With the delta proxy, this is also true for `error`. A
+  cut reply on the Anthropic wire is
+  still not saved, and a cut title is still not used. This needs the core of the same release.
+- `23:05:00 -0500` **`CompactContext` with the mode `remote` now writes a summary with each
+  provider** (`ma-compact-plugin`). When the provider endpoint gives no usable result, it
+  does the same as `local`. This uses one model request of your quota (more if the request
+  must be sent again). Before, the model kept only the last messages, with no summary. The
+  tool text says so now. This needs the core of the same release.
+- `20:20:00 -0500` **With an OpenAI model, a compaction no longer loses the old context with no
+  message** (`ma-llm-openai-plugin`). A compaction that used the provider endpoint now
+  writes a summary with the model. This uses one model request of your quota (more if the
+  request must be sent again). Before, the next request did not have the old context, and
+  after a full context it also did not have the new question. When the context is full, the
+  last messages stay with no summary, and a notice tells you. The endpoint code is off
+  (`REMOTE_COMPACT_ENABLED`) until the next request can send its item back. An endpoint
+  answer that is incomplete, failed or has no usable item never replaces the history.
+  Sessions that were compacted with the endpoint open and continue as before. This needs the
+  core of the same release.
+- `19:25:00 -0500` **A sub-agent whose last reply is incomplete is `incomplete`, and its report
+  is not lost** (`ma-sub-agents-plugin`). The CLI ends such a run with exit code 1 and a
+  `truncatedReason`: `response_incomplete`, `pause_turn` or `context_window_exceeded`. The
+  lead got `exited with code 1` with no text, and a result that the agent had reported was
+  lost. When the lead did not know the exit code, or the process was still alive, the partial
+  text was the result. Now a reported result wins. With no report, the status is
+  `incomplete` with the cause, and the text is in the salvage part of
+  `SubAgentsAgentResult`. A reason from a newer CLI gets a general text. When the salvaged
+  text of an `incomplete` sub-agent is clipped at 8000 characters, `SubAgentsAgentResult` now
+  says so.
+- `18:52:00 -0500` **A sub-agent whose answer was cut is `incomplete`, not `done`**
+  (`ma-sub-agents-plugin`). When the output limit ended the answer, or a stop signal that the
+  lead did not send ended the run, the partial text could be the result, and a linked task
+  became done. Now the reason names the cause, the text is only in the salvage part of
+  `SubAgentsAgentResult`, and the linked task is canceled. The reason also says when the text is
+  from an earlier reply. A result that the agent reported wins, and each case that was
+  `failed` stays `failed`. A run with the outcome `truncated` from an older CLI gets the same
+  rule.
+- `17:41:16 -0500` **The lead gets the full continued answer of a sub-agent that died**
+  (`ma-sub-agents-plugin`). When the output limit or a cut stream ended a reply and the
+  sub-agent continued it, but the process died before its `result` line, the salvaged text
+  had only the last piece. Now it has all pieces of that answer. Text from before a tool
+  call is not in it, also when the reply ended inside that call.
+- `17:25:05 -0500` **An Antigravity reply that failed with no answer is no longer a complete turn**
+  (`ma-llm-antigravity-plugin`). Before, the finish reason `MALFORMED_FUNCTION_CALL`, or one
+  that the plugin does not know, ended the turn as completed with no text. Now the same
+  request goes again at most 3 times. Then the turn waits for the user, and the error shows
+  the finish reason. A reply with only thoughts and no finish reason has the same limit.
+  Before, it had none. Overload, rate limit and connection errors still have no limit. A
+  reply with text or a tool call does not change.
+- `18:25:00 -0500` **The model and an ACP client know when a summary does not have all older
+  messages** (`ma-turn-recovery-plugin`, `ma-acp-plugin`). The checkpoint gives the number
+  of missing messages and characters, and the path of the transcript when there is one. With
+  nothing missing, its text does not change. An ACP client gets the new core notice
+  `summary_input_cut` with a title and a description. This needs the core of the same
+  release.
+- `23:45:00 -0500` **A lost connection no longer stops a turn after 3 retries**
+  (`ma-llm-anthropic-plugin`, `ma-llm-antigravity-plugin`, `ma-llm-cursor-plugin`,
+  `ma-llm-generic-endpoint-plugin`, `ma-llm-ollama-plugin`, `ma-llm-openai-plugin`). The new
+  core limits the retries of a reply with no answer only when the server surely ended it. The
+  Cursor plugin now tells core when the end frame of the stream came: then the limit stays,
+  also if the connection is lost after it. This needs the core of the same release.
+- `17:55:00 -0500` **An ACP client sees when a compaction removes messages or fails**
+  (`ma-acp-plugin`). The new core notices `context_cut_no_summary` and
+  `compaction_failed` have a title and a description: how many of the last messages the
+  model still gets, and if a full transcript is saved. This needs the core of the same
+  release.
+- `18:30:00 -0500` **A Chat reply with no end mark is no longer a complete answer**
+  (`ma-llm-openai-plugin`, `ma-llm-openrouter-plugin`, `ma-llm-opencode-go-plugin`,
+  `ma-llm-opencode-zen-plugin`, `ma-llm-grok-plugin`, `ma-llm-meta-plugin`,
+  `ma-llm-huggingface-plugin`, `ma-llm-clinepass-plugin`, `ma-llm-wafer-plugin`,
+  `ma-llm-generic-endpoint-plugin`). The end marks are a `finish_reason` and `[DONE]`. With
+  no mark and no final usage frame, the text stays and the turn continues one time. A reply
+  with no text, but with a value in the delta of a choice, `completion_tokens` above 0 or a
+  JSON body with `choices`, gets at most 3 retries, and then the turn waits with an error. A
+  JSON error with HTTP 200 is the same as an error frame: a permanent error gets no retry. A
+  reply with nothing in it, or with any other JSON, is a connection fault: the retries have
+  no limit, and the wait grows from 2 s to 60 s. The generic endpoint accepts a text with no
+  mark, because its server is not known, and shows a warning. Its delta proxy path still
+  needs a `finish_reason` or `delta.done`. There, `[DONE]` alone also gets at most 3
+  retries. `ma-llm-ollama-plugin` has the same limit for a thought in a field that it does
+  not know, for `eval_count` above 0 and for a JSON answer on many lines. An Ollama error on
+  many lines is still an empty reply. An ACP client sees that the server sent an empty
+  reply. This needs the core of the same release.
+- `15:20:00 -0500` **An Antigravity reply with no end is no longer a complete answer**
+  (`ma-llm-antigravity-plugin`). Before, an empty body, a missing finish reason or a
+  frame that the plugin does not know could end the turn as completed. Now an empty body is
+  sent again. A reply that has frames but no content gets at most 3 retries. After text, the
+  text stays and the turn continues. A cut JSON schema reply gives no partial JSON, and the
+  full request goes again at most 3 times. When the server blocks the prompt and sends no
+  content, the error shows the block reason and there is no retry. Known limit: the place of
+  the block reason comes from the public Gemini API, and no real Antigravity reply with it
+  was seen.
+- `17:45:00 -0500` **A Cursor or Ollama reply that is cut is no longer a complete answer**
+  (`ma-llm-cursor-plugin`, `ma-llm-ollama-plugin`). Before, a connection that closed with no
+  `turn_ended` (Cursor) or no `done: true` (Ollama) ended the turn as completed. Now the text
+  stays and the turn continues one time. A complete tool call runs one time. A reply with only
+  thinking gets at most 3 retries, and then the turn waits with an error. An Ollama reply with
+  nothing in it is sent again with no limit, and the wait grows. A Cursor reply with no output at all is still the usage limit error, now also with
+  `MA_CURSOR_BIDI=0`. An unknown Ollama `done_reason` is the stop reason `error`.
+- `18:00:00 -0500` **An incomplete Responses reply is marked as incomplete**
+  (`ma-llm-openai-plugin`, `ma-llm-grok-plugin`, `ma-llm-meta-plugin`,
+  `ma-llm-opencode-go-plugin`, `ma-llm-opencode-zen-plugin`, `ma-acp-plugin`,
+  `ma-title-plugin`, `ma-memory-plugin`). `response.incomplete` with a new reason or no
+  details now has the stop details `response_incomplete`, so core ends the turn as
+  truncated. An ACP client gets one notice, and the reason in `_meta`. A stop reason that
+  the ACP plugin does not know no longer fails the prompt. The title and the memory summary
+  accept the new stop reason `unknown` of `llm.request` (the server gave none) when the
+  answer passes their other checks.
+- `15:20:00 -0500` **A sub-agent whose model stream was cut is `failed`, not `done`**
+  (`ma-sub-agents-plugin`). Before, its partial text could be the result. Now the reason is
+  `ended by a cut stream`, with a note that the agent can have changed files. The partial
+  text is only in the salvage part of `SubAgentsAgentResult`. A result that the agent
+  reported before the cut wins. A stop or a budget limit keeps its own reason. This needs the
+  CLI with the field `truncatedReason`. A truncated run whose process ended with no final
+  `result` line and no reported result is now `failed` too, with any CLI version.
+- `17:28:00 -0500` **The lead reads why a sub-agent run failed, not `exited with code 1`**
+  (`ma-sub-agents-plugin`). The CLI now exits with code 1 when a run ends as `failed`, for
+  example after the same tool call failed again and again. When the event stream gives the
+  reason of the failure, exit code 1 is not a crash: the sub-agent is `failed` with that
+  reason. A result that the agent reported before the failure wins, as with exit code 0.
+- `00:30:00 -0500` **The refresh test of a worker can connect only to localhost on macOS**
+  (`ma-sub-agents-plugin`). Before, its sandbox profile also permitted a connect to each
+  other address. A new check makes sure that the profile refuses such a connect.
 - `00:52:00 -0500` **A stuck or oversized language server is stopped** (`ma-diagnostics-plugin`).
   Before, `tsc --lsp` could ignore SIGTERM while it loaded a large project, and its memory
   had no limit. Now `tsc`, `tsgo` and `sourcekit-lsp` use one shared layer. A server that does

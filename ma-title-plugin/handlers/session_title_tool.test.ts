@@ -69,6 +69,20 @@ function okResult(title = "DEV-244 shared project view"): LlmSideResult {
   }
 }
 
+/** Core `reject("transport", ...)` for a side call whose stream was cut. */
+function cutResult(): LlmSideResult {
+  return {
+    text: "",
+    stopReason: "error",
+    model: "cheap-1",
+    provider: "prov",
+    usage: { inputTokens: 0, outputTokens: 0 },
+    latencyMs: 300,
+    reason: "transport",
+    detail: "the stream was cut before its end",
+  }
+}
+
 /** A fake host. `setTitle` acts like core: an `ai` write is dropped when a user title exists. */
 function makeFake(): Fake {
   const fake: Fake = {
@@ -297,6 +311,25 @@ describe("SessionTitle tool: no title (the model makes one)", () => {
     expect(res.is_error).toBe(true)
     expect(res.content).toContain("max_tokens")
     expect(fake.writes).toHaveLength(0)
+  })
+
+  test("a cut stream gives an error with the reason, and the old title stays", async () => {
+    const fake = makeFake()
+    fake.messages = [{ role: "user", content: "fix the footer title refresh" }]
+    const old: SessionTitleState = {
+      ai: { kind: "title", v: 1, sid: SID, title: "Old title", source: "ai", at: "x" },
+    }
+    fake.state = old
+    fake.respond = async () => cutResult()
+    const { shared, events } = sharedWithBus()
+    const res = await createSessionTitleTool(shared)(toolCtx(fake, {}))
+    expect(fake.writes).toEqual([])
+    expect(fake.requests).toHaveLength(1)
+    expect(res.is_error).toBe(true)
+    expect(res.content).toContain("stop reason error, reason transport")
+    expect(fake.state).toBe(old)
+    expect(events).toHaveLength(0)
+    expect(shared.states.get(SID)?.done ?? false).toBe(false)
   })
 
   test("a session with no user text gives an error and no call", async () => {

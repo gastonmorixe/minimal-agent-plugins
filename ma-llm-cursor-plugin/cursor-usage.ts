@@ -91,6 +91,11 @@ function hasAnyWireToken(ev: CursorServerEvent): boolean {
   )
 }
 
+/** True when the event has the token count of the reply or of the conversation. */
+export function hasTokenCount(ev: CursorServerEvent): boolean {
+  return typeof ev.usedTokens === "number" || hasAnyWireToken(ev)
+}
+
 function applyWireTokenFields(state: CursorUsageState, ev: CursorServerEvent): void {
   if (!hasAnyWireToken(ev)) return
   state.hasWireUsage = true

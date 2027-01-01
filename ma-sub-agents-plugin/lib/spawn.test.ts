@@ -15,7 +15,7 @@ import {
   workerEnv,
 } from "./spawn.ts"
 import { buildSpawnPlan, type SpawnInput } from "./spawn-plan.ts"
-import { createStreamState, realStreamReaderDeps, streamReader } from "./stream.ts"
+import { createStreamState, parseStream, realStreamReaderDeps, streamReader } from "./stream.ts"
 import { type Progress, sessionId, subagentId } from "./types.ts"
 
 function plan(isolation: "fresh" | "fork" = "fresh") {
@@ -312,6 +312,22 @@ describe("probeWorker", () => {
     })
     expect(probe.progress).toEqual({ tools: 4, tokens: 500 })
     expect(probe.distilled).toBe("old-cli answer")
+  })
+
+  it("a completed run with a truncatedReason is a normal complete answer", () => {
+    const probeOf = (more: object) => {
+      const last = { type: "result", outcome: "completed", text: "FULL", ...more }
+      return probeWorker(withStream, {
+        pidAlive: () => false,
+        readResult: () => undefined,
+        readStream: () => parseStream(JSON.stringify(last)),
+        exitCode: () => 0,
+      })
+    }
+    const probe = probeOf({ truncatedReason: "pause_turn" })
+    expect(probe.distilled).toBe("FULL")
+    expect(probe.replyIncomplete).toBeUndefined()
+    expect(probe).toEqual(probeOf({}))
   })
 
   // Review m3: a dead pid is finalized from the END of its stream, also when

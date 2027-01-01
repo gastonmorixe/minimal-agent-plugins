@@ -270,9 +270,11 @@ export async function runColdFork(input: ColdForkInput): Promise<ColdForkOutcome
     // An unknown kind counts only when it reports usage (a request was sent).
     if (SENT.has(res.kind) || (!NOT_SENT.has(res.kind) && res.usage)) countSend(key)
 
-    if (res.kind === "ok") {
-      if (res.text.trim().length === 0) return fail("empty", "empty")
-      input.write(headerModel(input, res), res.text)
+    // A cut reply with text is saved too, or each later job pays again.
+    const text = res.kind === "ok" ? res.text : res.partialText
+    if (text !== undefined) {
+      if (text.trim().length === 0) return fail("empty", "empty")
+      input.write(headerModel(input, res), text)
       emitRow(input, forkDoneRow(res))
       return { wrote: true }
     }

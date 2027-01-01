@@ -248,12 +248,12 @@ describe("Chat with no finish_reason: complete calls and [DONE]", () => {
     expect(ended.blocks).toMatchObject([{ type: "tool_use", id: "call_a", input: {} }])
   })
 
-  it("text with no finish_reason does not change", async () => {
-    for (const reply of [say("hi"), say("hi") + DONE]) {
-      const response = await assemble(reply)
-      expect(response.stopReason).toBeNull()
-      expect(response.blocks).toEqual([{ type: "text", text: "hi" }])
-    }
+  it("text with no finish_reason: the text stays, and without [DONE] it is cut", async () => {
+    const blocks = [{ type: "text" as const, text: "hi" }]
+    const done = await assemble(say("hi") + DONE)
+    expect(done).toMatchObject({ stopReason: null, stopDetails: null, blocks })
+    const cut = await assemble(say("hi"))
+    expect(cut).toMatchObject({ stopDetails: { type: "stream_closed_without_terminal" }, blocks })
   })
 })
 
@@ -322,11 +322,11 @@ describe("Chat text between tool calls", () => {
 })
 
 describe("an early end with an incomplete batch", () => {
-  for (const reason of [
-    "refusal",
-    "content_filter",
-    "pause_turn",
-    "context_window_exceeded",
+  for (const [reason, outcome] of [
+    ["refusal", "completed"],
+    ["content_filter", "completed"],
+    ["pause_turn", "truncated"],
+    ["context_window_exceeded", "truncated"],
   ] as const) {
     it(`${reason}: no call runs, and none is in the history`, async () => {
       const usage = { inputTokens: 1, outputTokens: 1 }
@@ -338,7 +338,7 @@ describe("an early end with an incomplete batch", () => {
         yield { type: "message_delta", stopReason: reason, usage }
         yield { type: "message_stop" }
       })
-      expect((await a.turn()).outcome).toBe("completed")
+      expect((await a.turn()).outcome).toBe(outcome)
       expect(a.calls()).toBe(1)
       expect(a.inputs).toEqual([])
       expect(JSON.stringify(a.core.history())).not.toContain("tool_use")

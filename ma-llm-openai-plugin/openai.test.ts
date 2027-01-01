@@ -28,6 +28,7 @@ import {
   resolveModel,
   resolveProvider,
 } from "./openai.test-helpers.ts"
+import { REMOTE_COMPACT_ENABLED } from "./responses/compact.ts"
 import { buildOpenAIResponsesBody } from "./responses/request-body.ts"
 
 // ---------------------------------------------------------------------------
@@ -351,6 +352,12 @@ describe("bootstrapOpenAI", () => {
     expect(findModel("gpt-5.6-chat")?.surfaceId).toBe("openai-chat-completions")
     expect(findModel("gpt-4o")?.surfaceId).toBe("openai-chat-completions")
     expect(findModel("o3")?.surfaceId).toBe("openai-responses")
+  })
+
+  it("registers no remote compaction while its switch is off", () => {
+    expect(REMOTE_COMPACT_ENABLED).toBe(false)
+    expect(resolveProvider("openai").compact).toBeUndefined()
+    expect(openaiAdapter.compact).toBeFunction()
   })
 })
 

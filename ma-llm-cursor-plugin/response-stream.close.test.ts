@@ -14,6 +14,7 @@ import type { CanonicalEvent } from "@minimal-agent/core/plugin-api/llm/canonica
 import { NetworkClient as CoreNetworkClient } from "../node_modules/@minimal-agent/core/src/network/client.ts"
 import { Http2Transport } from "../node_modules/@minimal-agent/core/src/network/http2-transport.ts"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { useOfflineFetch } from "./__fixtures__/offline-fetch.ts"
 import { frame, started } from "./__fixtures__/overlap-frames.ts"
 import { cursorAdapter } from "./adapter.ts"
@@ -26,6 +27,8 @@ import {
   translateCursorStream,
 } from "./response-stream.ts"
 import { CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 describe("the connection closes", () => {
   useOfflineFetch()

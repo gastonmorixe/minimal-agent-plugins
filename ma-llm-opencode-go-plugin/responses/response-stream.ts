@@ -39,6 +39,7 @@ import { createHash } from "node:crypto"
 import type {
   CanonicalEvent,
   CanonicalUsage,
+  StopDetails,
   StopReason,
 } from "@minimal-agent/core/plugin-api/llm/canonical-events"
 import { classifyUpstreamError, tagUpstreamError } from "@minimal-agent/core/plugin-api/llm/errors"
@@ -286,6 +287,7 @@ export async function* translateOpenAIResponsesStream(
   let messageStartEmitted = false
   let lastUsage: CanonicalUsage = { inputTokens: 0, outputTokens: 0 }
   let stopReason: StopReason | null = null
+  let stopDetails: StopDetails | null = null
   // True once we've seen ANY terminal event (completed / failed / incomplete).
   // If the upstream closes the SSE stream without one, we must NOT treat it as
   // a clean end_turn -- see the post-loop truncation guard below.
@@ -579,6 +581,9 @@ export async function* translateOpenAIResponsesStream(
             : reason === "content_filter"
               ? "refusal"
               : "error"
+        if (stopReason === "error") {
+          stopDetails = { type: "response_incomplete", ...(reason ? { message: reason } : {}) }
+        }
         break
       }
       case "error": {
@@ -659,7 +664,7 @@ export async function* translateOpenAIResponsesStream(
     type: "message_delta",
     stopReason,
     ...(invalidCall || unclosedCall ? { truncatedToolBatch: true } : {}),
-    stopDetails: null,
+    stopDetails,
     usage: lastUsage,
   }
   yield { type: "message_stop" }

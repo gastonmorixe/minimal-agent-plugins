@@ -15,9 +15,12 @@ import {
   runBidi,
   wrongLength,
 } from "./__fixtures__/input-frames.ts"
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import type { HostCall } from "./bidi-turn.ts"
 import { concat, encMsg, encString, encVarintField } from "./proto/wire.ts"
 import { CursorBidiEnvelopeTranslator } from "./response-stream-bidi.ts"
+
+useNoCarryFiles()
 
 const envelope = (payload: Uint8Array) => ({
   flags: 0,

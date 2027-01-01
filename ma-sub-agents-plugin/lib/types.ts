@@ -133,7 +133,7 @@ export const ZERO_PROGRESS: Progress = { tools: 0, tokens: 0 }
  * The maximum length (characters) of a worker's distilled final message (the
  * `distilled` done result and the `salvage` text). Larger than a digest line,
  * because a wrap-up message with findings is often long. Longer text is
- * clipped with `…`, and a failed status then has `salvageClipped`.
+ * clipped with `…`, and the status then has `salvageClipped`.
  */
 export const SALVAGE_MAX_CHARS = 8000
 
@@ -260,6 +260,8 @@ export type SubagentStatus =
        * Absent when the worker was truly silent (no sentinel, no final text).
        */
       readonly salvage?: string
+      /** True when `salvage` was clipped at {@link SALVAGE_MAX_CHARS}. */
+      readonly salvageClipped?: boolean
       /** Artifact paths the worker's sentinel CLAIMED, if any (for the lead to verify/locate). */
       readonly artifacts?: readonly string[]
       /** Copied from the sentinel: see {@link ResultDigest.unapplied}. */
@@ -337,6 +339,9 @@ export function isActive(s: SubagentStatus): boolean {
 export function isContractMiss(reason: string): boolean {
   return reason.startsWith("missing ")
 }
+
+/** The `incomplete` reason of a worker that reported `incomplete: true`. */
+export const SELF_REPORTED_INCOMPLETE = "worker reported it could not finish"
 
 // ---------------------------------------------------------------------------
 // The durable handle (one record per worker)

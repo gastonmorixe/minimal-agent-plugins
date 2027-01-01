@@ -118,6 +118,7 @@ export type LlmSideStopReason =
   | "timeout"
   | "aborted"
   | "error"
+  | "unknown"
   | (string & {})
 
 /** Why a side call stopped before or after the send. Mirror of `LlmSideReason`. */
@@ -146,6 +147,8 @@ export interface LlmSideResult {
   latencyMs: number
   reason?: LlmSideReason
   detail?: string
+  /** The text before the cut of a cut reply. Absent in an older core. */
+  partialText?: string
 }
 
 /** The `llm:complete` capability. Mirror of the host's `LlmCompleteApi`. */
@@ -244,6 +247,8 @@ export interface LlmForkResult {
   stopReason?: string
   reason?: LlmForkErrorReason
   detail?: string
+  /** The text before the cut of a cut reply. Absent in an older core. */
+  partialText?: string
 }
 
 /** What {@link LlmForkApi.available} reports. Mirror of `LlmForkAvailability`. */

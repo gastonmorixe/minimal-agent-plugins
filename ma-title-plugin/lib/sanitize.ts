@@ -92,14 +92,15 @@ export type TitleValidation =
 
 /**
  * Validate one side-call result (SPEC §5.5 rules 1-5). `stopReason` must be
- * `end_turn`; `json.title` must be a string; the sanitized title must be
+ * `end_turn` or `unknown`; `json.title` must be a string; the sanitized title must be
  * usable. `sb` strips the internal tags. Never throws.
  */
 export function validateTitleResult(
   result: { stopReason?: string; json?: unknown },
   sb: TitleSideband,
 ): TitleValidation {
-  if (result.stopReason !== "end_turn") {
+  // `unknown`: the server gave no stop reason. The checks below decide.
+  if (result.stopReason !== "end_turn" && result.stopReason !== "unknown") {
     return { ok: false, reason: "stop-reason", detail: String(result.stopReason) }
   }
   const json = result.json

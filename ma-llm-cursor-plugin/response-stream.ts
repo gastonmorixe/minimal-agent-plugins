@@ -20,8 +20,14 @@ import {
   type CursorUsageState,
   cursorUsageReceipts,
   cursorUsageToCanonical,
+  hasTokenCount,
 } from "./cursor-usage.ts"
-import { classifyConnectCode, connectEndStreamCause } from "./error-class.ts"
+import {
+  classifyConnectCode,
+  connectEndStreamCause,
+  cutStreamError,
+  emptyStreamError,
+} from "./error-class.ts"
 import {
   type CursorServerEvent,
   extractServerTextEvents,
@@ -59,6 +65,8 @@ export type TranslateCursorStreamOpts = {
   messageId?: string
   /** Close the connection. Called when a deadline ends the reply, also during a read. */
   cancel?: () => void
+  /** The abort signal of the request. An abort can show as a clean end of the body. */
+  signal?: AbortSignal
   /** Test seam. Default: the system clock. */
   clock?: StreamClock
 }
@@ -168,6 +176,7 @@ export async function* translateCursorStream(
   let serverWaits = false
   /** The reply ended with an error event. */
   let failed = false
+  let sawUsage = false
   const usageState: CursorUsageState = {}
 
   const openMessage = function* (): Generator<CanonicalEvent> {
@@ -522,6 +531,7 @@ export async function* translateCursorStream(
     for (const ev of events) {
       if (failed) break
       applyCursorUsageEvent(usageState, ev)
+      sawUsage ||= hasTokenCount(ev)
       const isToolEvent =
         ev.kind === "tool_call_started" ||
         ev.kind === "tool_call_completed" ||
@@ -616,6 +626,8 @@ export async function* translateCursorStream(
   const iterator = chunks[Symbol.asyncIterator]()
   /** True while a read has no result, or after a read failed. */
   let reading = false
+  /** True after the end frame. */
+  let ended = false
 
   /** Read one chunk, or give up at `deadline`. No timer stays after it. */
   const readUntil = async (deadline: number | undefined) => {
@@ -651,7 +663,6 @@ export async function* translateCursorStream(
         return
       }
       if (next.done) break
-      let ended = false
       for (const frame of reader.push(next.value)) {
         const endAfterTool = yield* handleFrame(frame, handleEvents)
         if (failed) return
@@ -663,6 +674,8 @@ export async function* translateCursorStream(
         }
         // Nothing comes after the last frame. Do not wait for the server to close.
         ended ||= frame.endStream
+        // `handleFrame` already gave the error of the server.
+        if (ended && parseConnectEndStreamError(frame.payload)) return
       }
       if (ended) break
     }
@@ -674,9 +687,18 @@ export async function* translateCursorStream(
     else await closed
   }
 
-  if (started && !sawTurnEnded) {
-    yield* finishMessage(sawToolUse ? "tool_use" : "end_turn")
+  // Only `turn_ended` and a complete tool step end a reply, and they return above.
+  if (opts.signal?.aborted) throw opts.signal.reason
+  yield* closeText()
+  yield* closeThinking()
+  if (!started) {
+    yield emptyStreamError()
+    return
   }
+  // The tokens are billed. A null reason and no `message_stop`: not complete.
+  const usage = cursorUsageToCanonical(usageState)
+  if (sawUsage) yield { type: "message_delta", stopReason: null, usage }
+  yield cutStreamError(true, ended)
 }
 
 function* handleFrame(

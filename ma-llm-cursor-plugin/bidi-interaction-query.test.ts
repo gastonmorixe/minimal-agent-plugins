@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 
 import type { CanonicalRequest } from "@minimal-agent/core/plugin-api/llm/canonical-request"
 
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { runCursorBidi } from "./bidi-run.ts"
 import { connectFrameProto, parseConnectFrames } from "./connect/stream.ts"
 import { resetCursorBidiSessionsForTests } from "./cursor-bidi-session.ts"
@@ -21,6 +22,8 @@ import {
   fieldString,
   fieldVarint,
 } from "./proto/wire.ts"
+
+useNoCarryFiles()
 
 /** Payloads of every AgentClientMessage.interaction_response (#6) in one write. */
 function interactionResponses(chunk: Uint8Array): Uint8Array[] {

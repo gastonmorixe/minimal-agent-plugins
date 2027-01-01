@@ -217,6 +217,8 @@ export function createBidiWireFromResponse(
           }
           yield next
         }
+        // The connection broke while the caller used the last frame.
+        if (pumpError) throw pumpError
       } finally {
         signal?.removeEventListener("abort", onAbort)
       }

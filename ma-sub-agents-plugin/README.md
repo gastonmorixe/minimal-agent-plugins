@@ -243,16 +243,46 @@ SpawnAgent ──▶ guard ──▶ subagent.willSpawn ──▶ launch child �
 
 ### End states
 
-| Status       | When                                                                                                                                                  |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `done`       | The worker called `ReportResult`, or it ended cleanly and its final answer was recovered. A recovered answer is marked as best-effort.                |
-| `incomplete` | It reported `incomplete: true`, a contracted artifact is missing or empty, or it exited with nothing. Any summary it wrote is kept for `AgentResult`. |
-| `failed`     | Its event stream reported a failed or aborted run, it exited non-zero, it crashed at boot, or it did not report in the grace after a limit.           |
-| `stopped`    | The lead called `StopAgent`, or the lead shut down.                                                                                                   |
+| Status       | When                                                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `done`       | The worker called `ReportResult`, or it ended cleanly and its final answer was recovered. A recovered answer is marked as best-effort.                                    |
+| `incomplete` | It reported `incomplete: true`, a contracted artifact is missing or empty, it exited with nothing, or its answer was cut. Any summary it wrote is kept for `AgentResult`. |
+| `failed`     | Its event stream reported a failed or aborted run, it exited non-zero, it crashed at boot, or it did not report in the grace after a limit.                               |
+| `stopped`    | The lead called `StopAgent`, or the lead shut down.                                                                                                                       |
 
 Precedence: a `ReportResult` sentinel wins over everything else. A failure
 reported by the stream wins over partial final text, so a run that died
 mid-way is `failed`, not `done` with half an answer.
+
+A worker whose model stream was cut is `failed` with the reason
+`ended by a cut stream`, and its partial text is only in the salvage part of
+`AgentResult`. A result that it reported before the cut wins. A worker whose
+process is gone after a truncated run, with no `result` line and no reported
+result, is `failed` with the reason `the run ended truncated with no result line`.
+
+A worker whose `result` line has the outcome `truncated`, for another cause than
+a cut stream, is `incomplete` and never `done`, also with exit code 0 or with an
+exit code that is not known. Its text is only in the salvage part of
+`AgentResult`, and a linked task is canceled. A text above 8000 characters is
+clipped, and `AgentResult` says so. The `failed` rules and a reported result go
+first.
+
+| `truncatedReason`         | Reason that the lead reads                                                |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `response_incomplete`     | `the provider ended the reply before it was complete`                     |
+| `pause_turn`              | `the provider paused the turn before the answer was complete`             |
+| `context_window_exceeded` | `the context window of the model was full before the answer was complete` |
+| a value that is not known | `the run ended before its answer was complete`, and the value (see below) |
+| none, at the output limit | `the answer was cut at the output limit`                                  |
+| none, in each other case  | `the run was stopped before its answer was complete`                      |
+
+A value that is not known is shown only when it has 1 to 40 word characters
+(letters `a` to `z` and `A` to `Z`, digits and `_`).
+
+With a `truncatedReason`, the CLI exits with code 1 on purpose. The status is the
+same for exit code 1, for a code that is not known, and while the process lives.
+A reported result also wins over exit code 1 of a truncated run. Exit code 1 with
+no reason and no reported result stays `failed`.
 
 ## Event stream telemetry
 

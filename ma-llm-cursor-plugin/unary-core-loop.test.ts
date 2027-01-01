@@ -19,6 +19,7 @@ import { AgentCore } from "../node_modules/@minimal-agent/core/src/sdk/agent-cor
 
 import { type LiveEvent, liveFrame } from "./__fixtures__/live-frames.ts"
 import liveUnary from "./__fixtures__/live-unary.json" with { type: "json" }
+import { useNoCarryFiles } from "./__fixtures__/no-carry-files.ts"
 import { useOfflineFetch } from "./__fixtures__/offline-fetch.ts"
 import { completed, exec, frame, started, TURN_ENDED, text } from "./__fixtures__/overlap-frames.ts"
 import { cursorAdapter } from "./adapter.ts"
@@ -27,6 +28,8 @@ import { connectFrameProto } from "./connect/stream.ts"
 import { encMsg, encString } from "./proto/wire.ts"
 import { CURSOR_TOOL_CALL_TIMEOUT_MS as LIMIT } from "./response-stream.ts"
 import { CURSOR_SURFACE_AGENT_RUN } from "./wire-constants.ts"
+
+useNoCarryFiles()
 
 /** No test may send more requests than this. */
 const CEILING = 20

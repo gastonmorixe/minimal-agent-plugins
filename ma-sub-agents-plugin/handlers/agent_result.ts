@@ -19,7 +19,7 @@ import type { ToolAvailability, TUIContext, TUIResult } from "../lib/host-types.
 import { renderResultDisplay } from "../lib/render.ts"
 import { isContractedFilePresent } from "../lib/report.ts"
 import { ENV_RESULT_PATH, parseResultDigest } from "../lib/spawn.ts"
-import { isTerminal, type SubagentRecord } from "../lib/types.ts"
+import { isTerminal, SELF_REPORTED_INCOMPLETE, type SubagentRecord } from "../lib/types.ts"
 import { parseIdArg } from "../lib/validate.ts"
 
 /** Lead-only tool: hide from leaf sub-agents. */
@@ -115,7 +115,7 @@ export default async function agentResult(ctx: TUIContext): Promise<TUIResult> {
         const reason =
           missing.length > 0
             ? `missing required artifacts: ${missing.join(", ")}`
-            : "worker reported it could not finish"
+            : SELF_REPORTED_INCOMPLETE
         displayRec = {
           ...rec,
           status: {

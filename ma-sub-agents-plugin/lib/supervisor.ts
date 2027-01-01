@@ -21,6 +21,7 @@ import {
   isTerminal,
   type Progress,
   type ResultDigest,
+  SELF_REPORTED_INCOMPLETE,
   type SubagentId,
   type SubagentRecord,
   type SubagentStatus,
@@ -68,7 +69,38 @@ export interface WorkerProbe {
    * not `done` with half an answer. A result sentinel still wins.
    */
   readonly runFailed?: string
+  /**
+   * The run ended because its model stream was cut. The CLI then exits with
+   * code 1, so that code is not a crash. A result sentinel still wins. Else the
+   * worker is `failed` with {@link CUT_STREAM_ERROR}.
+   */
+  readonly streamCut?: boolean
+  /**
+   * The process is gone, and its stream has `run_finished: truncated` but no
+   * `result` line. The cause (a cut or the output limit) is not known.
+   */
+  readonly truncatedNoResult?: boolean
+  /**
+   * The `result` line has the outcome `truncated`: why the answer is not
+   * complete (see `streamTruncation`). With no result sentinel, the worker is
+   * then `incomplete`, never `done`. The `failed` rules go first.
+   */
+  readonly truncated?: string
+  /**
+   * The `result` line names why the last reply is not complete, and the cause is
+   * not a cut stream. The CLI then exits with code 1 on purpose, so that code is
+   * not a crash. `truncated` has the text.
+   */
+  readonly replyIncomplete?: boolean
 }
+
+/** The failure text of a cut stream. The worker can have done work before it. */
+const CUT_STREAM_ERROR =
+  "ended by a cut stream. Its last text is incomplete, and it can have changed files"
+
+/** The failure text of a truncated run with no `result` line. */
+const TRUNCATED_NO_RESULT_ERROR =
+  "the run ended truncated with no result line. Its last text is incomplete, and it can have changed files"
 
 /** A side-effect the shell must execute after the tick. Discriminated union. */
 export type Effect =
@@ -380,6 +412,10 @@ function step(
     }
   }
 
+  // 1b (gone). The same for a worker that is gone after an incomplete reply. Its
+  //     exit code (1, or not known) and an empty text change nothing.
+  if (probe && !probe.alive && probe.replyIncomplete) return finalizeRunning(r, s, probe, now)
+
   // 1b'. CLEAN EXIT WITH DELIVERABLE TEXT: if the worker already exited cleanly
   //      with a distillable final message (and no non-zero exit, stream failure,
   //      or crash), finalize it before budget/deadline checks, matching step 1b.
@@ -390,6 +426,8 @@ function step(
     !probe.alive &&
     (probe.exitCode === undefined || probe.exitCode === 0) &&
     !probe.runFailed &&
+    !probe.streamCut &&
+    !probe.truncatedNoResult &&
     !probe.crash &&
     Boolean(probe.distilled && probe.distilled.trim().length > 0)
   ) {
@@ -452,10 +490,11 @@ type StepResult = { status: SubagentStatus; effects: Effect[] }
 // so such a branch never runs. A sentinel always finishes the worker in step 1.
 
 /**
- * The `failed` status of a limit (deadline, maxTurns, maxTokens) and its
- * terminal effects. The ONE place that builds it, for the grace end, a run
- * end in the grace, and the hard maxTokens stop. `probe` (when known) adds
- * the exit code, a crash text, and the distilled final message as `salvage`.
+ * The `failed` status of a limit (deadline, maxTurns, maxTokens) or of a cut
+ * or truncated run, and its terminal effects. The ONE place that builds it, for
+ * the grace end, a run end in the grace, the hard maxTokens stop, and a cut.
+ * `probe` (when known) adds the exit code, a crash text, and the distilled
+ * final message as `salvage`.
  * The spend comes from the newest progress (the probe, else the running status).
  */
 function limitFailed(
@@ -583,8 +622,17 @@ function finalizeRunning(
   // a. A non-zero exit → failed (it crashed), regardless of any artifacts.
   //    Prefer the log's crash signature (the REAL cause: bad model, missing
   //    beta, ENOENT) over the bare exit code, so the lead reads "why" not
-  //    just "code 1".
-  if (probe.exitCode !== undefined && probe.exitCode !== 0) {
+  //    just "code 1". Exit code 1 of a cut stream, of an incomplete reply or of
+  //    a failed run is not a crash: the CLI exits so on purpose, and the stream
+  //    has the reason. A sentinel also wins over code 1 of each truncated run
+  //    that wrote its `result` line.
+  const reportedExit =
+    probe.exitCode === 1 &&
+    (probe.streamCut ||
+      probe.replyIncomplete ||
+      probe.runFailed !== undefined ||
+      (probe.result !== undefined && probe.truncated !== undefined))
+  if (probe.exitCode !== undefined && probe.exitCode !== 0 && !reportedExit) {
     const error = probe.crash
       ? `${probe.crash} (exit ${probe.exitCode})`
       : `exited with code ${probe.exitCode}`
@@ -596,6 +644,17 @@ function finalizeRunning(
       ...spendOf(s.progress),
     }
     return { status, effects: terminalEffects(r, status, now) }
+  }
+  // a00. The model stream was cut, or the run was truncated and the process died
+  //      before the `result` line. With no sentinel → failed, with the partial
+  //      text as salvage. The cause of a cut is known, so a log line (`crash`)
+  //      is not added to it.
+  if (probe.streamCut && !probe.result) {
+    const { crash: _log, ...cut } = probe
+    return limitFailed(r, s, CUT_STREAM_ERROR, cut, now)
+  }
+  if (probe.truncatedNoResult && !probe.result) {
+    return limitFailed(r, s, TRUNCATED_NO_RESULT_ERROR, probe, now)
   }
   // a0. The worker's own event stream says the run failed and it handed back
   //     no sentinel → failed with the reported cause (API error, bad model,
@@ -617,8 +676,10 @@ function finalizeRunning(
   //     real cause — this is the fix for the "incomplete · exited without a
   //     result" mislabel that hid the `long context beta` 400 behind a
   //     generic message. Only fires when the worker produced nothing usable
-  //     (the probe only reads the log in that case).
-  if (probe.crash && !probe.result && !(probe.distilled && probe.distilled.trim().length > 0)) {
+  //     (the probe only reads the log in that case). The cause of an
+  //     incomplete reply is known, so a log line is not the cause.
+  const silent = !probe.result && !probe.distilled?.trim()
+  if (probe.crash && silent && !probe.replyIncomplete) {
     const status: SubagentStatus = {
       kind: "failed",
       endedAt: now,
@@ -645,12 +706,14 @@ function finalizeRunning(
     const total = r.expectArtifacts?.length ?? missing.length
     const salvage = (probe.result?.short ?? probe.distilled)?.trim() || undefined
     const claimed = probe.result?.artifacts
+    const cut = probe.truncated && !probe.result ? `. Also, ${probe.truncated}` : ""
     const status: SubagentStatus = {
       kind: "incomplete",
       endedAt: now,
-      reason: `missing ${missing.length}/${total} required artifact(s): ${missing.join(", ")}`,
+      reason: `missing ${missing.length}/${total} required artifact(s): ${missing.join(", ")}${cut}`,
       ...spendOf(s.progress),
       ...(salvage ? { salvage } : {}),
+      ...(salvage && !probe.result && probe.distilledClipped ? { salvageClipped: true } : {}),
       ...(claimed && claimed.length > 0 ? { artifacts: claimed } : {}),
       ...(probe.result?.unapplied && probe.result.unapplied.length > 0
         ? { unapplied: probe.result.unapplied, unappliedNote: probe.result.unappliedNote ?? "" }
@@ -670,7 +733,7 @@ function finalizeRunning(
     const status: SubagentStatus = {
       kind: "incomplete",
       endedAt: now,
-      reason: "worker reported it could not finish",
+      reason: SELF_REPORTED_INCOMPLETE,
       ...spendOf(s.progress),
       ...(salvage ? { salvage } : {}),
       ...(claimed && claimed.length > 0 ? { artifacts: claimed } : {}),
@@ -689,6 +752,22 @@ function finalizeRunning(
       kind: "done",
       endedAt: now,
       result: { ...withObservedCounts(probe.result, s.progress), ...durationOf(probe) },
+    }
+    return { status, effects: terminalEffects(r, status, now) }
+  }
+  // c'. No sentinel, and the `result` line says that the run was truncated (the
+  //     output limit, an incomplete reply, or a stop signal). The final text is a
+  //     part of an answer, so it is salvage and not a result. The exit code can be
+  //     0, not known, or 1 for an incomplete reply.
+  if (probe.truncated) {
+    const salvage = probe.distilled?.trim()
+    const status: SubagentStatus = {
+      kind: "incomplete",
+      endedAt: now,
+      reason: probe.truncated,
+      ...spendOf(s.progress),
+      ...(salvage ? { salvage } : {}),
+      ...(salvage && probe.distilledClipped ? { salvageClipped: true } : {}),
     }
     return { status, effects: terminalEffects(r, status, now) }
   }

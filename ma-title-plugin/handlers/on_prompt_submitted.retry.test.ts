@@ -19,6 +19,7 @@ import type {
   PromptSubmittedPayload,
   RunModeFact,
   SessionTitleInput,
+  SessionTitleState,
   TitleHost,
 } from "../lib/host-types.ts"
 
@@ -63,6 +64,20 @@ function networkError(): LlmSideResult {
     stopReason: "error",
     reason: "transport",
     detail: "read ECONNRESET",
+  }
+}
+
+/** Core `reject("transport", ...)` for a side call whose stream was cut. */
+function cutStream(): LlmSideResult {
+  return {
+    text: "",
+    stopReason: "error",
+    model: "cheap-1",
+    provider: "prov",
+    usage: { inputTokens: 0, outputTokens: 0 },
+    latencyMs: 100,
+    reason: "transport",
+    detail: "the stream was cut before its end",
   }
 }
 
@@ -215,6 +230,18 @@ describe("title handler: transient failures retry with a backoff", () => {
     expect(fake.writes).toHaveLength(1)
   })
 
+  test("a cut title is not used, also when core gives the text before the cut", async () => {
+    const { fake, clock, prompt } = setup()
+    const cut = { ...cutStream(), partialText: okResult().text }
+    fake.respond = () => cut
+    for (let i = 0; i < 4; i++) {
+      await prompt()
+      clock.t += 60 * MIN
+    }
+    expect(fake.writes).toHaveLength(0)
+    expect(fake.requests).toHaveLength(2)
+  })
+
   test("a timeout result is transient", async () => {
     const { fake, t, prompt } = setup()
     fake.respond = () => ({
@@ -272,6 +299,43 @@ describe("title handler: final failures use an attempt", () => {
     expect(fake.requests).toHaveLength(4)
     expect(fake.writes).toHaveLength(0)
     expect(t.stateFor(SID)).toMatchObject({ attempts: 2, done: false })
+  })
+
+  test("a cut stream writes no title, and no call comes after 2 attempts", async () => {
+    const { fake, clock, t, prompt } = setup()
+    // A derived title: an `ai` or `user` title stops the handler before the call.
+    const old: SessionTitleState = {
+      derived: { kind: "title", v: 1, sid: SID, title: "Old title", source: "derived", at: "x" },
+    }
+    let state = old
+    fake.host = {
+      ...fake.host,
+      sessionMeta: {
+        getTitle: () => state,
+        setTitle: async (input) => {
+          fake.writes.push(input)
+          state = { ...state, [input.source]: { kind: "title", v: 1, at: "x", ...input } }
+        },
+      },
+    }
+    fake.respond = cutStream
+    const events: TitleAttemptEvent[] = []
+    const logs: string[] = []
+    for (let k = 0; k < 6; k++) {
+      const c = await prompt(`write the design spec for title plugin number ${k}`)
+      events.push(...c.events)
+      logs.push(...c.logs)
+      clock.t += 61 * MIN
+    }
+    expect(fake.writes).toEqual([])
+    expect(state).toBe(old)
+    expect(fake.requests).toHaveLength(2)
+    expect(events).toHaveLength(2)
+    for (const ev of events) {
+      expect(ev).toMatchObject({ stopReason: "error", retry: "final", written: false })
+    }
+    expect(logs.filter((l) => l.includes("max-attempts"))).toHaveLength(4)
+    expect(t.stateFor(SID)).toMatchObject({ attempts: 2, done: false, inFlight: false })
   })
 
   test("an unknown stop reason is final", async () => {

@@ -58,6 +58,8 @@ export const openAIChatCompletionsCodec: SurfaceCodec = {
         stopAfter: chatReplyComplete,
         stopGraceMs: CHAT_REPLY_GRACE_MS,
       }),
+      // Only the generic endpoint uses this codec, and its server is not known.
+      { endMarkOptional: true },
     )
   },
   classifyError(status, body) {

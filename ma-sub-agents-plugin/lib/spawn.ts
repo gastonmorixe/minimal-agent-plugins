@@ -42,6 +42,7 @@ import {
   streamFinalText,
   streamProgress,
   streamReader,
+  streamTruncation,
 } from "./stream.ts"
 import type { WorkerProbe } from "./supervisor.ts"
 import {
@@ -272,10 +273,20 @@ export function probeWorker(target: ProbeTarget, deps: ProbeDeps): WorkerProbe {
     target.logPath ? deps.readCrash?.(target.logPath) : undefined
   const streamFailed = stream ? streamFailure(stream) : undefined
   const runFailed = streamFailed ? nameStaleCredential(streamFailed, readLog) : undefined
+  const streamCut = stream?.result?.truncatedReason === "interrupted_text"
+  // Only for a dead process: while it lives, the `result` line can still come.
+  const truncatedNoResult = !alive && stream?.outcome === "truncated" && !stream.result
+  const truncated = stream ? streamTruncation(stream) : undefined
+  const replyIncomplete =
+    truncated !== undefined && stream?.result?.truncatedReason !== undefined && !streamCut
   const streamFields = {
     ...(stream && streamEnded(stream) ? { runEnded: true } : {}),
     ...(durationMs ? { durationMs } : {}),
     ...(runFailed ? { runFailed } : {}),
+    ...(streamCut ? { streamCut } : {}),
+    ...(truncatedNoResult ? { truncatedNoResult } : {}),
+    ...(truncated ? { truncated } : {}),
+    ...(replyIncomplete ? { replyIncomplete } : {}),
   }
   // While alive, distillation and crash mining are skipped (mid-turn text is
   // not a final answer) — unless the stream already proved the run ended. Then

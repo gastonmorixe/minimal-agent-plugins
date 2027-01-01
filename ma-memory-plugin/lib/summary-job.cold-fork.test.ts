@@ -12,7 +12,15 @@
  * so no test reads or writes the real `~/.minimal-agent/`.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -44,7 +52,7 @@ import {
   type SummaryJobOpts,
   setSummaryRenderer,
 } from "./summary-job.ts"
-import { parseSummaryHeader } from "./summary-refresh.ts"
+import { isDirty, markDirty, parseSummaryHeader } from "./summary-refresh.ts"
 
 const SAVED_HOME = process.env.HOME
 const SAVED_AGENT_HOME = process.env.MINIMAL_AGENT_HOME
@@ -151,6 +159,16 @@ function failed(reason: LlmForkErrorReason, detail: string): ForkStep {
     detail,
     usage: { inputTokens: 10, outputTokens: 0 },
   }
+}
+
+/** The core result of a fork whose stream was cut: no text and no usage. */
+const CUT_FORK: ForkStep = {
+  kind: "error",
+  text: "",
+  reason: "transport",
+  detail: "the stream was cut before its end",
+  usage: undefined,
+  costUsd: undefined,
 }
 
 /** Every required field of core `LlmForkResult` (phase 4) is set. */
@@ -617,6 +635,41 @@ describe("cold-fork: failure kinds", () => {
     const r = await runSummaryJob(jobOpts({ host }))
     expect(r.wrote).toBe(false)
     expect(existsSync(`${summaryPath}.lock`)).toBe(false)
+  })
+})
+
+describe("cold-fork: a cut stream", () => {
+  it("keeps the old summary and the dirty mark, and a later run writes", async () => {
+    writeMemory()
+    const old = "## Summary\n\n- Old summary, with no newline at the end."
+    writeFileSync(summaryPath, old)
+    const scope = { scope: "project", cwd: "/work/proj", sid: "sid-1" } as const
+    markDirty(scope)
+    const { host, forks } = fakeHost({ steps: [CUT_FORK, {}] })
+
+    const cut = await runSummaryJob(jobOpts({ host }))
+    expect(readFileSync(summaryPath, "utf-8")).toBe(old)
+    expect(cut).toMatchObject({ wrote: false, reason: "error", strategy: "cold-fork" })
+    // No temporary file and no lock file.
+    expect(readdirSync(join(home, "mem")).sort()).toEqual(["memory.md", "memory.summary.md"])
+    expect(isDirty(scope)).toBe(true)
+    expect(forks).toHaveLength(1)
+
+    const good = await runSummaryJob(jobOpts({ host }))
+    expect(good).toEqual({ wrote: true, strategy: "cold-fork" })
+    expect(forks).toHaveLength(2)
+    expect(readFileSync(summaryPath, "utf-8").endsWith(`${FORK_BODY}\n`)).toBe(true)
+    expect(isDirty(scope)).toBe(false)
+  })
+})
+
+describe("cold-fork: a cut reply with its text", () => {
+  it("writes the text one time, with no second request", async () => {
+    writeMemory()
+    const { host, forks } = fakeHost({ steps: [{ ...CUT_FORK, partialText: FORK_BODY }] })
+    expect(await runSummaryJob(jobOpts({ host }))).toEqual({ wrote: true, strategy: "cold-fork" })
+    expect(readFileSync(summaryPath, "utf-8").endsWith(`${FORK_BODY}\n`)).toBe(true)
+    expect(forks).toHaveLength(1)
   })
 })
 

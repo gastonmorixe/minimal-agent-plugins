@@ -80,15 +80,23 @@ describe("empty bidi stream", () => {
     expect(events.filter((e) => e.type === "stream_error")).toHaveLength(1)
   })
 
-  test("a stream that produced text and then closes is NOT an error", async () => {
+  test("a stream that produced text and then closes is a cut, not an empty stream", async () => {
     const text = interaction(1, encString(1, "hello"))
     const events = await collect(
       translateCursorBidiEnvelopes(fromFrames([env(text)]), { modelId: "cursor-auto" }),
     )
     const types = events.map((e) => e.type)
-    expect(types).not.toContain("stream_error")
-    expect(types).toContain("text_delta")
-    expect(types.at(-1)).toBe("message_stop")
+    expect(types).toEqual([
+      "message_start",
+      "text_start",
+      "text_delta",
+      "text_stop",
+      "stream_error",
+    ])
+    expect(events.at(-1)).toMatchObject({
+      retryable: true,
+      upstreamType: "stream_closed_without_terminal",
+    })
   })
 
   test("a normal turn_ended stream is unchanged", async () => {

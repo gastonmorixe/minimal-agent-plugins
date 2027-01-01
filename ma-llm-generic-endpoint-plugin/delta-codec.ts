@@ -90,6 +90,8 @@ import {
 import {
   buildOpenAIChatBody,
   buildOpenAIHeaders,
+  chatChunkHasAnswer,
+  isJsonAnswer,
   type OpenAIChatChunk,
   translateOpenAIChatStream,
 } from "@minimal-agent/core/plugin-api/llm/openai-chat"
@@ -106,6 +108,7 @@ import {
   SSE_DONE,
   SSE_FRAME_LOST,
   type SseEnd,
+  type SseJsonBody,
 } from "@minimal-agent/core/plugin-api/utils/sse-parser"
 
 import { readGenericEndpointConfig } from "./config.ts"
@@ -377,6 +380,10 @@ export async function* translateDeltaStream(
   // True while the translator reads the empty chunk that marks REPLY_END.
   let atMark = false
   let malformed = false
+  /** True after a chunk with a part of an answer. */
+  let answered = false
+  /** Set when the server sent JSON and not a stream. */
+  let json: SseJsonBody | undefined
 
   const isProxy = response.headers?.get(DELTA_PROXY_RESPONSE_HEADER) != null
   const useShortGrace = !isProxy || getDeltaSession(sessionId)?.noDeltaDone === true
@@ -392,6 +399,9 @@ export async function* translateDeltaStream(
       ...(req.signal ? { signal: req.signal } : {}),
       onMalformed: () => {
         malformed = true
+      },
+      onJsonBody: (body) => {
+        json = body
       },
     },
   )
@@ -415,6 +425,7 @@ export async function* translateDeltaStream(
         }
       }
       tail.observe(step.value)
+      answered ||= chatChunkHasAnswer(step.value)
       yield step.value
     }
     // The reader ends quietly after a complete reply. A user stop still throws.
@@ -427,11 +438,13 @@ export async function* translateDeltaStream(
     // `delta.done` is the end mark here, as `[DONE]` is on a plain Chat stream.
     // A malformed frame can hold a part of a call, so the mark does not count.
     if (malformed) return SSE_FRAME_LOST
+    if (json) return json
     return deltaDone ? SSE_DONE : undefined
   }
 
   try {
-    for await (const event of translateOpenAIChatStream(replyChunks())) {
+    const translated = translateOpenAIChatStream(replyChunks(), { endMarkOptional: true })
+    for await (const event of translated) {
       if (atMark) {
         // The empty chunk gives one `ping`, after `message_start` if it is the first.
         if (event.type !== "ping") {
@@ -446,15 +459,22 @@ export async function* translateDeltaStream(
       }
       if (event.type === "message_delta") {
         // No `finish_reason` and no `delta.done` means that the answer was cut.
-        // With text, core keeps it and continues the turn. With no text, core
-        // retries. One of the two is enough: a plain passthrough has no
-        // `delta.done`, and some upstreams send no `finish_reason`.
+        // With text, core keeps it and continues the turn. With any other content,
+        // `[DONE]` or a JSON answer, core retries at most 3 times. With nothing at
+        // all, it is a connection fault, and core retries with no limit. One of
+        // the two is enough: a plain passthrough has no `delta.done`, and some
+        // upstreams send no `finish_reason`.
         if (event.stopReason === null && !deltaDone) {
           blame = "none"
           // With a tool call, the end events go out: core then runs no call and
           // limits the retries (`unfinished_tool_call`).
           if (streamedToolCalls.size === 0) {
-            yield terminalLessError()
+            const other = isJsonAnswer(json)
+              ? "not_stream"
+              : answered || tail.complete
+                ? "no_answer"
+                : "nothing"
+            yield terminalLessError(streamedText.trim() === "" ? other : "text")
             return
           }
         }
