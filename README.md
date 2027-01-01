@@ -178,6 +178,10 @@ Use this only for trusted tasks. See [Specialists](./ma-sub-agents-plugin/README
 | [`ma-tps-plugin/`](./ma-tps-plugin) | `tps` | Tokens per second, on the quota line. |
 | [`ma-header-template-plugin/`](./ma-header-template-plugin) | `header-template` | A custom start header from a `%%name%%` template (`--header-format`). |
 | [`ma-title-plugin/`](./ma-title-plugin) | `title` | Makes a short title for a session from its first prompt, and saves it in the session index. On by default in the interactive REPL only. |
+| [`ma-terminal-plugin/`](./ma-terminal-plugin) | `terminal` | Shows in the terminal tab if the agent works, waits for you, or stopped with an error, and sets the tab title to the session title and the agent name. The display depends on the terminal. On by default, in the interactive REPL only. To turn it off: `--disable-plugin terminal`, or `"plugins": { "terminal": { "enabled": false } }` in the config. |
+| [`ma-rex-plugin/`](./ma-rex-plugin) | `rex` | Gives the pane in the [Rex][rex] terminal the session title, and sets the previous name again at exit. It keeps a name that you gave. On by default, in the interactive REPL only, and does nothing outside a Rex pane. To turn it off: `--disable-plugin rex`, or `"plugins": { "rex": { "enabled": false } }` in the config. |
+
+[rex]: https://www.superlogical.com/rex/docs
 
 ### Host modes
 

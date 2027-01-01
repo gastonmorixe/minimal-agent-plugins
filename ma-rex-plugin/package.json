@@ -1,0 +1,13 @@
+{
+  "name": "ma-rex-plugin",
+  "version": "0.1.4",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun run ../scripts/typecheck.ts",
+    "check": "bun run ../scripts/check.ts",
+    "test": "bun test --pass-with-no-tests"
+  },
+  "peerDependencies": {
+    "@minimal-agent/core": "git+ssh://git@github.com/gastonmorixe/minimal-agent-core.git#293fa0bf63872786051668a798e99533c581101b"
+  }
+}

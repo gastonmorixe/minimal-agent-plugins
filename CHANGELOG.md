@@ -6,6 +6,20 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Added
+
+- `00:50:00 -0500` **The terminal shows the state of the agent** (`ma-terminal-plugin`, new).
+  It shows if the agent works, waits for you or stopped with an error, and it sets the tab
+  title to the session title and the agent name. It also tells the terminal the directory of
+  the agent. Where the terminal does not support program status (OSC 7501), it can show a
+  progress bar and send a notification. On by default in the REPL. Needs the CLI and the core
+  of the same release. Known limits: a good end shows `Turn ended`, not `Finished`, until core
+  sends the outcome of a turn. Background tasks are not counted yet, so a turn can show its end
+  while they run. The README has all limits, and tells which private data a terminal gets.
+- `00:50:00 -0500` **The Rex pane gets the session title** (`ma-rex-plugin`, new). It keeps a
+  name that you gave, and sets the previous name again at exit. On by default in the REPL. It
+  does nothing outside a Rex pane.
+
 ### Fixed
 
 - `00:52:00 -0500` **A stuck or oversized language server is stopped** (`ma-diagnostics-plugin`).

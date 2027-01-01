@@ -1,0 +1,35 @@
+{
+  "id": "rex",
+  "name": "Rex",
+  "version": "0.1.0",
+  "description": "The plugin gives the Rex pane the title of the session. It operates only in the REPL, in a Rex pane. It does not replace a name that the user gave. At exit, it sets the previous name again.",
+  "capabilities": ["sessions:read"],
+  "permissions": ["hooks:session.willStart"],
+  "headless": {
+    "hooks": [
+      {
+        "id": "pane_title_session_will_start",
+        "channel": "session.willStart",
+        "host": true,
+        "observeOnly": true,
+        "timeoutMs": 1000,
+        "handler": {
+          "type": "module",
+          "path": "./pane-title/on_session_will_start.ts",
+          "export": "default"
+        }
+      }
+    ],
+    "events": [
+      {
+        "id": "pane_title_title_saved",
+        "on": "title.saved",
+        "handler": {
+          "type": "module",
+          "path": "./pane-title/on_title_saved.ts",
+          "export": "default"
+        }
+      }
+    ]
+  }
+}

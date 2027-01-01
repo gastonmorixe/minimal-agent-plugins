@@ -1,0 +1,130 @@
+{
+  "id": "terminal",
+  "name": "Terminal",
+  "version": "0.1.0",
+  "description": "The plugin tells the terminal if the agent does work, waits for the user, completed the work or stopped with an error. It sets the title of the tab and tells the terminal the directory of the agent. If the terminal cannot show this data, the plugin sends a message to the user. It operates only in the REPL.",
+  "capabilities": ["sessions:read"],
+  "permissions": [
+    "ui:osc:2",
+    "ui:osc:7",
+    "ui:osc:9",
+    "ui:osc:99",
+    "ui:osc:777",
+    "ui:osc:7501",
+    "hooks:work.didChange",
+    "hooks:wait.didChange",
+    "hooks:background.didChange",
+    "hooks:turn.didEnd",
+    "hooks:turn.aborted",
+    "hooks:editor.buffer.changed",
+    "hooks:editor.submitted",
+    "hooks:cwd.didChange",
+    "hooks:session.willStart"
+  ],
+  "headless": {
+    "hooks": [
+      {
+        "id": "on_work_did_change",
+        "channel": "work.didChange",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_work_did_change.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_wait_did_change",
+        "channel": "wait.didChange",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_wait_did_change.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_background_did_change",
+        "channel": "background.didChange",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_background_did_change.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_turn_did_end",
+        "channel": "turn.didEnd",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn_end.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_turn_aborted",
+        "channel": "turn.aborted",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn_end.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_editor_buffer_changed",
+        "channel": "editor.buffer.changed",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_editor_buffer_changed.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_editor_submitted",
+        "channel": "editor.submitted",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_editor_submitted.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_cwd_did_change",
+        "channel": "cwd.didChange",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_cwd_did_change.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_session_will_start",
+        "channel": "session.willStart",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_session_will_start.ts",
+          "export": "default"
+        },
+        "host": true,
+        "observeOnly": true,
+        "timeoutMs": 1000
+      }
+    ],
+    "events": [
+      {
+        "id": "on_title_saved",
+        "on": "title.saved",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_title_saved.ts",
+          "export": "default"
+        }
+      }
+    ]
+  },
+  "ui": {
+    "setup": {
+      "type": "module",
+      "path": "./ui/setup.ts",
+      "export": "default"
+    }
+  }
+}
