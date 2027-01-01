@@ -20,9 +20,12 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import type { PluginLogger } from "@minimal-agent/core/plugin-api/types/plugin"
 import { resolveAgentHome } from "@minimal-agent/core/plugin-api/utils/agent-paths"
 
 import { loadConfig } from "../lib/config.ts"
+import { killRunningServers } from "../lib/lsp-client.ts"
+import { LspSession } from "../lib/lsp-session.ts"
 import {
   type ActivePersistentProvider,
   DiagnosticsServicePool,
@@ -53,12 +56,14 @@ interface ToolDidInvokePayload {
 interface ChainCtx {
   cwd: string
   env: Record<string, string>
-  log?: (msg: string) => void
+  log?: PluginLogger
+  /** Identity of the session that ran the tool. */
+  agent?: { readonly sessionId: string }
 }
 
 /** Real provider factories (spawn / LSP). Swapped for fakes in tests. */
-const REAL_FACTORIES: ProviderFactories = {
-  makeTsLsp: (bin, root, id) => new TsLspProvider(bin, root, id),
+const realFactories = (session: LspSession): ProviderFactories => ({
+  makeTsLsp: (bin, root, id) => new TsLspProvider(bin, root, id, session),
   makeTsc: (bin, root) => new TscSpawnProvider(bin, root),
   makeTscDirect: (bin, root) => new TscDirectProvider(bin, root),
   makePhp: (bin, root) => new PhpProvider(bin, root),
@@ -67,12 +72,24 @@ const REAL_FACTORIES: ProviderFactories = {
   makePint: (bin, root) => new PintProvider(bin, root),
   makeOxlint: (bin, root) => new OxlintProvider(bin, root),
   makeEslint: (bin, root) => new EslintProvider(bin, root),
-  makeSourceKit: (bin, root) => new SourceKitLspProvider(bin, root),
-}
+  makeSourceKit: (bin, root) => new SourceKitLspProvider(bin, root, session),
+})
 
 /** Session pool: multi-root services + LRU (Phase 3). */
 let pool: DiagnosticsServicePool | null = null
+/** Outlives the pool: a server above the memory limit stays off until the process ends. */
+let session: LspSession | null = null
 let exitHookInstalled = false
+
+/**
+ * Shared marker on every plugin signal fan-out listener. `Symbol.for` gives
+ * the same symbol in every module. Keep the name identical to
+ * `ma-background-plugin/lib/registry.ts`.
+ */
+const FANOUT: unique symbol = Symbol.for("minimal-agent.signal-fanout")
+
+/** A signal listener that may carry the {@link FANOUT} tag. */
+type FanOutListener = ((...args: unknown[]) => void) & { [FANOUT]?: true }
 
 /**
  * Collect active persistent LSP providers across all pooled roots.
@@ -107,10 +124,11 @@ function configPath(): string {
   return join(resolveAgentHome(), "config.jsonc")
 }
 
-function ensurePool(): DiagnosticsServicePool {
-  if (!pool) {
+function ensurePool(): { pool: DiagnosticsServicePool; session: LspSession } {
+  if (!pool || !session) {
     const cfg = loadConfig(configPath(), parseJsoncish)
-    pool = new DiagnosticsServicePool(cfg, REAL_FACTORIES)
+    session ??= new LspSession(cfg.lspMemory)
+    pool = new DiagnosticsServicePool(cfg, realFactories(session))
   }
   if (!exitHookInstalled) {
     exitHookInstalled = true
@@ -118,21 +136,27 @@ function ensurePool(): DiagnosticsServicePool {
       pool?.dispose()
       pool = null
     }
-    // Bare signal handlers would DISABLE default termination when the host
-    // app has none of its own (Ctrl-C swallowed by a cleanup hook). So:
-    // dispose, then RE-RAISE. `once` has already removed this handler by
-    // then, so the re-raised signal falls through to the host's handlers
-    // (if any) or the default disposition (terminate). Host handlers are
-    // never touched.
     process.once("exit", dispose)
-    const onSignal = (sig: NodeJS.Signals) => () => {
-      dispose()
-      process.kill(process.pid, sig)
+    // A signal listener turns off the default action (the process ends). A
+    // listener with no fan-out tag is an owner: it already has this signal, so
+    // the signal must not go out again. With no owner, remove this listener and
+    // raise the signal again. The default action runs when the last fan-out is
+    // gone. This is the rule of the other fan-outs (registry, ma-speak, hooks).
+    for (const sig of ["SIGINT", "SIGTERM"] as const) {
+      const listener: FanOutListener = () => {
+        const owned = process.listeners(sig).some((l) => (l as FanOutListener)[FANOUT] !== true)
+        dispose()
+        // The signal can end the process before the SIGKILL timer of a server.
+        killRunningServers()
+        if (owned) return
+        process.off(sig, listener)
+        process.kill(process.pid, sig)
+      }
+      listener[FANOUT] = true
+      process.on(sig, listener)
     }
-    process.once("SIGINT", onSignal("SIGINT"))
-    process.once("SIGTERM", onSignal("SIGTERM"))
   }
-  return pool
+  return { pool, session }
 }
 
 /** Tools whose results carry a file we should diagnose. */
@@ -169,9 +193,11 @@ export default async function onToolDidInvoke(
       return
     }
 
-    const p = ensurePool()
+    const { pool: services, session: lsp } = ensurePool()
     // Phase 2+3: per-tool config roots via detectToolsForFile, multi-root pool.
-    const result = await p.checkFile(filePath, text, fallbackRoot)
+    const result = await lsp.run({ log: ctx.log, sessionId: ctx.agent?.sessionId }, () =>
+      services.checkFile(filePath, text, fallbackRoot),
+    )
     if (result.findings.length === 0 && result.notes.length === 0) return
 
     // Push onto the accumulators the agent reads back. The agent renders
@@ -180,7 +206,8 @@ export default async function onToolDidInvoke(
     for (const note of result.notes) payload.notes.push(note)
     return { payload }
   } catch (e) {
-    ctx.log?.(`diagnostics handler error: ${e instanceof Error ? e.message : String(e)}`)
+    const reason = e instanceof Error ? e.message : String(e)
+    ctx.log?.warn("handler-error", `The diagnostics handler failed: ${reason}`)
     return
   }
 }

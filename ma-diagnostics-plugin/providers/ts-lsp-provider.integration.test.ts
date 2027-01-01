@@ -10,12 +10,16 @@
  * green elsewhere.
  */
 
-import { existsSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { describe, expect, it } from "bun:test"
 
+import { alive, waitFor } from "../__fixtures__/lsp-harness.ts"
 import { LspClient } from "../lib/lsp-client.ts"
+import { LspSession } from "../lib/lsp-session.ts"
+import { sampleMemory } from "../lib/process-memory.ts"
 
 import { TsLspProvider } from "./ts-lsp-provider.ts"
 
@@ -90,6 +94,41 @@ describe("TsLspProvider (real TypeScript LSP)", () => {
         expect(provider.isActive()).toBe(true)
       } finally {
         provider.dispose()
+      }
+    },
+    20_000,
+  )
+
+  it.skipIf(!lsp)(
+    "stops the real server above a small memory limit",
+    async () => {
+      // biome-ignore lint/style/noNonNullAssertion: guarded by skipIf above.
+      const { bin, id } = lsp!
+      const root = mkdtempSync(join(tmpdir(), "diag-tsc-limit-"))
+      const file = join(root, "a.ts")
+      const text = "export const a: number = 1\n"
+      writeFileSync(join(root, "tsconfig.json"), "{}")
+      writeFileSync(file, text)
+      let pid = 0
+      // The real sampler. A one-file project uses more than 10 MB.
+      const session = new LspSession(
+        { limitMb: 10, limitMbByServer: {}, checkIntervalMs: 100 },
+        (server) => {
+          pid = server
+          return sampleMemory(server)
+        },
+      )
+      const provider = new TsLspProvider(bin, root, id, session)
+      try {
+        await provider.check(file, text)
+        expect(await waitFor(() => session.isOff({ id, root }))).toBe(true)
+        expect(pid).toBeGreaterThan(0)
+        expect(await waitFor(() => !alive(pid), 1500)).toBe(true)
+        expect(await provider.check(file, text)).toEqual([])
+        expect(provider.isActive()).toBe(false)
+      } finally {
+        provider.dispose()
+        rmSync(root, { recursive: true, force: true })
       }
     },
     20_000,

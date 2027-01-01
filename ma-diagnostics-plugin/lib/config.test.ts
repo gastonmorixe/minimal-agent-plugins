@@ -66,3 +66,36 @@ describe("resolveConfig", () => {
     expect(c.outOfScope.enabled).toBe(DEFAULT_CONFIG.outOfScope.enabled)
   })
 })
+
+describe("resolveConfig lspMemory", () => {
+  it("defaults to 4096 MB for each server and a check every 5 s", () => {
+    expect(resolveConfig({}).lspMemory).toEqual({
+      limitMb: 4096,
+      limitMbByServer: {},
+      checkIntervalMs: 5000,
+    })
+  })
+
+  it("honors a shared limit, a limit for one server and an interval", () => {
+    const lspMemory = {
+      limitMb: 3000,
+      limitMbByServer: { "sourcekit-lsp": 6000, tsgo: 0 },
+      checkIntervalMs: 10_000,
+    }
+    expect(resolveConfig({ lspMemory }).lspMemory).toEqual(lspMemory)
+  })
+
+  it("accepts 0 as off", () => {
+    expect(resolveConfig({ lspMemory: { limitMb: 0 } }).lspMemory.limitMb).toBe(0)
+  })
+
+  it("ignores malformed values and an interval below 1 s", () => {
+    expect(resolveConfig({ lspMemory: "x" }).lspMemory).toEqual(DEFAULT_CONFIG.lspMemory)
+    const bad = { limitMb: -1, limitMbByServer: { tsc: "big" }, checkIntervalMs: 250 }
+    expect(resolveConfig({ lspMemory: bad }).lspMemory).toEqual({
+      limitMb: 4096,
+      limitMbByServer: { tsc: 4096 },
+      checkIntervalMs: 1000,
+    })
+  })
+})

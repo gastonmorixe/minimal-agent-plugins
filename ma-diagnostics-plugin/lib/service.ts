@@ -17,12 +17,12 @@
  * @module plugins/diagnostics/lib/service
  */
 
-import { realpathSync } from "node:fs"
 import { basename } from "node:path"
 
 import type { DiagnosticsConfig } from "./config.ts"
 import { type DetectedTool, detectTools, detectToolsForFile, resolveBinUp } from "./detect.ts"
 import { filterFindings, formatNote } from "./format-notes.ts"
+import { workspaceKey } from "./lsp-session.ts"
 import type { DiagnosticProvider } from "./provider.ts"
 import { DiagnosticsRunner } from "./runner.ts"
 import type { Finding } from "./types.ts"
@@ -209,14 +209,6 @@ export class DiagnosticsService {
 
 /** Default max concurrent workspace services (each may hold a persistent LSP). */
 export const DEFAULT_SERVICE_POOL_MAX = 4
-
-function workspaceKey(root: string): string {
-  try {
-    return realpathSync(root)
-  } catch {
-    return root
-  }
-}
 
 /**
  * LRU pool of {@link DiagnosticsService} instances keyed by workspace root.

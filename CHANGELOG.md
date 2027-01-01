@@ -8,6 +8,15 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Fixed
 
+- `00:52:00 -0500` **A stuck or oversized language server is stopped** (`ma-diagnostics-plugin`).
+  Before, `tsc --lsp` could ignore SIGTERM while it loaded a large project, and its memory
+  had no limit. Now `tsc`, `tsgo` and `sourcekit-lsp` use one shared layer. A server that does
+  not answer in time gets SIGKILL at once. The memory is checked every 5 s, and a server above
+  4096 MB is stopped and stays off for that project until a restart. Each stop sends a warning
+  through the plugin logger. Settings: `plugins.diagnostics.lspMemory`. Not counted: the
+  memory of `SourceKitService` and memory that macOS compressed.
+- `00:52:00 -0500` **A host with its own SIGINT or SIGTERM handler gets the signal one time**
+  (`ma-diagnostics-plugin`). Before, the plugin raised the signal again, so the handler ran twice.
 - `19:10:30 -0500` **`LockStatus clear-stale` keeps each lock that can still have an owner**
   (`ma-file-lock-plugin`). Before, it removed each lock older than 5 minutes, each empty
   or damaged lock and each lock that it could not read. Now a lock of a live process on this

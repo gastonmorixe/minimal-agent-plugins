@@ -20,6 +20,19 @@ export interface OutOfScopeConfig {
   enabled: boolean
 }
 
+/** Memory guard of the persistent LSP servers. */
+export interface LspMemoryConfig {
+  /** Stop a server above this resident memory (MB). 0 disables the guard. */
+  limitMb: number
+  /** Limit for one server id (`tsc`, `tsgo`, `sourcekit-lsp`). Wins over `limitMb`. */
+  limitMbByServer: Record<string, number>
+  /** Time between two memory checks (ms). At least {@link MIN_LSP_CHECK_MS}. */
+  checkIntervalMs: number
+}
+
+/** A shorter memory check interval costs too much. */
+export const MIN_LSP_CHECK_MS = 1000
+
 export interface DiagnosticsConfig {
   enabled: boolean
   /** Run the persistent type provider (TS7+ `tsc --lsp`, or legacy `tsgo`). */
@@ -38,7 +51,15 @@ export interface DiagnosticsConfig {
   maxInline: number
   /** Per-provider timeout (ms). */
   timeoutMs: number
+  /** Memory limit of the persistent LSP servers. */
+  lspMemory: LspMemoryConfig
 }
+
+/**
+ * Default of {@link LspMemoryConfig.limitMb}. A stop above the limit is
+ * permanent, so a normal large project must stay below it.
+ */
+const DEFAULT_LSP_LIMIT_MB = 4096
 
 export const DEFAULT_CONFIG: DiagnosticsConfig = {
   enabled: true,
@@ -50,6 +71,7 @@ export const DEFAULT_CONFIG: DiagnosticsConfig = {
   severityFloor: "warning",
   maxInline: 8,
   timeoutMs: 2000,
+  lspMemory: { limitMb: DEFAULT_LSP_LIMIT_MB, limitMbByServer: {}, checkIntervalMs: 5000 },
 }
 
 const SEVERITIES: ReadonlySet<string> = new Set(["error", "warning", "info"])
@@ -60,6 +82,25 @@ function boolOr(v: unknown, fallback: boolean): boolean {
 
 function posIntOr(v: unknown, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback
+}
+
+/** Like {@link posIntOr}, but 0 is valid (it means "off"). */
+function limitOr(v: unknown, fallback: number): number {
+  return v === 0 ? 0 : posIntOr(v, fallback)
+}
+
+function resolveLspMemory(raw: unknown): LspMemoryConfig {
+  const r = (raw as Record<string, unknown> | undefined) ?? {}
+  const limitMb = limitOr(r.limitMb, DEFAULT_CONFIG.lspMemory.limitMb)
+  const byServer = Object.entries((r.limitMbByServer as Record<string, unknown> | undefined) ?? {})
+  return {
+    limitMb,
+    limitMbByServer: Object.fromEntries(byServer.map(([id, v]) => [id, limitOr(v, limitMb)])),
+    checkIntervalMs: Math.max(
+      MIN_LSP_CHECK_MS,
+      posIntOr(r.checkIntervalMs, DEFAULT_CONFIG.lspMemory.checkIntervalMs),
+    ),
+  }
 }
 
 /** Resolve a raw `plugins.diagnostics` block into a validated config. */
@@ -84,6 +125,7 @@ export function resolveConfig(raw: unknown): DiagnosticsConfig {
     severityFloor,
     maxInline: posIntOr(r.maxInline, DEFAULT_CONFIG.maxInline),
     timeoutMs: posIntOr(r.timeoutMs, DEFAULT_CONFIG.timeoutMs),
+    lspMemory: resolveLspMemory(r.lspMemory),
   }
 }
 

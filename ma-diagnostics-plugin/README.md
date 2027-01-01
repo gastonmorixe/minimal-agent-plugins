@@ -64,6 +64,55 @@ Persistent servers are pooled by workspace root (LRU cap 4). Editing core then
 plugins keeps separate `tsc --lsp` instances. The live-area footer shows
 `· tsc`, `· tsc×2`, or short basenames when two roots are active.
 
+### Stop and memory guard
+
+`lib/persistent-lsp-provider.ts` owns the lifecycle of each persistent server.
+A new LSP server needs only an `LspServerDefinition` and gets all of this:
+
+- **Stop**: SIGTERM, then SIGKILL after 500 ms. A server that does not answer in
+  time, or is above the memory limit, gets SIGKILL at once. The same is true
+  when the host process exits, or gets SIGINT or SIGTERM. A server that is still
+  booting also stops.
+- **Failures**: after too many failures the checks stop for that root. They start
+  again after a restart of Minimal Agent, or when the pool made a new server for
+  that root.
+- **Memory**: the plugin samples the resident memory every 5 s, also during a
+  boot or a pull, and one more time when the server does not answer in time.
+  A server above the limit stops, and does not start again for that root until
+  Minimal Agent restarts. A corrected tsconfig or a new limit also needs the
+  restart. Another server at the same root continues.
+
+Limits of the guard:
+
+- The default of 4096 MB is an estimate. Microsoft lists 4.2 GB for vscode and
+  4.6 GB for sentry with TypeScript 7
+  ([source](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/)).
+  These are full builds, not language servers. The default is **not measured** for
+  `sourcekit-lsp`.
+- The sample is the server plus its direct children (`clangd` is one). On macOS,
+  Swift analysis runs in `SourceKitService`, which is a child of `launchd`. The
+  guard does not see that memory.
+- Between two samples a server can pass the limit by a large amount.
+- On macOS, `ps` does not count compressed or swapped memory. A large server that
+  is idle while the machine is short of memory can stay below the limit.
+- With no `ps`, or when it fails or takes more than 5 s, that sample has no value.
+  The next sample comes after the normal interval.
+
+The plugin reports through `ctx.log`. The host decides how to show it. Each
+warning comes one time for each session, server and root, until that server
+answers again. But `lsp-off` goes only to the session whose check failed last,
+not to other sessions that use the same server. The host clears a warning by its
+source. So a recovery notice goes out only when the last warning of that source
+was for the same server and root:
+
+| source                      | level   | when                             | data                                                                    |
+| --------------------------- | ------- | -------------------------------- | ----------------------------------------------------------------------- |
+| `diagnostics.lsp-memory`    | warning | stopped above the limit, now off | `server`, `root`, `reason`, `rssMb`, `limitMb`                          |
+| `diagnostics.lsp-timeout`   | warning | no answer in time, starts again  | `server`, `root`, `reason`, `timeoutMs`, `rssMb` and `limitMb` if known |
+| the source of the warning   | notice  | answers again                    | `server`, `root`, `recovery: true`                                      |
+| `diagnostics.lsp-off`       | warning | too many failures                | `server`, `root`, `reason`                                              |
+| `diagnostics.handler-error` | warning | the hook handler failed          | none                                                                    |
+
 ## Config
 
 `~/.minimal-agent/config.jsonc`:
@@ -80,7 +129,12 @@ plugins keeps separate `tsc --lsp` instances. The live-area footer shows
       "outOfScope": { "enabled": true }, // ad-hoc tsc for files outside tsconfig
       "severityFloor": "warning", // "error" | "warning" | "info"
       "maxInline": 8, // cap findings shown/sent
-      "timeoutMs": 2000 // per-provider ceiling
+      "timeoutMs": 2000, // per-provider ceiling
+      "lspMemory": {
+        "limitMb": 4096, // stop an LSP server above this. 0 = no limit
+        "limitMbByServer": { "sourcekit-lsp": 6144 }, // optional, by server id
+        "checkIntervalMs": 5000 // minimum 1000
+      }
     }
   }
 }
@@ -202,7 +256,12 @@ lib/format-notes.ts                         severity floor + dedup + cap (compac
 lib/format-notes.test.ts                    7 tests (line format, filter, dedup)
 lib/config.ts                               plugins.diagnostics resolution
 lib/config.test.ts                          6 tests (defaults, overrides, malformed)
-lib/lsp-client.ts                           minimal JSON-RPC stdio LSP client
+lib/persistent-lsp-provider.ts              shared lifecycle + guard of every LSP server
+lib/persistent-lsp-provider.test.ts         the same, with a fake third server
+lib/lsp-session.ts                          servers that are off + warnings sent (outlives the pool)
+lib/process-memory.ts                       memory sampler (`ps`)
+lib/lsp-client.ts                           minimal JSON-RPC stdio LSP client, process stop
+lib/lsp-client.lifecycle.test.ts            stop + host exit, with real child processes
 lib/lsp-client.test.ts                      9 tests (languageIdFor mappings)
 lib/structural-contract.test.ts             1 test (plugin Finding ⇆ agent Finding)
 providers/tsgo-provider.ts                  persistent type (LSP, preferred)

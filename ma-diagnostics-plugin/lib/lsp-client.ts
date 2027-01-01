@@ -22,6 +22,31 @@ interface PendingResolver {
   (msg: Record<string, unknown>): void
 }
 
+/** Time between SIGTERM and SIGKILL. A server that loads a large project can ignore SIGTERM. */
+const KILL_GRACE_MS = 500
+
+/** Clients whose child has not exited yet. */
+const running = new Set<LspClient>()
+let exitListenerInstalled = false
+
+/**
+ * SIGKILL each server that is still alive. For the end of the host process,
+ * where a SIGKILL timer cannot fire.
+ */
+export function killRunningServers(): void {
+  for (const client of running) client.killNow()
+}
+
+/** The server did not answer in time. */
+export class LspTimeoutError extends Error {
+  constructor(
+    readonly reason: "init-timeout" | "pull-timeout",
+    readonly timeoutMs: number,
+  ) {
+    super(`lsp ${reason}`)
+  }
+}
+
 export interface LspClientOptions {
   /** ms to wait for `initialize` to resolve before failing. Default 8000. */
   initTimeoutMs?: number
@@ -45,7 +70,8 @@ export class LspClient {
   private readyPromise: Promise<void>
   private disposed = false
   private failed = false
-  private exitHandler: (() => void) | null = null
+  private closeHandlers: (() => void)[] = []
+  private killTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
     cmd: string[],
@@ -61,16 +87,33 @@ export class LspClient {
     // callers fail fast instead of hanging.
     this.proc.on("error", () => this.markFailed())
     this.proc.stdin?.on("error", () => this.markFailed())
-    this.proc.on("exit", () => this.flushPending())
+    this.proc.on("exit", () => {
+      clearTimeout(this.killTimer)
+      running.delete(this)
+      this.close()
+    })
+    running.add(this)
+    if (!exitListenerInstalled) {
+      exitListenerInstalled = true
+      process.on("exit", killRunningServers)
+    }
     this.proc.stdout?.on("data", (c: Buffer) => this.onData(c))
     this.proc.stderr?.on("data", () => {})
     this.readyPromise = this.initialize(opts.initTimeoutMs ?? 8000)
   }
 
-  /** Mark the client unusable and fail every in-flight request. */
+  /** Mark the client unusable, fail every in-flight request and stop the child. */
   private markFailed(): void {
     this.failed = true
+    // A failed spawn has no child and gives no exit event.
+    if (this.proc.pid === undefined) running.delete(this)
+    this.dispose()
+  }
+
+  /** Fail every in-flight request and run the close handlers, one time. */
+  private close(): void {
     this.flushPending()
+    for (const handler of this.closeHandlers.splice(0)) handler()
   }
 
   /** Resolve all pending requests with an error envelope (no hung promises). */
@@ -94,12 +137,14 @@ export class LspClient {
     )
   }
 
-  /** Register a callback invoked if the child process exits unexpectedly. */
-  onExit(handler: () => void): void {
-    this.exitHandler = handler
-    this.proc.on("exit", () => {
-      if (!this.disposed) handler()
-    })
+  /** Process id of the server. Undefined when the spawn failed. */
+  get pid(): number | undefined {
+    return this.proc.pid
+  }
+
+  /** Register a callback for the end of the client: dispose, failure or exit of the child. */
+  onClose(handler: () => void): void {
+    this.closeHandlers.push(handler)
   }
 
   private onData(chunk: Buffer): void {
@@ -149,6 +194,8 @@ export class LspClient {
   }
 
   private request(method: string, params: unknown): Promise<Record<string, unknown>> {
+    // No answer can come from a dead server.
+    if (this.dead) return Promise.resolve({ error: { message: "lsp client died" } })
     const id = this.nextId++
     this.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }))
     return new Promise((resolve) => this.pending.set(id, resolve))
@@ -171,7 +218,7 @@ export class LspClient {
     })
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_res, rej) => {
-      timer = setTimeout(() => rej(new Error("lsp initialize timeout")), timeoutMs)
+      timer = setTimeout(() => rej(new LspTimeoutError("init-timeout", timeoutMs)), timeoutMs)
     })
     try {
       const res = await Promise.race([initPromise, timeout])
@@ -222,15 +269,35 @@ export class LspClient {
     return Array.isArray(result?.items) ? result.items : []
   }
 
+  /** True while the child process exists. */
+  private get childRuns(): boolean {
+    return (
+      this.proc.pid !== undefined && this.proc.exitCode === null && this.proc.signalCode === null
+    )
+  }
+
+  /** SIGKILL the child, if it has not exited. */
+  killNow(): void {
+    if (this.childRuns) this.proc.kill("SIGKILL")
+  }
+
+  /** End the client and SIGKILL the server at once. For a server that hangs or grows. */
+  kill(): void {
+    this.killNow()
+    this.disposed = true
+    this.close()
+  }
+
+  /** Stop the server: SIGTERM, then SIGKILL after {@link KILL_GRACE_MS}. */
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    try {
-      this.notify("exit", {})
+    if (this.childRuns) {
       this.proc.kill()
-    } catch {
-      /* already gone */
+      this.killTimer = setTimeout(() => this.killNow(), KILL_GRACE_MS)
+      this.killTimer.unref()
     }
+    this.close()
   }
 }
 
