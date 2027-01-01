@@ -12,6 +12,7 @@
  */
 
 import { ActivityTracker } from "../lib/activity.ts"
+import { reportBackgroundCount } from "../lib/background-count.ts"
 import { loadBgConfig } from "../lib/config.ts"
 import { frameNow } from "../lib/frame-now.ts"
 import { realReconcileIO, serviceDepsFromCtx } from "../lib/handler-deps.ts"
@@ -50,6 +51,8 @@ const handler = async (ctx: LiveAreaHandlerContext): Promise<string | null> => {
   // a record changes to a final state. On the next pass the record is final
   // already, so no new event comes.
   for (const e of effects) runEffect(e, ctx)
+  // After the effects: the prompt of a job goes out before the lower count.
+  reportBackgroundCount(deps.store.sid, records, ctx.emit)
 
   // Two clocks. `realMs` is the real time: the activity probe records when a
   // log really grew. `nowMs` is the frame time of the host: the clocks, the

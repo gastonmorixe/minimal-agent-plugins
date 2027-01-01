@@ -325,6 +325,12 @@ The supervisor also publishes presence rows (the lead and each worker) to
 - **Bus events.** Each end state emits `subagent.didReport` and
   `subagent.didExit` with `{ id, sid, status }`. A worker linked to a task also
   emits `subagent.taskUpdate`, which the tasks plugin applies.
+- **Background count.** In the REPL, the heartbeat emits `background.didChange`
+  with `{ sid, source: "sub-agents", waking }` at its first pass and when the
+  count changes. `waking` is the number of queued and running workers, because
+  the end of each one starts a new turn of the lead. The lower count comes after
+  the digest (`prompt.inject`) of the same worker. `ma-terminal-plugin` uses it
+  to show `Waiting for 2 background tasks`.
 - **Prompts.** The plugin has no `PROMPT.md`. The delegation rules for the
   model are in the tool descriptions of `manifest.json`.
   `prompts/leaf-discipline.md` is folded into every specialist.
@@ -382,6 +388,7 @@ leak into a worker that asked for something else.
 | `lib/stream.ts`             | Pure stream-json parser plus the incremental reader.                    |
 | `lib/supervisor.ts`         | Pure reducer: records + probes → next records + effects.                |
 | `lib/supervisor-shell.ts`   | Runs one tick: probe, reduce, persist, effects, widget.                 |
+| `lib/background-count.ts`   | Emits the count of workers that will start a new turn of the lead.      |
 | `lib/widget.ts`             | The live fleet widget.                                                  |
 | `lib/content.ts`            | Model-facing text for the tool results.                                 |
 | `lib/render.ts`             | Transcript tool-card rendering.                                         |

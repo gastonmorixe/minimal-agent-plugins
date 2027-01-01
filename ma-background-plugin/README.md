@@ -59,6 +59,7 @@ ma-background-plugin/
     ├── log-read.ts            Bounded tail/range/grep/since reads, ANSI strip
     ├── runner-core.ts         Pure runner logic (env contract, sidecar builders)
     ├── spawn.ts               Launch shell: detached runner with stdin pipe (injected)
+    ├── background-count.ts    Emits the count of jobs that will start a new turn
     ├── registry.ts            In-process live-runner registry + parent-exit fan-out
     ├── service.ts             Service Layer: startJob + runReconcile
     ├── handler-deps.ts        Build real deps from a handler context
@@ -123,6 +124,16 @@ appends a short dim tail of its most recent lines.
 
 Each state has a glyph and a word, so the panel is clear with `NO_COLOR`. The
 panel reads only the last 4 KB of a log, and only when the log grew.
+
+**The count for other plugins.** The heartbeat emits `background.didChange` with
+`{ sid, source: "background-jobs", waking }` at its first pass and when the count
+changes. `ma-terminal-plugin` uses it to show `Waiting for 2 background tasks`.
+
+- `waking` is the number of running jobs with a time limit of 1 hour or less.
+- A job with a longer limit or no limit also gives a digest when it ends, but it
+  does not count. It is usually a server, and `working` would then show for hours.
+- The lower count comes after the digest (`prompt.inject`) of the same job.
+- A headless run has no heartbeat, so it emits no count.
 
 ## The hard requirement: jobs die with the harness
 

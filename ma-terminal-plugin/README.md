@@ -19,7 +19,7 @@ one completed its work or has an error.
 | State     | When                                                                                   | Text                                                                           |
 | --------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `working` | From the start of a turn to its end, also when the model only thinks                   | `Working`                                                                      |
-| `working` | The turn ended, but background tasks run. Not yet active, see item 7 of "Known limits" | `Waiting for 2 background tasks`                                               |
+| `working` | The turn ended, but sub-agents or background jobs run, and their end starts a new turn | `Waiting for 2 background tasks`                                               |
 | `blocked` | The agent needs you                                                                    | `Needs your answer`, `Needs your approval`, `Needs you to log in`, `Needs you` |
 | `done`    | The turn has a clean end                                                               | `Finished`                                                                     |
 | `error`   | The turn stopped with an error, or its reply is not complete                           | `Stopped with an error` and three more texts                                   |
@@ -30,6 +30,9 @@ one completed its work or has an error.
   some terminals hide the bar after about 15 s. The bar does not show `done`.
 - After a turn, `working` stays for 1.5 s, and then the result shows. Thus two
   turns in sequence show no gap. After a stop by the user, the time is 250 ms.
+- The count of background tasks comes from `ma-sub-agents-plugin` and
+  `ma-background-plugin`. A job with a time limit of more than 1 hour, or with no
+  limit, does not count: it is usually a server. Then the end of the turn shows.
 - The texts are fixed. They never contain a prompt, a path or an error text.
 - `Turn ended` is a neutral end. The plugin shows it when core does not tell
   if the turn completed its work.
@@ -159,11 +162,6 @@ default and one warning. A bad file gives all defaults and one warning.
    show it. It shows the result of the turn before it: an old `error`, possibly
    with a notification, or `Ready` if you stopped that turn. The transcript
    shows the correct result.
-<!-- Package L: remove item 7 when the two plugins send background.didChange. -->
-7. **Background tasks are not counted yet.** The count needs a later change in
-   `ma-sub-agents-plugin` and `ma-background-plugin`. Until then, the text
-   `Waiting for 2 background tasks` does not show. A turn can show its end,
-   also `done`, while sub-agents or background jobs still run.
 
 ## `ctx.terminal` for other plugins
 

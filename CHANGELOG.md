@@ -14,8 +14,11 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   the agent. Where the terminal does not support program status (OSC 7501), it can show a
   progress bar and send a notification. On by default in the REPL. Needs the CLI and the core
   of the same release. Known limits: a good end shows `Turn ended`, not `Finished`, until core
-  sends the outcome of a turn. Background tasks are not counted yet, so a turn can show its end
-  while they run. The README has all limits, and tells which private data a terminal gets.
+  sends the outcome of a turn. The README has all limits, and tells which private data a
+  terminal gets. After a turn, the terminal shows `Waiting for 2 background tasks` while
+  sub-agents or background jobs run. `ma-sub-agents-plugin` and `ma-background-plugin` send
+  this count (`background.didChange`). A job with a time limit of more than 1 hour, or with no
+  limit, does not count.
 - `00:50:00 -0500` **The Rex pane gets the session title** (`ma-rex-plugin`, new). It keeps a
   name that you gave, and sets the previous name again at exit. On by default in the REPL. It
   does nothing outside a Rex pane.

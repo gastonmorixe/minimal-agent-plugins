@@ -6,6 +6,7 @@
  * @module sub-agents/handlers/heartbeat
  */
 
+import { reportBackgroundCount } from "../lib/background-count.ts"
 import { supervisorDepsFromCtx } from "../lib/handler-deps.ts"
 import { noteHeartbeatTick } from "../lib/headless-supervisor.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
@@ -21,5 +22,8 @@ export default async function heartbeat(ctx: LiveAreaHandlerContext): Promise<st
   if (!deps) return null
   noteHeartbeatTick(deps.leadSid)
   // The TUI has a prompt.inject listener: deliver the full text by inject.
-  return runSupervisor({ ...deps, deliverByInject: true })
+  const widget = runSupervisor({ ...deps, deliverByInject: true })
+  // After the pass: the prompt of a sub-agent goes out before the lower count.
+  reportBackgroundCount(deps.leadSid, deps.store.all(), ctx.emit)
+  return widget
 }
