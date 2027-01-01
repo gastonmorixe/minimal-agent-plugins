@@ -14,7 +14,7 @@ export const APP_ID = "minimal-agent"
 /** The limit of `msg` in OSC 7501, in UTF-8 bytes before base64. */
 export const MSG_MAX_BYTES = 2_048
 
-/** The limit of an OSC 2 title, in UTF-8 bytes. */
+/** The limit of an OSC 0 title, in UTF-8 bytes. */
 export const TITLE_MAX_BYTES = 256
 
 /** A status record. A `StatusView` is one. */
@@ -55,7 +55,7 @@ export function encodeProgress(state: StatusState, alternate = false): string {
   }
 }
 
-/** Encode an OSC 2 title. Null: nothing stays after the cleanup, so send nothing. */
+/** Encode an OSC 0 title. Null: nothing stays after the cleanup, so send nothing. */
 export function encodeTitle(title: string): string | null {
   const text = cutBytes(cleanLine(title), TITLE_MAX_BYTES)
   return text === "" ? null : text

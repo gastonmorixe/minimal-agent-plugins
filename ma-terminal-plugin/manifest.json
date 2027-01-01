@@ -5,7 +5,7 @@
   "description": "The plugin tells the terminal if the agent does work, waits for the user, completed the work or stopped with an error. It sets the title of the tab and tells the terminal the directory of the agent. If the terminal cannot show this data, the plugin sends a message to the user. It operates only in the REPL.",
   "capabilities": ["sessions:read"],
   "permissions": [
-    "ui:osc:2",
+    "ui:osc:0",
     "ui:osc:7",
     "ui:osc:9",
     "ui:osc:99",

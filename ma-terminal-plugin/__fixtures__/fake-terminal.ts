@@ -9,14 +9,14 @@
 import type { TerminalProbe, TerminalSignals, TerminalSlot } from "../lib/host-types.ts"
 
 const PATTERNS: ReadonlyMap<number, RegExp> = new Map([
-  [2, /^[^\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/],
+  [0, /^[^\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+$/],
   [9, /^4;[0-4];(?:100|[1-9]?[0-9])$/],
   [7501, /^state=(?:idle|working|blocked|done|error|clear)(?::[a-z]{1,16}=[A-Za-z0-9_.,+/=-]*)*$/],
 ])
 const RESETS: ReadonlyMap<number, string> = new Map([
   [9, "4;0;0"],
   [7501, "state=clear"],
-  [2, ""],
+  [0, ""],
 ])
 
 /** One sequence that went to the terminal. */
@@ -45,7 +45,7 @@ export class FakeTerminal implements TerminalSignals {
 
   constructor(
     private readonly now: () => number = () => 0,
-    private readonly permissions: readonly number[] = [2, 9, 7501],
+    private readonly permissions: readonly number[] = [0, 9, 7501],
   ) {}
 
   /** True if `attach` must send a probe. */
@@ -105,7 +105,7 @@ export class FakeTerminal implements TerminalSignals {
 
   /** The program ends. */
   detach(opts: { crash?: boolean } = {}): void {
-    for (const code of [9, 7501, 2]) {
+    for (const code of [9, 7501, 0]) {
       const slot = this.slots.get(code)
       if (slot === undefined) continue
       const { written } = slot

@@ -66,6 +66,11 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 **Intercom limits work during a message flood** (`16:32:39 -0500`). Each beat reads a bounded window and emits at most one notice. Turn attachments summarize excess mail. Use `IntercomInbox` with `id`, `part` or `after` to recover omitted text. Manual reads now start with the earliest unread message. `recent` no longer marks mail as read. Update core and the CLI before the plugin.
 
+- `17:19:00 -0500` **The iTerm2 tab shows the session title and keeps `working`**
+  (`ma-terminal-plugin`). The title goes out as OSC 0, so it shows in the tab and in the
+  window. OSC 2 changed only the window in iTerm2. The plugin now needs the permission
+  `ui:osc:0` and the CLI of the same release: with an older CLI, the title does not change.
+  The new CLI also keeps `working` in the tab after a `cd` of the agent.
 - `23:25:00 -0500` **A cut reply does not make title requests all day** (`ma-title-plugin`).
   The new core gives an error when an Anthropic, Chat or Antigravity server closes a reply
   before its end. The plugin read that error as a network fault and tried again with no

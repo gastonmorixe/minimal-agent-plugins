@@ -115,7 +115,7 @@ export class Bench {
   }
 
   get titles(): string[] {
-    return this.terminal.payloads(2)
+    return this.terminal.payloads(0)
   }
 
   /** Forget the frames until now. */

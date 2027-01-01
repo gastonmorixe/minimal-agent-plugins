@@ -341,7 +341,7 @@ describe("one notification for each result", () => {
 describe("the settings", () => {
   test("off: no notification and no claim, and the bar still operates", async () => {
     const { b, host } = open(GHOSTTY, { settings: { notifications: "off" } })
-    expect([...host.claimed].toSorted((x, y) => x - y)).toEqual([2, 7, 9, 7501])
+    expect([...host.claimed].toSorted((x, y) => x - y)).toEqual([0, 7, 9, 7501])
     for (const state of ["blocked", "done", "error"] as const) {
       await show(b, state)
       b.clock.advance(LONG)

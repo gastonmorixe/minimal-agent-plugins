@@ -8,7 +8,7 @@
  * - The progress bar (OSC 9;4): when the state changes, and again each 5 s
  *   while the agent works or waits. Only the state controls this timer, so
  *   the bar stays also when the model sends nothing for minutes.
- * - The title (OSC 2) and the directory (OSC 7): only when they change.
+ * - The title (OSC 0) and the directory (OSC 7): only when they change.
  * - A notification (OSC 9, 99 or 777): one time for each result or question
  *   that the user did not see, and only in a terminal with no OSC 7501.
  *
@@ -42,7 +42,8 @@ import type { Facts, MachineEvent, StatusState, StatusView } from "./types.ts"
 
 /** The OSC codes that the plugin claims. */
 const OSC = Object.freeze({
-  title: 2,
+  /** The tab and the window. Code 2 changes only the window in iTerm2. */
+  title: 0,
   directory: 7,
   /** The progress bar, and the notification text of iTerm2. */
   progress: 9,

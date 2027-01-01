@@ -28,7 +28,7 @@ export function classify(code: number, payload: string): "state" | "event" | nul
   const size = Buffer.byteLength(`\x1b]${code};${payload}\x1b\\`, "utf8")
   if (size > 4_096 || !isPlain(payload)) return null
   switch (code) {
-    case 2:
+    case 0:
       return payload === "" ? null : "state"
     case 7:
       return DIRECTORY.test(payload) && isPlain(decodeURIComponent(payload)) ? "state" : null

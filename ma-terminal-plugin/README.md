@@ -4,7 +4,7 @@ Shows the status of the agent in the terminal (manifest id `terminal`). With
 many tabs open, you see which agent works, which one waits for you, and which
 one completed its work or has an error.
 
-- The plugin sends OSC 7501 (program status), OSC 9;4 (progress bar), OSC 2
+- The plugin sends OSC 7501 (program status), OSC 9;4 (progress bar), OSC 0
   (title) and OSC 7 (directory). Where the terminal does not support program
   status, it can also send a notification.
 - It operates only in the REPL of the CLI. Print mode, pipes, the web server
@@ -88,6 +88,11 @@ same directory. At exit, the CLI sends the start directory again. The plugin
 sends no directory that has a control character or a character that changes the
 text direction. If the start directory has one, the plugin sends no directory.
 
+iTerm2 reads this signal as a new shell prompt, and then removes `idle`,
+`working` and `blocked`. So the CLI sends the present status again directly
+after each directory. It does not send `done` or `error` again: they stay, and a
+second record can cause a second notification.
+
 > **Privacy:** this signal contains the full path and the name of your computer.
 > A terminal can show them, for example in the title of a tab or a window.
 > `title: false` does not stop it. Only `enabled: false` stops it.
@@ -95,7 +100,12 @@ text direction. If the start directory has one, the plugin sends no directory.
 ## Title
 
 The title is `<session title> · <agent name>`. With no session title, it is
-`<agent name> · <folder>`.
+`<agent name> · <folder>`. It shows in the tab and in the window: in iTerm2, OSC 2
+changes only the window, and OSC 0 changes both.
+
+At exit, both titles come back in a terminal with a title stack, for example
+iTerm2. In a terminal without one, the CLI sends only an empty title, and the
+shell sets its title again. See "Known limits".
 
 The session title comes from `ma-title-plugin`. That plugin is on by default in
 the REPL, and it makes the title from your first prompt. So a short form of
@@ -163,6 +173,13 @@ default and one warning. A bad file gives all defaults and one warning.
    show it. It shows the result of the turn before it: an old `error`, possibly
    with a notification, or `Ready` if you stopped that turn. The transcript
    shows the correct result.
+7. **An old error with `signal: "progress"`.** If a session crashed with a
+   different setting, its `error` can stay in the tab until you press a key there.
+   With `progress`, the plugin sends no program status, so it also removes none.
+8. **The title after exit.** WezTerm, Windows Terminal, VS Code and the Ghostty
+   app do not save the title. There, the title is empty after exit, until the
+   shell sets it again. In WezTerm, a tab title that the shell set only one time
+   with OSC 1 stays lost.
 
 ## `ctx.terminal` for other plugins
 
@@ -190,21 +207,28 @@ export default function setup(ctx) {
 Give only the payload. The CLI adds `ESC ] <code> ;` and the end of the
 sequence. The manifest must have the permission `ui:osc:<code>` for each code.
 
-| Code | Type  | Payload                                                                         | Reset at exit                     |
-| ---: | ----- | ------------------------------------------------------------------------------- | --------------------------------- |
-|    2 | state | The title, not empty                                                            | The title from before the program |
-|    7 | state | `file://HOST/PATH`, percent-encoded                                             | The first payload of the slot     |
-|    9 | state | `4;STATE;PERCENT`, with a state from 0 to 4 and a percent from 0 to 100         | `4;0;0`                           |
-|    9 | event | A notification text that starts with a letter                                   | None                              |
-|   99 | event | `i=ID:d=0:e=1:o=unfocused:p=title;BASE64`. `d` can be `1` and `p` can be `body` | None                              |
-|  777 | event | `notify;TITLE;BODY`, with no other `;`                                          | None                              |
-| 7501 | state | `state=STATE`, then `:key=value` pairs. `msg` and `title` are base64            | `state=clear`                     |
+| Code | Type  | Payload                                                                         | Reset at exit                         |
+| ---: | ----- | ------------------------------------------------------------------------------- | ------------------------------------- |
+|    0 | state | The title of the tab and the window, not empty                                  | An empty title, then the saved titles |
+|    2 | state | The title of the window, not empty                                              | An empty title, then the saved title  |
+|    7 | state | `file://HOST/PATH`, percent-encoded                                             | The first payload of the slot         |
+|    9 | state | `4;STATE;PERCENT`, with a state from 0 to 4 and a percent from 0 to 100         | `4;0;0`                               |
+|    9 | event | A notification text that starts with a letter                                   | None                                  |
+|   99 | event | `i=ID:d=0:e=1:o=unfocused:p=title;BASE64`. `d` can be `1` and `p` can be `body` | None                                  |
+|  777 | event | `notify;TITLE;BODY`, with no other `;`                                          | None                                  |
+| 7501 | state | `state=STATE`, then `:key=value` pairs. `msg` and `title` are base64            | `state=clear`                         |
 
 - A **state** stays true. Before the editor starts, the CLI keeps the last
-  state of each slot, and sends it when the editor starts.
+  state of each slot, and sends it when the editor starts. After a stop of the
+  process (SIGCONT), it sends the states again, but not `done` or `error`.
+- After each payload of code 7, the CLI sends the last state of code 7501 again,
+  but not `done` or `error`.
+- Codes 0 and 2 set the same title. So a plugin that claims one of them owns both.
+  Only a terminal with a title stack has a saved title. In all other terminals,
+  the title stays empty until the shell sets it.
 - An **event** is true one time. Before the editor starts, `write` gives
   `false`, and the event is lost.
-- A payload can have no control character. Codes 2, 9 and 777 can have no
+- A payload can have no control character. Codes 0, 2, 9 and 777 can have no
   character that changes the text direction. The full sequence has a maximum of
   4,096 bytes.
 - In code 7501, a key can occur only one time. The decoded `msg` has a maximum
@@ -219,7 +243,7 @@ runs in the process of the agent.
 
 **Claim order.** Each code has one owner: the first plugin that claims it. The
 load order is project, user, embedded. So a plugin in your user folder that
-claims code 2, 7 or 7501 replaces this plugin for that code. This plugin then
+claims code 0, 2, 7 or 7501 replaces this plugin for that code. This plugin then
 continues with its other codes.
 
 ## Files

@@ -114,7 +114,7 @@ describe("manifest", () => {
 
   test("each hook has its permission, and no permission is without a use", () => {
     expect(manifest.permissions).toEqual([
-      "ui:osc:2",
+      "ui:osc:0",
       "ui:osc:7",
       "ui:osc:9",
       "ui:osc:99",
@@ -148,7 +148,7 @@ describe("the loaded plugin", () => {
       cwd: root,
       model: "m",
     })
-    expect(terminal.payloads(2).at(-1)).toBe("Saved title \u00b7 Juan")
+    expect(terminal.payloads(0).at(-1)).toBe("Saved title \u00b7 Juan")
 
     await emit("editor.submitted", { text: "x" })
     await emit("work.didChange", { sid: SID, state: "active", workId: 1 })
@@ -159,7 +159,7 @@ describe("the loaded plugin", () => {
     await emit("wait.didChange", { sid: SID, state: "closed", waitId: "w", kind: "permission" })
     expect(last()).toBe("working: Working")
     await emit("title.saved", { sid: SID, title: "New title", source: "ai" })
-    expect(terminal.payloads(2).at(-1)).toBe("New title \u00b7 Juan")
+    expect(terminal.payloads(0).at(-1)).toBe("New title \u00b7 Juan")
 
     loader.bus().emit("turn.didEnd", CLEAN)
     loader.bus().emit("work.didChange", { sid: SID, state: "idle", workId: 1 })
@@ -185,7 +185,7 @@ describe("the loaded plugin", () => {
     await emit("work.didChange", { sid: SID, state: "active", workId: 3 })
     expect(terminal.payloads(7501)).toEqual([])
     expect(terminal.payloads(9)).toEqual(["4;3;0"])
-    expect(terminal.payloads(2)).toHaveLength(1)
+    expect(terminal.payloads(0)).toHaveLength(1)
     expect(warnings).toHaveLength(1)
   })
 
@@ -195,7 +195,7 @@ describe("the loaded plugin", () => {
       try {
         const { terminal } = await setup(new FakeTerminal())
         terminal.attach()
-        return terminal.payloads(2).at(-1)
+        return terminal.payloads(0).at(-1)
       } finally {
         spy.mockRestore()
       }

@@ -227,7 +227,7 @@ describe("a payload that the host did not send goes out at the next change", () 
     save()
     host.fails = () => false
     save()
-    expect(host.payloads(2).at(-1)).toBe("Fix login \u00b7 Juan")
+    expect(host.payloads(0).at(-1)).toBe("Fix login \u00b7 Juan")
     // A submit changes the facts, but not the view.
     await b.emit(["editor.submitted", {}])
     expect(host.payloads(7501).at(-1)).toStartWith("state=working")
@@ -248,9 +248,9 @@ describe("a payload that the host did not send goes out at the next change", () 
 
 describe("settings", () => {
   test.each([
-    ["auto", [2, 7, 9, 99, 777, 7501]],
-    ["status", [2, 7, 7501]],
-    ["progress", [2, 7, 9, 99, 777]],
+    ["auto", [0, 7, 9, 99, 777, 7501]],
+    ["status", [0, 7, 7501]],
+    ["progress", [0, 7, 9, 99, 777]],
   ] as const)("signal %s claims only the codes that it uses", (signal, codes) => {
     const host = new OscHost()
     make({ host: () => host, settings: { signal } })
@@ -284,7 +284,7 @@ describe("settings", () => {
     const b = make({ settings: { title: false } })
     b.attach()
     expect(b.titles).toEqual([])
-    expect(b.terminal.claim(2)).not.toBeNull()
+    expect(b.terminal.claim(0)).not.toBeNull()
   })
 })
 

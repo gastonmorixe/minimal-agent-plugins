@@ -156,7 +156,7 @@ describe("OSC 9;4", () => {
   })
 })
 
-describe("OSC 2", () => {
+describe("OSC 0", () => {
   const VECTORS: [number, string, string | null, number][] = [
     [29, "Fix\x1b\\\x1b]52;c;QUJD\x07 bug", "Fix bug", 13],
     [30, "a\x07b", "ab", 8],
