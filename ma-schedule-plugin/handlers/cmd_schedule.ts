@@ -23,9 +23,9 @@ import {
   wrapText,
 } from "../lib/format.ts"
 import type { CommandContext, CommandResult } from "../lib/host-types.ts"
-import { parseScheduleArgs } from "../lib/loop-parse.ts"
+import { parseDelivery, parseScheduleArgs } from "../lib/loop-parse.ts"
 import { coloredEntryLine } from "../lib/notice-lines.ts"
-import { cronStoreForSession } from "../lib/store.ts"
+import { cronStoreForSession, scheduleIdentity } from "../lib/store.ts"
 import { slots } from "../lib/style.ts"
 
 /**
@@ -41,7 +41,9 @@ export default async function cmdSchedule(ctx: CommandContext): Promise<CommandR
 
   const store = cronStoreForSession(sid, ctx.env)
   const now = Date.now()
-  const action = parseScheduleArgs(ctx.argv)
+  const options = parseDelivery(ctx.argv)
+  if (!options) return { kind: "error", message: "Use --delivery latest or --delivery all." }
+  const action = parseScheduleArgs(options.rest)
 
   switch (action.kind) {
     case "usage":
@@ -49,6 +51,7 @@ export default async function cmdSchedule(ctx: CommandContext): Promise<CommandR
         kind: "notice",
         lines: [
           `${slots.codes.DIM}usage:${slots.codes.RESET} /schedule "<cron>" <prompt>   schedule a recurring prompt`,
+          "Use --delivery latest to keep the newest pending check or --delivery all to queue every trigger before the cron expression.",
           `${slots.codes.DIM}       /schedule list${slots.codes.RESET}                list scheduled tasks`,
           `${slots.codes.DIM}       /schedule cancel <id>${slots.codes.RESET}         cancel a task`,
         ],
@@ -79,12 +82,14 @@ export default async function cmdSchedule(ctx: CommandContext): Promise<CommandR
 
     case "cancel": {
       const entry = store.get(action.id)
-      return entry && store.delete(entry.id)
-        ? {
-            kind: "notice",
-            lines: [`${slots.codes.DIM}✓ canceled ${entry.id}${slots.codes.RESET}`],
-          }
-        : { kind: "error", message: `no scheduled task with id "${action.id}"` }
+      if (!entry || !store.delete(entry.id)) {
+        return { kind: "error", message: `no scheduled task with id "${action.id}"` }
+      }
+      if (entry.recurs) ctx.cancelSchedulePrompt?.(scheduleIdentity(entry))
+      return {
+        kind: "notice",
+        lines: [`${slots.codes.DIM}✓ canceled ${entry.id}${slots.codes.RESET}`],
+      }
     }
 
     case "create": {
@@ -93,7 +98,13 @@ export default async function cmdSchedule(ctx: CommandContext): Promise<CommandR
         return { kind: "error", message: `invalid cron expression: "${cron}"` }
       }
       const res = store.create(
-        { cron, prompt: action.prompt ?? "", recurs: true, source: "schedule" },
+        {
+          cron,
+          prompt: action.prompt ?? "",
+          recurs: true,
+          source: "schedule",
+          delivery: options.delivery,
+        },
         now,
       )
       if (!res.ok) return { kind: "error", message: res.error }

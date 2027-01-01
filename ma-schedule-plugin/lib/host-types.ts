@@ -48,6 +48,7 @@ export interface ToolTrigger {
  * `TUIContext`, narrowed to the fields schedule's cron_* handlers consume.
  */
 export interface TUIContext {
+  cancelSchedulePrompt?: (identity: { id: string; instanceKey: string }) => void
   trigger: ToolTrigger | { type: "inline_tag"; [k: string]: unknown }
   /** Absolute path to the plugin's own directory. */
   packageDir: string
@@ -90,6 +91,7 @@ export interface CommandContext {
   env: Record<string, string>
   abort: AbortSignal
   log: PluginLogger
+  cancelSchedulePrompt?: (identity: { id: string; instanceKey: string }) => void
   emit: EmitFn
   agent?: AgentContext
 }

@@ -5,7 +5,7 @@
  */
 
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
-import { cronStoreForSession } from "../lib/store.ts"
+import { cronStoreForSession, scheduleIdentity } from "../lib/store.ts"
 
 /**
  * Tool handler for `CronDelete`: cancels one scheduled task by its
@@ -35,6 +35,7 @@ export default async function cronDelete(ctx: TUIContext): Promise<TUIResult> {
       is_error: true,
     }
   }
+  if (entry.recurs) ctx.cancelSchedulePrompt?.(scheduleIdentity(entry))
   const remaining = store.count()
   return {
     kind: "tool_result",

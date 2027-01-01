@@ -8,6 +8,10 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `16:17:47 -0500` **Choose how the CLI queues recurring checks** (`ma-schedule-plugin`).
+  Use `--delivery latest` (default) or `--delivery all` before the cadence in `/loop` or
+  `/schedule`, or set `delivery` in `CronCreate`. The schedule list shows the policy.
+  Upgrade core and the CLI before the plugin.
 - `00:50:00 -0500` **The terminal shows the state of the agent** (`ma-terminal-plugin`, new).
   It shows if the agent works, waits for you or stopped with an error, and it sets the tab
   title to the session title and the agent name. It also tells the terminal the directory of

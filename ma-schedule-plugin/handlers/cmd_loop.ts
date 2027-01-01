@@ -20,7 +20,7 @@ import { clockHHMMSS, GLYPH_LOOP, taskFooter, taskInfo, wrapText } from "../lib/
 import type { CommandContext, CommandResult } from "../lib/host-types.ts"
 import { intervalToCron, parseDurationMs } from "../lib/interval.ts"
 import { resolveLoopPrompt } from "../lib/loop-md.ts"
-import { parseLoopArgs } from "../lib/loop-parse.ts"
+import { parseDelivery, parseLoopArgs } from "../lib/loop-parse.ts"
 import { type CronCreateInput, cronStoreForSession } from "../lib/store.ts"
 import { slots } from "../lib/style.ts"
 
@@ -43,7 +43,9 @@ export default async function cmdLoop(ctx: CommandContext): Promise<CommandResul
   const sid = ctx.agent?.sessionId
   if (!sid) return { kind: "error", message: "scheduling requires an active session" }
 
-  const { interval, prompt } = parseLoopArgs(ctx.argv)
+  const options = parseDelivery(ctx.argv)
+  if (!options) return { kind: "error", message: "Use --delivery latest or --delivery all." }
+  const { interval, prompt } = parseLoopArgs(options.rest)
   const usingDefault = prompt.length === 0
   const effectivePrompt = usingDefault ? resolveLoopPrompt(ctx.cwd) : prompt
 
@@ -91,6 +93,7 @@ export default async function cmdLoop(ctx: CommandContext): Promise<CommandResul
     }
   }
 
+  create.delivery = options.delivery
   const res = cronStoreForSession(sid, ctx.env).create(create, now)
   if (!res.ok) return { kind: "error", message: res.error }
 

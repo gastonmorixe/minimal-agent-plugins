@@ -223,6 +223,23 @@ export interface ToolSchemaChange {
  */
 export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
   {
+    tool: "ScheduleCronCreate",
+    addedProperties: [
+      {
+        name: "delivery",
+        schema: {
+          type: "string",
+          enum: ["latest", "all"],
+          description:
+            "Only for tasks that run again. Use `latest` (default) to keep only the newest check in the queue. Use `all` to queue a check for each scheduled run.",
+        },
+      },
+    ],
+    enums: [],
+    reason: "Let recurring tasks queue only the latest check or all scheduled checks.",
+    date: "2027-01-01",
+  },
+  {
     tool: "Task",
     addedProperties: [],
     removedProperties: [

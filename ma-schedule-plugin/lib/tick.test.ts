@@ -58,7 +58,17 @@ describe("runTick — fixed recurring", () => {
     expect(c1.events).toHaveLength(1)
     expect(c1.events[0]).toEqual({
       channel: "prompt.inject",
-      payload: { text: "check deploy", source: `cron:${id}` },
+      payload: {
+        sessionId: SID,
+        text: "check deploy",
+        source: `cron:${id}`,
+        schedule: {
+          id,
+          instanceKey: created.value.instanceKey,
+          delivery: "latest",
+          triggeredAt: ms(2026, 5, 30, 10, 0, 45),
+        },
+      },
     })
 
     // Same minute, later second → no re-fire.
@@ -98,6 +108,8 @@ describe("runTick — one-shot", () => {
     const at = capture()
     const status = runTick({ store: s, emit: at.emit, now: target + 500, firstTick: false })
     expect(at.events).toHaveLength(1)
+    expect(at.events[0]?.payload).not.toHaveProperty("schedule")
+    expect(at.events[0]?.payload).not.toHaveProperty("sessionId")
     expect(s.count()).toBe(0)
     expect(status).toBeNull() // no tasks left
   })

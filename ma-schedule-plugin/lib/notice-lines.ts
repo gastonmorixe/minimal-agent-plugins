@@ -7,7 +7,7 @@
  * @module schedule/lib/notice-lines
  */
 
-import { cadenceLabel, clipPrompt, kindGlyph, relativeTime } from "./format.ts"
+import { cadenceLabel, clipPrompt, deliveryLabel, kindGlyph, relativeTime } from "./format.ts"
 import { nextFireMs } from "./scheduler.ts"
 import type { CronEntry } from "./store.ts"
 import { slots } from "./style.ts"
@@ -23,6 +23,7 @@ export function coloredEntryLine(e: CronEntry, now: number): string {
   const when = next === null ? "—" : relativeTime(next, now)
   const glyph = `${slots.codes.BOLD}${slots.palette.gold}${kindGlyph(e)}${slots.codes.RESET}`
   return (
-    `${glyph} ${dim(e.id)}  ${cadenceLabel(e)}  ${dim(`(${when})`)}  ` + dim(clipPrompt(e.prompt))
+    `${glyph} ${dim(e.id)}  ${cadenceLabel(e)}${deliveryLabel(e)}  ${dim(`(${when})`)}  ` +
+    dim(clipPrompt(e.prompt))
   )
 }

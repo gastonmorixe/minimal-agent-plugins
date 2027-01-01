@@ -79,7 +79,12 @@ export function kindGlyph(e: CronEntry): string {
 export function formatEntry(e: CronEntry, now: number): string {
   const next = nextFireMs(e, now)
   const when = next === null ? "—" : relativeTime(next, now)
-  return `${kindGlyph(e)} ${e.id}  ${cadenceLabel(e)}  (${when})  ${clipPrompt(e.prompt)}`
+  return `${kindGlyph(e)} ${e.id}  ${cadenceLabel(e)}${deliveryLabel(e)}  (${when})  ${clipPrompt(e.prompt)}`
+}
+
+/** Show delivery only for recurring tasks. */
+export function deliveryLabel(e: CronEntry): string {
+  return e.recurs ? `  delivery: ${e.delivery ?? "latest"}` : ""
 }
 
 /** Full multi-line listing (header + rows). Empty → a single "no tasks" line. */
@@ -99,7 +104,7 @@ export function formatList(entries: CronEntry[], now: number): string[] {
 export function taskInfo(e: CronEntry, now: number): string {
   const next = nextFireMs(e, now)
   const when = next === null ? "unknown" : relativeTime(next, now)
-  return `${cadenceLabel(e)} · next ${when}`
+  return `${cadenceLabel(e)} · next ${when}${deliveryLabel(e)}`
 }
 
 /**

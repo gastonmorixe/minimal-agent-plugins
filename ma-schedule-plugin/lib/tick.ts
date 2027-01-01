@@ -8,10 +8,11 @@
 
 import { formatStatusRow } from "./footer.ts"
 import { due, jitterSecondsFor, pruneOnLoad } from "./scheduler.ts"
-import type { CronEntry } from "./store.ts"
+import { type CronEntry, scheduleIdentity } from "./store.ts"
 
 /** The slice of {@link CronStore} a tick needs (structural, for fakes). */
 export interface TickStore {
+  readonly sessionId: string
   load(): CronEntry[]
   replaceAll(entries: CronEntry[]): void
 }
@@ -54,7 +55,16 @@ export function runTick(deps: TickDeps): string | null {
 
   const { fire, mutated } = due(entries, now, { jitterSeconds: jitterSecondsFor })
   for (const e of fire) {
-    emit("prompt.inject", { text: e.prompt, source: `cron:${e.id}` })
+    const prompt = { text: e.prompt, source: `cron:${e.id}` }
+    if (!e.recurs) {
+      emit("prompt.inject", prompt)
+      continue
+    }
+    emit("prompt.inject", {
+      ...prompt,
+      sessionId: store.sessionId,
+      schedule: { ...scheduleIdentity(e), delivery: e.delivery ?? "latest", triggeredAt: now },
+    })
   }
   if (mutated !== null) {
     store.replaceAll(mutated)

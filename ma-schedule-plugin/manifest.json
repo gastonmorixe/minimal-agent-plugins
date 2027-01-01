@@ -11,7 +11,7 @@
           "type": "tool",
           "tool": {
             "name": "CronCreate",
-            "description": "Schedule a prompt to run on a cron expression or at an interval. Use it to do a task at a specified time. Use it also to monitor a code change or a command that deploys code, until the result is stable. To show or cancel a task, use `ScheduleCronList` or `ScheduleCronDelete`. Do not schedule a task that pushes, deletes or deploys without the approval of the user. The tool gives the id and next start time of the new task.",
+            "description": "Schedule a prompt with `cron` or `every`. Monitor code changes or commands that deploy code until stable. Show tasks with `ScheduleCronList` or cancel with `ScheduleCronDelete`. Get user approval before you schedule a task that pushes, deletes or deploys. The tool gives the id and next start time.",
             "input_schema": {
               "type": "object",
               "properties": {
@@ -26,6 +26,11 @@
                 "every": {
                   "type": "string",
                   "description": "An interval, for example `5m`, `2h`, `1d` or `2 hours`. The tool changes an interval of one minute or more to a cron expression, and adjusts it to a cron step. Give this value or `cron`."
+                },
+                "delivery": {
+                  "type": "string",
+                  "enum": ["latest", "all"],
+                  "description": "Only for tasks that run again. Use `latest` (default) to keep only the newest check in the queue. Use `all` to queue a check for each scheduled run."
                 },
                 "recurs": {
                   "type": "boolean",
@@ -132,7 +137,7 @@
       {
         "name": "loop",
         "summary": "Run a prompt on repeat while the session is open",
-        "argHint": "[interval] [prompt]",
+        "argHint": "[--delivery latest|all] [interval] [prompt]",
         "handler": {
           "type": "module",
           "path": "./handlers/cmd_loop.ts",
@@ -142,7 +147,7 @@
       {
         "name": "schedule",
         "summary": "Schedule a prompt by cron, or list/cancel tasks",
-        "argHint": "\"<cron>\" <prompt> | list | cancel <id>",
+        "argHint": "[--delivery latest|all] \"<cron>\" <prompt> | list | cancel <id>",
         "handler": {
           "type": "module",
           "path": "./handlers/cmd_schedule.ts",

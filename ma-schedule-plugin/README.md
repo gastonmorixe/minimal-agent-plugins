@@ -5,6 +5,19 @@ Run prompts on a schedule. A minimal-agent port of Claude Code's
 `/schedule`, and the `CronCreate` / `CronList` / `CronDelete` /
 `CronReschedule` tools.
 
+## Recurring delivery
+
+`latest` (default): Keep the newest pending check for each recurring task.
+This also applies to existing tasks. It does not interrupt active work.
+
+`all`: Queue every trigger. Queued prompts can run in the same turn.
+Use `delivery: "all"` with `ScheduleCronCreate`, `/loop --delivery all 5m check deploy`,
+or `/schedule --delivery all "0 9 * * *" report`.
+
+Creation and list results show the policy. Rescheduling keeps it.
+Cancel stops future triggers and removes the pending `latest` check.
+Queued `all` prompts stay. One-time tasks do not use this policy.
+
 ## What it does
 
 - **Tools** the model uses from natural language ("remind me at 3pm", "every 5

@@ -1289,12 +1289,20 @@
           "name": "PromptDelete"
         },
         {
-          "description": "Schedule a prompt to run on a cron expression or at an interval. Use it to do a task at a specified time. Use it also to monitor a code change or a command that deploys code, until the result is stable. To show or cancel a task, use `ScheduleCronList` or `ScheduleCronDelete`. Do not schedule a task that pushes, deletes or deploys without the approval of the user. The tool gives the id and next start time of the new task.",
+          "description": "Schedule a prompt with `cron` or `every`. Monitor code changes or commands that deploy code until stable. Show tasks with `ScheduleCronList` or cancel with `ScheduleCronDelete`. Get user approval before you schedule a task that pushes, deletes or deploys. The tool gives the id and next start time.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "cron": {
                 "description": "A standard 5-field cron expression (minute, hour, day of month, month, day of week) in local time. You can use `*`, ranges (`1-5`), steps (`*/15`) and sets (`1,15,30`). For example, `0 9 * * 1-5` is 9 AM on weekdays. Give this value or `every`.",
+                "type": "string"
+              },
+              "delivery": {
+                "description": "Only for tasks that run again. Use `latest` (default) to keep only the newest check in the queue. Use `all` to queue a check for each scheduled run.",
+                "enum": [
+                  "latest",
+                  "all"
+                ],
                 "type": "string"
               },
               "every": {

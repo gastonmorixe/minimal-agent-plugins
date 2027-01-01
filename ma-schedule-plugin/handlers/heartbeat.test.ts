@@ -39,6 +39,54 @@ function slotCtx(emits: string[], nowMs: number) {
 }
 
 describe("heartbeat", () => {
+  it("targets the store session and keeps legacy and all identities across ticks", async () => {
+    const now = Date.now()
+    const store = new CronStore(SID, { dir })
+    const legacy = {
+      id: "S1",
+      cron: "* * * * *",
+      prompt: "ping",
+      recurs: true,
+      pace: "dynamic" as const,
+      intervalMs: 5000,
+      createdAt: now - 10000,
+      nextAtMs: now - 1,
+    }
+    store.replaceAll([legacy, { ...legacy, id: "S2", delivery: "all", instanceKey: "second" }])
+    const key = new CronStore(SID, { dir }).get("S1")?.instanceKey
+    expect(key).toBeTruthy()
+    for (const tick of [1, 2]) {
+      const events: unknown[] = []
+      await heartbeat({
+        ...slotCtx([], now),
+        tick,
+        emit: (channel, payload) => events.push({ channel, payload }),
+      })
+      expect(events).toEqual(
+        [
+          { id: "S1", instanceKey: key, delivery: "latest" },
+          { id: "S2", instanceKey: "second", delivery: "all" },
+        ].map((schedule) => ({
+          channel: "prompt.inject",
+          payload: {
+            text: "ping",
+            source: `cron:${schedule.id}`,
+            sessionId: store.sessionId,
+            schedule: { ...schedule, triggeredAt: expect.any(Number) },
+          },
+        })),
+      )
+      if (tick === 1) {
+        const entries = store.load()
+        for (const entry of entries) {
+          entry.lastFiredAt = now - 5001
+          entry.nextAtMs = now - 1
+        }
+        store.replaceAll(entries)
+      }
+    }
+  })
+
   it("uses the live slot width on each render and a compact countdown without it", async () => {
     const now = Date.now()
     const store = new CronStore(SID, { dir })

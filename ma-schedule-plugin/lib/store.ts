@@ -36,12 +36,15 @@ export type CronSource = "tool" | "loop" | "schedule" | "reminder"
 export interface CronEntry {
   /** Sequential ID, such as S1, or the original ID of a legacy task. */
   id: string
+  /** Stable identity for recurring tasks, independent of the display id. */
+  instanceKey?: string
   /** 5-field cron expression (the firing rule for `pace:"fixed"`). */
   cron: string
   /** Prompt injected when the task fires. */
   prompt: string
   /** `false` = one-shot (deletes itself after firing). */
   recurs: boolean
+  delivery?: "latest" | "all"
   /** `"fixed"` fires on `cron`; `"dynamic"` fires at `nextAtMs`. */
   pace: CronPace
   /** Creation time (ms epoch). */
@@ -70,11 +73,18 @@ export interface CronEntry {
   source?: CronSource
 }
 
+/** Keep legacy identities stable across loads and cadence changes. */
+export function scheduleIdentity(entry: CronEntry): { id: string; instanceKey: string } {
+  const instanceKey = entry.instanceKey ?? `legacy:${entry.id}:${entry.createdAt}`
+  return { id: entry.id, instanceKey }
+}
+
 /** Input to {@link CronStore.create}. */
 export interface CronCreateInput {
   cron: string
   prompt: string
   recurs: boolean
+  delivery?: "latest" | "all"
   pace?: CronPace
   nextAtMs?: number
   /** Re-arm period for sub-minute dynamic tasks; see {@link CronEntry.intervalMs}. */
@@ -140,6 +150,13 @@ function coerceEntry(raw: unknown): CronEntry | null {
     pace,
     createdAt: o.createdAt,
   }
+  if (entry.recurs) {
+    entry.delivery = o.delivery === "all" ? "all" : "latest"
+    entry.instanceKey =
+      typeof o.instanceKey === "string" && o.instanceKey.trim()
+        ? o.instanceKey
+        : scheduleIdentity(entry).instanceKey
+  }
   if (typeof o.lastFiredAt === "number") entry.lastFiredAt = o.lastFiredAt
   if (typeof o.expiresAt === "number") entry.expiresAt = o.expiresAt
   if (typeof o.nextAtMs === "number") entry.nextAtMs = o.nextAtMs
@@ -169,7 +186,10 @@ export class CronStore {
   private readonly dir: string
   private readonly counterPath: string
 
+  readonly sessionId: string
+
   constructor(sid: string, opts: { dir?: string } = {}) {
+    this.sessionId = sid
     this.dir = opts.dir ?? defaultCronDir()
     this.path = cronFilePath(sid, this.dir)
     this.counterPath = join(this.dir, `${sid}.cron.seq`)
@@ -258,7 +278,11 @@ export class CronStore {
       pace: input.pace ?? "fixed",
       createdAt: now,
     }
-    if (input.recurs) entry.expiresAt = now + SEVEN_DAYS_MS
+    if (input.recurs) {
+      entry.instanceKey = crypto.randomUUID()
+      entry.delivery = input.delivery ?? "latest"
+      entry.expiresAt = now + SEVEN_DAYS_MS
+    }
     if (input.nextAtMs !== undefined) entry.nextAtMs = input.nextAtMs
     if (input.intervalMs !== undefined) entry.intervalMs = input.intervalMs
     if (input.label !== undefined) entry.label = input.label

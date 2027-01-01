@@ -82,6 +82,12 @@ export default async function cronCreate(ctx: TUIContext): Promise<TUIResult> {
     return fail('Provide either `cron` (5-field) or `every` (e.g. "5m", "10s").')
   }
 
+  if (recurs && input.delivery !== undefined) {
+    if (input.delivery !== "latest" && input.delivery !== "all") {
+      return fail("Use delivery latest or all.")
+    }
+    create.delivery = input.delivery
+  }
   const res = cronStoreForSession(sid, ctx.env).create(create, now)
   if (!res.ok) return fail(res.error)
 

@@ -13,6 +13,7 @@ import { join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import cmdLoop from "./handlers/cmd_loop.ts"
 import cmdSchedule from "./handlers/cmd_schedule.ts"
 import cronCreate from "./handlers/cron_create.ts"
 import cronDelete from "./handlers/cron_delete.ts"
@@ -65,6 +66,71 @@ function ctx(input: Record<string, unknown>, env: Record<string, string> = {}) {
     agent: { sessionId: SID, pid: 1, model: "m", version: "0" },
   }
 }
+
+describe("Recurring delivery", () => {
+  const command = (argv: string) => ({ ...ctx({}), name: "schedule", rawLine: "", argv, emit() {} })
+
+  it("stores and lists delivery for both commands and the tool", async () => {
+    await cmdSchedule(command('--delivery all "0 9 * * *" report'))
+    await cmdLoop({ ...command("--delivery all 5m poll"), name: "loop" })
+    await cronCreate(ctx({ every: "5m", prompt: "default" }))
+    await cronCreate(ctx({ every: "5s", prompt: "fast", delivery: "all" }))
+    const store = new CronStore(SID, { dir })
+    expect(store.load().map((e) => [e.prompt, e.delivery])).toEqual([
+      ["report", "all"],
+      ["poll", "all"],
+      ["default", "latest"],
+      ["fast", "all"],
+    ])
+    const key = store.get("S4")?.instanceKey
+    expect(key).toBeTruthy()
+    await cronReschedule(ctx({ id: "S4", every: "10m" }))
+    expect(store.get("S4")).toMatchObject({ instanceKey: key, delivery: "all" })
+    const list = asTool(await cronList(ctx({})))
+    expect(list.content).toContain("delivery: all")
+    expect(list.display).toContain("delivery: latest")
+  })
+
+  it("rejects unknown policies", async () => {
+    const invalid = await cronCreate(ctx({ every: "5m", prompt: "bad", delivery: "none" }))
+    expect(asTool(invalid).is_error).toBe(true)
+    expect((await cmdLoop(command("--delivery none 5m poll"))).kind).toBe("error")
+    expect((await cmdSchedule(command("--delivery none * * * * * poll"))).kind).toBe("error")
+  })
+
+  it("does not cancel queue rows for one-shots", async () => {
+    const events: unknown[] = []
+    const cancelSchedulePrompt = (identity: unknown) => events.push(identity)
+    for (const prompt of ["first", "second"]) {
+      await cronCreate(ctx({ every: "5m", prompt, recurs: false }))
+    }
+    await cronDelete({ ...ctx({ id: "S1" }), cancelSchedulePrompt })
+    await cmdSchedule({ ...command("cancel S2"), cancelSchedulePrompt })
+    expect(new CronStore(SID, { dir }).count()).toBe(0)
+    expect(events).toEqual([])
+  })
+
+  it("emits only for successful explicit deletes with the stored identity", async () => {
+    const events: unknown[] = []
+    const cancelSchedulePrompt = (identity: unknown) => events.push(identity)
+    const store = new CronStore(SID, { dir })
+    await cronCreate(ctx({ every: "5m", prompt: "a" }))
+    const first = store.get("S1")?.instanceKey
+    const tool = { ...ctx({ id: "s1" }), cancelSchedulePrompt }
+    await cronDelete(tool)
+    await cronDelete(tool)
+    await cronCreate(ctx({ every: "5m", prompt: "b" }))
+    const second = store.get("S2")?.instanceKey
+    expect(second).not.toBe(first)
+    const cancel = { ...command("cancel s2"), cancelSchedulePrompt }
+    await cmdSchedule(cancel)
+    await cmdSchedule(cancel)
+    expect(events).toEqual([
+      { id: "S1", instanceKey: first },
+      { id: "S2", instanceKey: second },
+    ])
+  })
+})
 
 describe("CronCreate", () => {
   it("creates from an interval and persists", async () => {

@@ -6,6 +6,17 @@
 
 import { parseDuration } from "./interval.ts"
 
+/** Read a leading delivery option without changing the prompt after the cadence. */
+export function parseDelivery(argv: string): { delivery: "latest" | "all"; rest: string } | null {
+  const text = argv.trim()
+  if (!text.startsWith("--")) return { delivery: "latest", rest: text }
+  const match = /^--delivery(?:=|\s+)(latest|all)(?:\s+|$)/.exec(text)
+  if (!match) return null
+  const rest = text.slice(match[0].length)
+  if (rest.startsWith("--")) return null
+  return { delivery: match[1] === "all" ? "all" : "latest", rest }
+}
+
 /** Parsed `/loop` argv: an optional leading interval + the prompt. */
 export interface LoopArgs {
   /** Leading interval token/clause (`"5m"`, `"every 2 hours"`), or null. */
