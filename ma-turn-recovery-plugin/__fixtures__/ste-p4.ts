@@ -73,6 +73,7 @@ const INLINE_REWRITES: ReadonlyArray<readonly [string, string]> = [
     "Error: The subprocess output was more than the maximum length of ",
   ],
   [" error: lock acquire failed: ", " error: cannot get the lock: "],
+  ["Edit error: lock held by ", "Edit error: [lock_timeout] lock held by "],
   ["input rewritten by policy: ", "the policy changed the input: "],
   [" unavailable]", " is not available]"],
 ]

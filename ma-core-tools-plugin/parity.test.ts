@@ -196,7 +196,7 @@ const STE_SYNTHETIC: ReadonlyArray<readonly [string | RegExp, string]> = [
   ["(whitespace mismatch).", "(the whitespace did not match)."],
   [
     /MB, exceeds the (\d+) MB read limit\. Use offset\/limit to read a portion, or Grep to search it\./g,
-    "MB. The read limit is $1 MB. Use offset/limit to read a part of the file, or use Grep to search the file.",
+    "MB. The read limit is $1 MB. Use Grep to search the file, or use Bash to show a part of it.",
   ],
   [
     "is a binary document. Tool output can include text and images but not documents, so it can't be embedded here. Ask the user to attach it to their message, or convert it to text/images first.",
@@ -218,22 +218,41 @@ const STE_SYNTHETIC: ReadonlyArray<readonly [string | RegExp, string]> = [
   [" shown to the model below", " attached below"],
   // tool_text.Write.* / Edit.* / Glob.*
   [/` must be a string, got (\w+)\./g, "` must be a string. Received type: $1."],
-  ["Edit error: old_string not found in ", "Edit error: old_string does not occur in "],
   [
-    "Use replace_all or provide more context.",
-    "Use replace_all, or add more context to old_string.",
+    "Edit error: old_string not found in ",
+    "Edit error: [absent] Read the file again. Copy exact text without display line numbers. old_string does not occur in ",
   ],
   [
-    /(Write|Edit) error: (\S+) has not been read in this session\. Read it first, then retry the (write|edit)\./g,
-    "$1 error: you did not read $2 in this session. Read the file first. Then call $1 again.",
+    /Edit error: old_string matches (.+)\. Use replace_all or provide more context\./g,
+    "Edit error: [ambiguous] Add more context to old_string to make it unique. If all copies must change, set replace_all to true. old_string matches $1.",
+  ],
+  [
+    /Edit error: (\S+) has not been read in this session\. Read it first, then retry the edit\./g,
+    "Edit error: [missing_read] Read the file first. Wait for a successful result before you send Edit. Use the path shown by Read. No current Read record for $1. This can happen if you did not read it or the file changed during Read.",
+  ],
+  [
+    /Write error: (\S+) has not been read in this session\. Read it first, then retry the write\./g,
+    "Write error: No current Read record for $1. Read the file first. Then call Write again.",
   ],
   [
     "error: file no longer exists (it was present when last read):",
     "error: the file does not exist now (it existed at the last read):",
   ],
+  // A missing file: the next Read fails, and then Write can create the file.
+  [
+    /(Write error: the file does not exist now .+)\. Read it again, then retry the write\./g,
+    "$1. If the task still needs it, call Read one time: it will fail, and that is expected. Then call Write again to create the file.",
+  ],
+  [
+    /Edit error: (the file does not exist now .+)\. Read it again, then retry the edit\./g,
+    "Edit error: [stale] Edit cannot change a file that does not exist. If the task still needs the file, call Read one time: it will fail, and that is expected. Then call Write to create the file. Reason: $1.",
+  ],
   ["error: file changed since it was last read:", "error: the file changed after the last read:"],
   [/\. Read it again, then retry the write\./g, ". Read the file again. Then call Write again."],
-  [/\. Read it again, then retry the edit\./g, ". Read the file again. Then call Edit again."],
+  [
+    /Edit error: (the file .+)\. Read it again, then retry the edit\./g,
+    "Edit error: [stale] Read the file again. Reconsider the edit. Reason: $1.",
+  ],
   // tool_text.FilesStats.*
   [
     "Read/Edit/Write observations and this report are unavailable here.",

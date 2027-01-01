@@ -85,7 +85,7 @@
                 "ttl": "1h",
                 "type": "ephemeral"
               },
-              "content": "Edit error: the file changed after the last read: a.txt. Read the file again. Then call Edit again.",
+              "content": "Edit error: [stale] Read the file again. Reconsider the edit. Reason: the file changed after the last read: a.txt.",
               "is_error": true,
               "tool_use_id": "call-3-0",
               "type": "tool_result"
@@ -1022,7 +1022,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "- `list`: show each lock in the tree, with the session, pid and host that have it, and the time since the lock started.\n- `inspect`: show the data of one lock and its session.\n- `clear-stale`: remove each lock of a stopped process, and each lock made more than 5 minutes before. The tool gives the number of removed locks.\n- `clear`: remove one lock. This is dangerous when the peer continues to operate.",
+                "description": "- `list`: show each lock in the tree, with the session, pid and host that have it, and the time since the lock started.\n- `inspect`: show the data of one lock and its session.\n- `clear-stale`: remove locks by process status or time. Keep a lock if its active local process has the recorded start time. Show the number removed.\n- `clear`: remove one lock. This is dangerous when the peer continues to operate.",
                 "enum": [
                   "list",
                   "inspect",

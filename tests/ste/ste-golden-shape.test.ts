@@ -337,6 +337,15 @@ export const PROSE_LEAVES: readonly ProseLeaf[] = [
   },
 ]
 
+// ma-core-tools-plugin/synthetic-text.ts: wait for Read and reconsider stale edits.
+// These errors have no mode stamp. Remove the entries once the goldens land on main.
+// biome-ignore format: keep one exact migration per line for the max-lines limit.
+const EDIT_RECOVERY_CHANGES = [
+  { golden: "stale-file-never-read.json", path: "$.requests[0].messages[2].content[0].content", from: "Edit error: you did not read a.txt in this session. Read the file first. Then call Edit again.", to: "Edit error: [missing_read] Read the file first. Wait for a successful result before you send Edit. Use the path shown by Read. No current Read record for a.txt. This can happen if you did not read it or the file changed during Read." },
+  { golden: "stale-file-changed.json", path: "$.requests[0].messages[6].content[0].content", from: "Edit error: the file changed after the last read: a.txt. Read the file again. Then call Edit again.", to: "Edit error: [stale] Read the file again. Reconsider the edit. Reason: the file changed after the last read: a.txt." },
+  { golden: "stale-file-missing.json", path: "$.requests[0].messages[6].content[0].content", from: "Edit error: the file does not exist now (it existed at the last read): a.txt. Read the file again. Then call Edit again.", to: "Edit error: [stale] Edit cannot change a file that does not exist. If the task still needs the file, call Read one time: it will fail, and that is expected. Then call Write to create the file. Reason: the file does not exist now (it existed at the last read): a.txt." },
+] as const
+
 /**
  * One intended SCHEMA change: a key that a tool's `input_schema` property
  * gains, with its exact value. It is not prose, so {@link PROSE_LEAVES} cannot
@@ -505,6 +514,8 @@ export function goldenProblems(
       out.push(`prose-leaf ${d.path}: ${problem}`)
       continue
     }
+    const edit = EDIT_RECOVERY_CHANGES.find((e) => e.golden === name && e.path === d.path)
+    if (d.kind === "value" && edit && pair[0] === edit.from && pair[1] === edit.to) continue
     out.push(`${d.kind} ${d.path}`)
   }
   return [...out, ...contractProblems(before, after)]
@@ -796,6 +807,23 @@ describe("golden leaf diff: PROSE_LEAVES and goldenProblems (review C M6)", () =
     ).toBe("a <ma::...> tag changed")
     expect(proseLeafProblem(1, `x${STAMP}`)).toBe("not a string")
   })
+
+  for (const { golden: name, path, from, to } of EDIT_RECOVERY_CHANGES) {
+    test(`${name}: only the exact Edit recovery change passes`, () => {
+      const sample = (content: string, i = name === "stale-file-never-read.json" ? 2 : 6) => ({
+        requests: [{ messages: [...Array(i).fill(null), { content: [{ content }] }] }],
+      })
+      const before = sample(from)
+      const after = sample(to)
+      expect(goldenProblems(name, before, after)).toEqual([])
+      expect(goldenProblems("other.json", before, after)).toEqual([`value ${path}`])
+      expect(goldenProblems(name, sample(`${from}!`), after)).toEqual([`value ${path}`])
+      expect(goldenProblems(name, before, sample(`${to}!`))).toEqual([`value ${path}`])
+      expect(goldenProblems(name, before, sample(to + STAMP))).toEqual([`value ${path}`])
+      expect(goldenProblems(name, sample(from, 0), sample(to, 0))).toEqual([`value ${OTHER}`])
+      expect(goldenProblems(name, { ...before, x: 1 }, { ...after, x: 2 })).toEqual(["value $.x"])
+    })
+  }
 
   test("the listed leaf may change its words, in the listed golden only", () => {
     const after = golden(`Refused.${STAMP}`, `Other.${STAMP}`)

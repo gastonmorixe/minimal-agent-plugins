@@ -33,7 +33,7 @@
                 "ttl": "1h",
                 "type": "ephemeral"
               },
-              "content": "Edit error: you did not read a.txt in this session. Read the file first. Then call Edit again.",
+              "content": "Edit error: [missing_read] Read the file first. Wait for a successful result before you send Edit. Use the path shown by Read. No current Read record for a.txt. This can happen if you did not read it or the file changed during Read.",
               "is_error": true,
               "tool_use_id": "call-1-0",
               "type": "tool_result"
@@ -970,7 +970,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "description": "- `list`: show each lock in the tree, with the session, pid and host that have it, and the time since the lock started.\n- `inspect`: show the data of one lock and its session.\n- `clear-stale`: remove each lock of a stopped process, and each lock made more than 5 minutes before. The tool gives the number of removed locks.\n- `clear`: remove one lock. This is dangerous when the peer continues to operate.",
+                "description": "- `list`: show each lock in the tree, with the session, pid and host that have it, and the time since the lock started.\n- `inspect`: show the data of one lock and its session.\n- `clear-stale`: remove locks by process status or time. Keep a lock if its active local process has the recorded start time. Show the number removed.\n- `clear`: remove one lock. This is dangerous when the peer continues to operate.",
                 "enum": [
                   "list",
                   "inspect",

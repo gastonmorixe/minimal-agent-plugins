@@ -8,16 +8,21 @@
  *
  * Actions:
  *   - `list`        : every `*.locked` under `path` (default cwd), with holder
- *                     details and an inferred status (`held` / `stale-pid` /
- *                     `stale-time` / `corrupt` / `cross-host`).
+ *                     details and an inferred status (see {@link LockStatus}).
  *   - `inspect`     : one lock by file path.
- *   - `clear-stale` : auto-prune locks the live acquirer would also break:
- *                     dead PID on this host OR older than `staleAfterMs`.
- *                     Corrupt lock files are also pruned (parse fails →
- *                     stale by definition).
- *   - `clear`       : force-remove a specific lock. Loud about whether the
- *                     holder appears alive, so the model can second-guess
- *                     before smashing a peer.
+ *   - `clear-stale` : auto-prune locks whose owner is gone: a dead PID on
+ *                     this host, or a lock older than `staleAfterMs` whose PID
+ *                     is reused or a zombie, whose owner we cannot identify,
+ *                     or that is a cut record (its mtime gives the age).
+ *                     It reads each lock again just before the removal, and
+ *                     keeps a lock that changed.
+ *   - `clear`       : force-remove a specific lock. Loud when the lock can be
+ *                     in use, so the model can tell the user.
+ *
+ * Only a regular file that is a lock record in exactly our form, or the cut start
+ * of one, is removed. All else that has the lock name can belong to the user and
+ * stays: other content, a file that we cannot read, a symlink, a folder, and a
+ * special file. An empty file can be both, so only an explicit `clear` removes it.
  *
  * The handler is read-mostly by design: only `clear` and `clear-stale`
  * mutate disk state, and both refuse to operate outside the requested
@@ -40,10 +45,15 @@ import { parseJsonc } from "@minimal-agent/core/plugin-api/utils/jsonc"
 import {
   DEFAULT_STALE_AFTER_MS,
   defaultPidAlive,
+  inspectLockFile,
+  isStaleLock,
+  isUnchanged,
   type ListedLock,
+  type LockHolder,
   listLocksUnder,
   lockPathFor,
-  readLockFile,
+  readListedLock,
+  removeIfUnchanged,
 } from "../lib/file-lock.ts"
 import type { TUIContext, TUIResult } from "../lib/host-types.ts"
 import { slots } from "../lib/style.ts"
@@ -114,53 +124,109 @@ function validate(raw: Record<string, unknown>): Validation {
 // ---------------------------------------------------------------------------
 
 /**
- * Inferred status of a lock. Mirrors the live acquirer's stale logic so
- * the human/model sees the same verdict the next acquire would render.
+ * Inferred status of a lock, from the stale rules in `lib/file-lock.ts`:
+ *
+ * - `held`: the owner is alive on this host, or can be.
+ * - `cross-host`: held on another host, where we cannot examine the pid.
+ * - `in-progress`: an empty file or a cut record, and the file is recent.
+ * - `unreadable`: the owner is unknown. The read failed, the file changed during
+ *   the read, or the lock name is not a regular file. Never stale.
+ * - `stale-pid`: the pid is dead, or the lock is old and the pid is a
+ *   different process or a zombie now.
+ * - `stale-time`: an owner that we cannot identify, and the lock is old.
+ * - `corrupt`: a cut record, and the file is old.
+ * - `empty`: an empty file, and the file is old. It can be a file of the user.
+ * - `not-a-lock`: the file has other content, or is too large for a lock. It is a
+ *   file of the user.
  */
-export type LockStatus = "held" | "stale-pid" | "stale-time" | "corrupt" | "cross-host"
+export type LockStatus =
+  | "held"
+  | "cross-host"
+  | "in-progress"
+  | "unreadable"
+  | "stale-pid"
+  | "stale-time"
+  | "corrupt"
+  | "empty"
+  | "not-a-lock"
 
-export interface AnnotatedLock extends ListedLock {
+/** The statuses that `clear-stale` removes. */
+const STALE_STATUSES: ReadonlySet<LockStatus> = new Set(["stale-pid", "stale-time", "corrupt"])
+
+export interface AnnotatedLock extends Omit<ListedLock, "state"> {
   status: LockStatus
   ageMs: number | null
   reason?: string
 }
 
-/** Annotate a listed lock with the verdict our live acquirer would reach. */
+/**
+ * Annotate a listed lock with its status. A lock with no holder and no `state`
+ * (a caller that did not read the file) is `corrupt` with an unknown age.
+ */
 export function annotate(
   lock: ListedLock,
   ourHost: string,
   staleAfterMs: number,
   pidAlive: (pid: number) => boolean = defaultPidAlive,
   now: () => number = Date.now,
+  readStartTime?: (pid: number) => number | null,
+  isZombie?: (pid: number) => boolean,
 ): AnnotatedLock {
-  if (lock.holder === null) {
-    return { ...lock, status: "corrupt", ageMs: null, reason: "lock file is unreadable / corrupt" }
+  const { state, ...base } = lock
+  if (lock.holder !== null) {
+    const args = { ourHost, staleAfterMs, pidAlive, now, readStartTime, isZombie }
+    return { ...base, ...holderStatus(lock.holder, args) }
   }
-  const ageMs = now() - lock.holder.acquiredAtMs
-  if (lock.holder.host !== ourHost) {
-    // Across hosts we can't probe PID. Time-only verdict.
-    if (ageMs > staleAfterMs) {
-      return {
-        ...lock,
-        status: "stale-time",
-        ageMs,
-        reason: `${Math.round(ageMs / 1000)}s old (>${Math.round(staleAfterMs / 1000)}s) on ${lock.holder.host}`,
-      }
+  if (state?.kind === "unreadable") {
+    const what = state.err
+      ? `cannot read the lock file: ${state.err.message}`
+      : `a ${state.fileType} has the name of the lock file`
+    return { ...base, status: "unreadable", ageMs: null, reason: what }
+  }
+  if (state?.kind === "changed") {
+    const reason = "the lock file changed during the examination"
+    return { ...base, status: "unreadable", ageMs: null, reason }
+  }
+  if (state?.kind === "foreign") {
+    const reason = "the file has other content, so it is not a lock of ours"
+    return { ...base, status: "not-a-lock", ageMs: null, reason }
+  }
+  if (state?.kind === "incomplete") {
+    // An mtime in the future (clock skew) counts as age 0, so the lock stays.
+    const ageMs = Math.max(0, now() - state.mtimeMs)
+    const isOld = ageMs > staleAfterMs
+    const what = state.text === "" ? "the file is empty" : "no valid record, file is"
+    const age = `${what}${state.text === "" ? ", and is" : ""} ${Math.round(ageMs / 1000)}s old`
+    if (isOld && state.text === "") {
+      const reason = `${age}. It can be a file of the user, and only \`clear\` removes it`
+      return { ...base, status: "empty", ageMs, reason }
     }
-    return { ...lock, status: "cross-host", ageMs, reason: `held on ${lock.holder.host}` }
+    return isOld
+      ? {
+          ...base,
+          status: "corrupt",
+          ageMs,
+          reason: `${age} (>${Math.round(staleAfterMs / 1000)}s)`,
+        }
+      : { ...base, status: "in-progress", ageMs, reason: `${age}, the owner can still write it` }
   }
-  if (!pidAlive(lock.holder.pid)) {
-    return { ...lock, status: "stale-pid", ageMs, reason: `pid ${lock.holder.pid} not alive` }
+  return { ...base, status: "corrupt", ageMs: null, reason: "lock file is unreadable / corrupt" }
+}
+
+function holderStatus(
+  holder: LockHolder,
+  args: Parameters<typeof isStaleLock>[1],
+): Pick<AnnotatedLock, "status" | "ageMs" | "reason"> {
+  const ageMs = args.now() - holder.acquiredAtMs
+  const crossHost = holder.host !== args.ourHost
+  const verdict = isStaleLock(holder, args)
+  if (verdict.stale) {
+    const where = crossHost ? ` on ${holder.host}` : ""
+    const status = verdict.cause === "pid" ? "stale-pid" : "stale-time"
+    return { status, ageMs, reason: verdict.reason + where }
   }
-  if (ageMs > staleAfterMs) {
-    return {
-      ...lock,
-      status: "stale-time",
-      ageMs,
-      reason: `${Math.round(ageMs / 1000)}s old (>${Math.round(staleAfterMs / 1000)}s)`,
-    }
-  }
-  return { ...lock, status: "held", ageMs }
+  if (crossHost) return { status: "cross-host", ageMs, reason: `held on ${holder.host}` }
+  return { status: "held", ageMs }
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +245,10 @@ export interface RunDeps {
   pidAlive?: (pid: number) => boolean
   /** Time provider; injectable for tests. */
   now?: () => number
+  /** Process start time reader (epoch ms); injectable for tests. */
+  readStartTime?: (pid: number) => number | null
+  /** Test seam: `clear-stale` calls it just before the final check of a lock. */
+  beforeRemove?: (lockPath: string) => void
 }
 
 export interface RunResult {
@@ -187,16 +257,24 @@ export interface RunResult {
   is_error?: boolean
 }
 
+function annotateWith(lock: ListedLock, deps: RunDeps): AnnotatedLock {
+  return annotate(
+    lock,
+    deps.hostname(),
+    deps.staleAfterMs,
+    deps.pidAlive,
+    deps.now,
+    deps.readStartTime,
+  )
+}
+
 /** `list` action: walk the tree under the input path and report every lock. */
 export function runList(input: ParsedInput, deps: RunDeps): RunResult {
   const root = input.path ?? deps.cwd
   if (!existsSync(root)) {
     return errorResult(`path does not exist: ${root}`)
   }
-  const found = listLocksUnder(root)
-  const annotated = found.map((l) =>
-    annotate(l, deps.hostname(), deps.staleAfterMs, deps.pidAlive, deps.now),
-  )
+  const annotated = listLocksUnder(root).map((l) => annotateWith(l, deps))
   if (input.format === "json") {
     return {
       content: JSON.stringify({ root, count: annotated.length, locks: annotated }, null, 2),
@@ -212,18 +290,12 @@ export function runInspect(input: ParsedInput, deps: RunDeps): RunResult {
   const filePath = input.path
   if (!filePath) return errorResult("`path` required for inspect")
   const lockPath = lockPathFor(filePath)
-  if (!existsSync(lockPath)) {
+  const lock = readListedLock(lockPath, filePath)
+  if (!lock) {
     const msg = `No lock at ${lockPath}`
     return { content: msg, display: msg }
   }
-  const holder = readLockFile(lockPath)
-  const ann = annotate(
-    { lockPath, filePath, holder },
-    deps.hostname(),
-    deps.staleAfterMs,
-    deps.pidAlive,
-    deps.now,
-  )
+  const ann = annotateWith(lock, deps)
   if (input.format === "json") {
     return {
       content: JSON.stringify(ann, null, 2),
@@ -234,27 +306,33 @@ export function runInspect(input: ParsedInput, deps: RunDeps): RunResult {
   return { content: text, display: text }
 }
 
-/** `clear-stale` action: remove locks whose holder is dead or expired. */
+/**
+ * `clear-stale` action: remove the locks whose status is in
+ * {@link STALE_STATUSES}. The final check in `removeIfUnchanged` is not atomic
+ * with the unlink: see the comment there.
+ */
 export function runClearStale(input: ParsedInput, deps: RunDeps): RunResult {
   const root = input.path ?? deps.cwd
   if (!existsSync(root)) return errorResult(`path does not exist: ${root}`)
-  const found = listLocksUnder(root)
-  const annotated = found.map((l) =>
-    annotate(l, deps.hostname(), deps.staleAfterMs, deps.pidAlive, deps.now),
-  )
   const removed: AnnotatedLock[] = []
   const kept: AnnotatedLock[] = []
-  for (const a of annotated) {
-    if (a.status === "stale-pid" || a.status === "stale-time" || a.status === "corrupt") {
-      try {
-        unlinkSync(a.lockPath)
-        removed.push(a)
-      } catch {
-        kept.push(a) // unlink failed : surface as still-there
-      }
-    } else {
+  for (const lock of listLocksUnder(root)) {
+    const a = annotateWith(lock, deps)
+    if (!STALE_STATUSES.has(a.status)) {
       kept.push(a)
+      continue
     }
+    const result = removeIfUnchanged(lock.lockPath, lock.state, deps.beforeRemove)
+    if (result.removed) {
+      removed.push(a)
+      continue
+    }
+    // The lock changed, or the unlink failed. Report what is there now.
+    const current = readListedLock(lock.lockPath, lock.filePath)
+    if (!current) continue
+    const now = annotateWith(current, deps)
+    if (result.err) now.reason = `${now.reason ?? now.status}, unlink failed: ${result.err.message}`
+    kept.push(now)
   }
   if (input.format === "json") {
     return {
@@ -276,31 +354,57 @@ export function runClearStale(input: ParsedInput, deps: RunDeps): RunResult {
   return { content: text, display: text }
 }
 
+/**
+ * Why `clear` must keep what has the lock name now, or `null`. Only a regular
+ * file whose text shows that it is a lock goes: our code makes nothing else.
+ */
+function clearRefusal(lockPath: string): string | null {
+  const state = inspectLockFile(lockPath)
+  const keep = "Nothing was changed. The user must examine it, and move or rename it."
+  if (state.kind === "foreign") return `is not a lock of ours: it has other content. ${keep}`
+  if (state.kind === "unreadable") {
+    if (state.fileType && state.fileType !== "file") {
+      return `is a ${state.fileType}, so it is not a lock of ours. ${keep}`
+    }
+    const code = state.err?.code ?? "unknown error"
+    const other =
+      code === "EACCES" || code === "EPERM"
+        ? " It can be a lock of another user of this computer."
+        : ""
+    return `cannot be read (${code}).${other} Nothing was changed. The user must examine it first.`
+  }
+  if (state.kind === "changed") return "changed during the examination. Nothing was changed."
+  return null
+}
+
 /** `clear` action: force-remove one lock by file path (unsafe escape hatch). */
 export function runClear(input: ParsedInput, deps: RunDeps): RunResult {
   const filePath = input.path
   if (!filePath) return errorResult("`path` required for clear")
   const lockPath = lockPathFor(filePath)
-  if (!existsSync(lockPath)) {
-    const msg = `No lock to clear at ${lockPath}`
-    return { content: msg, display: msg }
-  }
-  const holder = readLockFile(lockPath)
-  const ann = annotate(
-    { lockPath, filePath, holder },
-    deps.hostname(),
-    deps.staleAfterMs,
-    deps.pidAlive,
-    deps.now,
-  )
+  const lock = readListedLock(lockPath, filePath)
+  const noLock = `No lock to clear at ${lockPath}`
+  if (!lock) return { content: noLock, display: noLock }
+  const ann = annotateWith(lock, deps)
+  // The start time read in `annotate` can take some time. Do not say "OK" about
+  // a lock that a new owner took since then.
+  const changed = !isUnchanged(lockPath, lock.state)
+  // The last look before the unlink: a user file can also replace a lock.
+  const refusal = clearRefusal(lockPath)
+  if (refusal) return errorResult(`lock not removed: ${lockPath} ${refusal}`)
   try {
     unlinkSync(lockPath)
   } catch (e) {
-    return errorResult(`unlink failed: ${e instanceof Error ? e.message : String(e)}`)
+    // The owner released the lock during the examination.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { content: noLock, display: noLock }
+    const detail = e instanceof Error ? e.message : String(e)
+    return errorResult(`lock not removed: ${lockPath}. unlink failed: ${detail}`)
   }
-  // Loud diagnostic when we just smashed a "held" lock : model should see
-  // this in the result so it can flag the action to the user.
-  const verdict = ann.status === "held" ? "WARNING: holder appears alive" : "OK"
+  // Loud diagnostic when the lock can be in use : model should see this in the
+  // result so it can flag the action to the user.
+  const verdict = changed
+    ? "WARNING: the lock changed during the examination, so a new owner can be alive"
+    : clearVerdict(ann.status)
   if (input.format === "json") {
     return {
       content: JSON.stringify({ removed: true, verdict, ...ann }, null, 2),
@@ -311,6 +415,22 @@ export function runClear(input: ParsedInput, deps: RunDeps): RunResult {
   return { content: text, display: text }
 }
 
+/** The verdict of `clear`: "OK" only when the removed lock was stale. */
+function clearVerdict(status: LockStatus): string {
+  switch (status) {
+    case "held":
+      return "WARNING: holder appears alive"
+    case "cross-host":
+      return "WARNING: holder is on another host and can be alive"
+    case "in-progress":
+      return "WARNING: lock had no valid record yet, its owner can be alive"
+    case "empty":
+      return "WARNING: the file was empty, so it was possibly a file of the user"
+    default:
+      return "OK"
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
@@ -319,12 +439,20 @@ function statusBadge(s: LockStatus): string {
   switch (s) {
     case "held":
       return c.red("● held")
+    case "in-progress":
+      return c.cyan("◌ in progress")
+    case "unreadable":
+      return c.red("● unreadable")
     case "stale-pid":
       return c.yellow("○ stale (pid)")
     case "stale-time":
       return c.yellow("○ stale (time)")
     case "corrupt":
       return c.yellow("○ corrupt")
+    case "empty":
+      return c.yellow("○ empty")
+    case "not-a-lock":
+      return c.cyan("◌ not a lock")
     case "cross-host":
       return c.cyan("◌ cross-host")
   }

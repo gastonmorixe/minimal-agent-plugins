@@ -408,7 +408,6 @@ describe("turn-recovery parity with the old core texts", () => {
       "Unknown tool: Foo",
       "Unknown plugin tool: FooTool",
       "Write error: lock held by session abc for 30000ms",
-      "Edit error: lock held by session abc for 30000ms",
       "this model",
       "[image not sent: too large]",
     ])

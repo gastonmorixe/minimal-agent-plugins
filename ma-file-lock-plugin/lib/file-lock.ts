@@ -30,14 +30,25 @@
  *   injectable so unit tests can simulate contention, stale locks, and time
  *   passing without real wall-clock waits.
  *
- * **Lock file format** (single-line JSON, atomic-ish read; partial-write parses
- * to null and is treated as stale):
+ * **Two parts, two states.** `LockStatus` uses the record format, the stale
+ * rules, {@link inspectLockFile}, {@link removeIfUnchanged}, and
+ * {@link listLocksUnder}. They follow the core lock
+ * (`plugin-api/src/utils/file-lock.ts` in core). The acquire and release code
+ * has no caller in this plugin and is older than the core code: do not use it.
+ *
+ * **Lock file format** (single-line JSON, UTF-8). An empty file, or the cut start
+ * of a record ({@link isCutRecord}), counts as held until its mtime is older than
+ * the stale limit, because an owner can be between the create and the write. After
+ * that, only a cut record is stale: an empty file can be a file of the user. A
+ * file with any other content, or above {@link MAX_LOCK_BYTES}, is a file of the
+ * user: no code here removes or changes it.
  *
  * ```json
  * {"v":1,"harness":"minimal-agent","sessionId":"18e1e9e6-...",
  *  "pid":12345,"host":"devbox.local","tool":"Edit",
  *  "callId":"toolu_01abc","filePath":"/abs/foo.ts",
- *  "acquiredAt":"2026-05-10T05:45:30-04:00","acquiredAtMs":1715332530123}
+ *  "acquiredAt":"2026-05-10T05:45:30-04:00","acquiredAtMs":1715332530123,
+ *  "token":"5f0c...","pidStartMs":1715330000000}
  * ```
  *
  * **Companion plugin**: `plugins/file-lock/` ships a `LockStatus` tool and
@@ -47,8 +58,14 @@
  * @module file-lock
  */
 
+import { spawnSync } from "node:child_process"
 import {
+  type BigIntStats,
   closeSync,
+  constants,
+  type Dirent,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -58,6 +75,8 @@ import {
 } from "node:fs"
 import { hostname } from "node:os"
 import { dirname, join } from "node:path"
+
+import { readProcessStartTimeMs } from "@minimal-agent/core/plugin-api/utils/daemon-lease"
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -81,6 +100,17 @@ export const DEFAULT_BACKOFF_MS: readonly number[] = [50, 100, 200, 400, 800, 10
 /** Identifies us in the holder's `harness` field. */
 export const HARNESS_NAME = "minimal-agent"
 
+/**
+ * The largest lock file that we read. A larger one is a file of the user. Our
+ * records stay below 26 KiB: the only long value is the path, the OS limits it
+ * to 4096 bytes (Linux) or 1024 bytes (macOS), and JSON writes at most 6 bytes
+ * for each one. The session id is a UUID, and the host name is short.
+ */
+const MAX_LOCK_BYTES = 256 * 1024
+
+/** `ps` rounds a start time to 1 second. Same tolerance as the core lock. */
+const START_TIME_TOLERANCE_MS = 2_000
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -92,7 +122,7 @@ export const HARNESS_NAME = "minimal-agent"
 export interface LockHolder {
   /** Format version. Currently 1. */
   v: number
-  /** Source harness, e.g. `"minimal-agent"`. Lets cross-harness peers identify us. */
+  /** Always {@link HARNESS_NAME}. A file with a different value is not a lock of ours. */
   harness: string
   /** The agent's session id (UUID). Same as `getSessionId()`. */
   sessionId: string
@@ -110,6 +140,13 @@ export interface LockHolder {
   acquiredAt: string
   /** Milliseconds since epoch at acquire time. Authoritative for age math. */
   acquiredAtMs: number
+  /** Random, unique for each acquire: the proof of ownership. Absent in old records. */
+  token?: string
+  /**
+   * Start time of the owner process (epoch ms), which tells a live owner from a
+   * reused PID. `null` when the owner could not read it. Absent in old records.
+   */
+  pidStartMs?: number | null
 }
 
 /** Tunables for {@link acquireLock}. Most callers use the defaults. */
@@ -165,8 +202,10 @@ export class LockTimeoutError extends Error {
     public holder: LockHolder | null,
     public waitedMs: number,
     public ourNow: () => number,
+    seen?: LockFileState,
   ) {
-    super(formatTimeoutMessage(filePath, holder, waitedMs, ourNow))
+    const unknown = unknownHolderText(filePath, lockPath, seen)
+    super(formatTimeoutMessage(filePath, holder, waitedMs, ourNow, unknown))
     this.name = "LockTimeoutError"
   }
 }
@@ -194,29 +233,128 @@ export function serializeHolder(h: LockHolder): string {
 }
 
 /**
- * Parse a holder file's text. Returns `null` for any malformed input :
- * empty, non-JSON, missing required fields, wrong types. The caller treats
- * `null` as "lock is corrupt → stale → break it".
+ * A value as `JSON.stringify` writes it. `whole` finds it at the start of a text,
+ * and `cut` finds a text that is only the start of it.
+ */
+interface RecordValue {
+  whole: RegExp
+  cut: RegExp
+}
+
+/** One character in a text value. JSON has only these escapes in its output. */
+const TEXT_CHAR = String.raw`(?:[^"\\\p{Cc}]|[\u007f-\u009f]|\\["\\bfnrt]|\\u(?:00(?:0[0-7bef]|1[0-9a-f])|d[89a-f][0-9a-f]{2}))`
+const CUT_ESCAPE = String.raw`\\(?:u(?:0(?:0[01]?)?|d(?:[89a-f][0-9a-f]?)?)?)?`
+const TEXT_VALUE: RecordValue = {
+  whole: new RegExp(`^"${TEXT_CHAR}*"`, "u"),
+  cut: new RegExp(`^(?:"${TEXT_CHAR}*(?:${CUT_ESCAPE})?)?$`, "u"),
+}
+const NUMBER_VALUE: RecordValue = { whole: /^(?:0|[1-9]\d*)/, cut: /^$/ }
+const START_VALUE: RecordValue = { whole: /^(?:0|[1-9]\d*|null)/, cut: /^(?:n|nu|nul)?$/ }
+
+/** `last`: a record can end after this field. */
+type RecordField = readonly [before: string, value: RecordValue, last?: "last"]
+
+/**
+ * Each record that this code writes or wrote: the exact text before each value,
+ * in the order of {@link buildHolder}. Old versions wrote no `token` and no
+ * `pidStartMs`. `callId` is optional in all versions.
+ */
+const recordShape = (...callId: RecordField[]): RecordField[] => [
+  [`{"v":${LOCK_FORMAT_VERSION},"harness":"${HARNESS_NAME}","sessionId":`, TEXT_VALUE],
+  [',"pid":', NUMBER_VALUE],
+  [',"host":', TEXT_VALUE],
+  [',"tool":', TEXT_VALUE],
+  ...callId,
+  [',"filePath":', TEXT_VALUE],
+  [',"acquiredAt":', TEXT_VALUE],
+  [',"acquiredAtMs":', NUMBER_VALUE, "last"],
+  [',"token":', TEXT_VALUE, "last"],
+  [',"pidStartMs":', START_VALUE, "last"],
+]
+const RECORD_SHAPES = [recordShape(), recordShape([',"callId":', TEXT_VALUE])]
+
+/** Compare `text` with one shape: a complete record, the start of one, or neither. */
+function matchShape(text: string, shape: readonly RecordField[]): "whole" | "cut" | null {
+  let rest = text
+  for (const [before, value, last] of shape) {
+    if (before.startsWith(rest)) return "cut"
+    if (!rest.startsWith(before)) return null
+    rest = rest.slice(before.length)
+    const whole = value.whole.exec(rest)
+    if (!whole) return value.cut.test(rest) ? "cut" : null
+    rest = rest.slice(whole[0].length)
+    if (last && (rest === "}" || rest === "}\n")) return "whole"
+  }
+  return rest === "" ? "cut" : null
+}
+
+/**
+ * Parse the text of a lock file. Returns `null` when it is not exactly what
+ * {@link serializeHolder} writes or wrote for a holder of {@link buildHolder}:
+ * the same version, harness, keys, order, spaces and escapes, with or without
+ * the final line break. A JSON file of the user is thus not a lock. `null` does
+ * not mean stale: the owner can still be writing (see {@link inspectLockFile}).
  */
 export function parseHolder(text: string): LockHolder | null {
+  if (!RECORD_SHAPES.some((shape) => matchShape(text, shape) === "whole")) return null
+  const holder = JSON.parse(text) as LockHolder
+  // Not the same for a number that is too large to be one of ours.
+  return JSON.stringify(holder) === text.trimEnd() ? holder : null
+}
+
+/**
+ * True when `text` is the start of a record that this code writes, cut at any
+ * character: a process stopped, or still is, in the middle of the write. Also
+ * true for an empty text. The form must be exact, as for {@link parseHolder}.
+ */
+export function isCutRecord(text: string): boolean {
+  return RECORD_SHAPES.some((shape) => matchShape(text, shape) === "cut")
+}
+
+/**
+ * The text of a lock file, or `null` when the bytes are not UTF-8. A cut can be
+ * inside one character: then U+FFFD takes the place of that last part, which
+ * {@link isCutRecord} accepts only where a record can have such a character.
+ */
+function decodeLockText(bytes: Uint8Array): string | null {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  let text: string
   try {
-    const trimmed = text.trim()
-    if (!trimmed) return null
-    const obj = JSON.parse(trimmed)
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
-    const o = obj as Record<string, unknown>
-    if (typeof o.pid !== "number") return null
-    if (typeof o.acquiredAtMs !== "number") return null
-    if (typeof o.sessionId !== "string") return null
-    if (typeof o.host !== "string") return null
-    if (typeof o.harness !== "string") return null
-    if (typeof o.filePath !== "string") return null
-    if (typeof o.acquiredAt !== "string") return null
-    if (typeof o.tool !== "string") return null
-    return o as unknown as LockHolder
+    text = decoder.decode(bytes, { stream: true })
   } catch {
     return null
   }
+  try {
+    return text + decoder.decode()
+  } catch {
+    return `${text}\uFFFD`
+  }
+}
+
+/** What the user can do about a lock file with no record. It follows "the user". */
+function clearAdvice(filePath: string): string {
+  return (
+    "can remove it or run `LockStatus clear` for this file. " +
+    `The \`path\` for LockStatus is ${filePath}.`
+  )
+}
+
+/** The error for an empty file that is too old to be a lock in the making. */
+function emptyFileError(filePath: string, lockPath: string): Error {
+  return new Error(
+    `${lockPath} is empty. It can be a file of the user, or a lock that a stopped process left. ` +
+      `Nothing was changed. The user ${clearAdvice(filePath)}`,
+  )
+}
+
+/** What a timeout says when there is no known holder. */
+function unknownHolderText(filePath: string, lockPath: string, seen?: LockFileState): string {
+  if (seen?.kind !== "incomplete") return "Current holder unknown."
+  const what = seen.text === "" ? "is empty" : "has only the start of a lock record"
+  return (
+    `Current holder unknown: the lock file ${lockPath} ${what}. ` +
+    `A process can be writing it now. Nothing was changed. If it stays, the user ${clearAdvice(filePath)}`
+  )
 }
 
 /**
@@ -252,42 +390,67 @@ export function buildHolder(args: {
 // Stale detection
 // ---------------------------------------------------------------------------
 
-/** Inputs to {@link isStaleLock}. Time, PID probe, and our hostname are injectable for tests. */
+/** Inputs to {@link isStaleLock}. Time, probes, and our hostname are injectable for tests. */
 export interface IsStaleArgs {
   staleAfterMs: number
   ourHost: string
   pidAlive: (pid: number) => boolean
   now: () => number
+  /** Process start time reader. Default `readProcessStartTimeMs` of core. */
+  readStartTime?: (pid: number) => number | null
+  /** Zombie probe. Default {@link defaultIsZombie}. */
+  isZombie?: (pid: number) => boolean
 }
 
+/** Result of {@link isStaleLock}. `cause` tells an owner that is gone from an old lock. */
+export type StaleVerdict = { stale: false } | { stale: true; cause: "pid" | "time"; reason: string }
+
 /**
- * Decide whether an existing holder is stale and may be unlinked by the
- * caller before retry. Two independent signals:
+ * Decide whether the lock of a holder is stale:
  *
- * 1. **Same-host PID probe.** If the holder claims to be on our host and
- *    the PID isn't alive (`process.kill(pid, 0)` → ESRCH), the holder
- *    process died without releasing.
- * 2. **Time threshold.** If the holder is older than `staleAfterMs`,
- *    treat as stale regardless of PID. Catches alive-but-wedged holders
- *    AND cross-host holders we can't probe.
+ * 1. **Same host, dead PID** (`process.kill(pid, 0)` → ESRCH): stale. The
+ *    holder process died without releasing.
+ * 2. **Same host, live PID, recorded `pidStartMs`:** age alone never makes it
+ *    stale, because a slow owner still writes. Past `staleAfterMs`, a different
+ *    start time shows a reused PID, and a zombie cannot write: stale. An
+ *    unreadable start time proves nothing: held.
+ * 3. **Other host, or no `pidStartMs`:** stale when older than
+ *    `staleAfterMs`. We cannot identify the owner, so age is all we have.
+ *
+ * The age test comes before the start time test, as in core. On Linux `ps`
+ * computes the start time from the boot time, which moves with the wall clock.
+ * So after a clock step, a live owner can show a different start time.
  */
-export function isStaleLock(
-  holder: LockHolder,
-  args: IsStaleArgs,
-): { stale: boolean; reason?: string } {
-  if (holder.host === args.ourHost) {
-    if (!args.pidAlive(holder.pid)) {
-      return { stale: true, reason: `holder pid ${holder.pid} not alive on this host` }
+export function isStaleLock(holder: LockHolder, args: IsStaleArgs): StaleVerdict {
+  const sameHost = holder.host === args.ourHost
+  if (sameHost && !args.pidAlive(holder.pid)) {
+    return {
+      stale: true,
+      cause: "pid",
+      reason: `holder pid ${holder.pid} not alive on this host`,
     }
   }
   const age = args.now() - holder.acquiredAtMs
-  if (age > args.staleAfterMs) {
-    return {
-      stale: true,
-      reason: `holder is ${Math.round(age / 1000)}s old (>${Math.round(args.staleAfterMs / 1000)}s threshold)`,
+  if (age <= args.staleAfterMs) return { stale: false }
+  if (sameHost && holder.pidStartMs != null) {
+    const startMs = (args.readStartTime ?? readProcessStartTimeMs)(holder.pid)
+    if (startMs !== null && Math.abs(startMs - holder.pidStartMs) > START_TIME_TOLERANCE_MS) {
+      return {
+        stale: true,
+        cause: "pid",
+        reason: `holder pid ${holder.pid} is a different process now`,
+      }
     }
+    if ((args.isZombie ?? defaultIsZombie)(holder.pid)) {
+      return { stale: true, cause: "pid", reason: `holder pid ${holder.pid} is a zombie` }
+    }
+    return { stale: false }
   }
-  return { stale: false }
+  return {
+    stale: true,
+    cause: "time",
+    reason: `holder is ${Math.round(age / 1000)}s old (>${Math.round(args.staleAfterMs / 1000)}s threshold)`,
+  }
 }
 
 /** Default same-host PID probe. ESRCH → not alive; EPERM → alive but unsignalable. */
@@ -300,6 +463,148 @@ export function defaultPidAlive(pid: number): boolean {
     if (code === "ESRCH") return false
     // EPERM: process exists but we can't signal it. Treat as alive.
     return true
+  }
+}
+
+/**
+ * True when `ps` shows the state Z: the process ended, and its parent did not
+ * collect it yet. `kill(pid, 0)` succeeds for a zombie. False when `ps` fails.
+ */
+export function defaultIsZombie(pid: number): boolean {
+  const r = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: 1000,
+  })
+  return r.status === 0 && r.stdout.trim().startsWith("Z")
+}
+
+// ---------------------------------------------------------------------------
+// Lock file state
+// ---------------------------------------------------------------------------
+
+/** What has the lock name. Only a `file` can be a lock that we read. */
+export type LockFileType = "file" | "folder" | "symlink" | "special file"
+
+/**
+ * What is at the lock path now. `fileId` (device, inode, mtime) and `text`
+ * identify the exact file that was read. `incomplete` is an empty file or a cut
+ * record. `foreign` has other text, or is too large and was not read: it is a
+ * file of the user, never remove it.
+ * These two and `record` are always regular files. `changed`: the file was
+ * replaced while we examined it.
+ */
+export type LockFileState =
+  | { kind: "missing" }
+  | { kind: "changed" }
+  | { kind: "record"; holder: LockHolder; fileId: string; text: string }
+  | { kind: "incomplete"; mtimeMs: number; fileId: string; text: string }
+  | { kind: "foreign" }
+  | { kind: "unreadable"; fileType?: LockFileType; fileId?: string; err?: NodeJS.ErrnoException }
+
+/** `O_NOFOLLOW`: fail on a symlink. `O_NONBLOCK`: do not wait for a pipe writer. */
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+/**
+ * Read the lock file and tell apart the cases that {@link readLockFile} joins
+ * into `null`. Never throws. Only ENOENT means "missing": each other error
+ * (for example EACCES) can hide the lock of a live peer.
+ *
+ * Only a regular file is opened. A symlink, a folder, a pipe, or another special
+ * file is "unreadable" from its metadata: it blocks each acquire, but its target
+ * can be outside the tree, and an open of a pipe can block.
+ *
+ * @param lockPath - The lock file.
+ * @param beforeOpen - Test seam: runs between the type check and the open.
+ */
+export function inspectLockFile(lockPath: string, beforeOpen?: () => void): LockFileState {
+  let found: { fileType: LockFileType; fileId: string } | undefined
+  let fd: number | null = null
+  try {
+    const named = lstatSync(lockPath, { bigint: true })
+    found = { fileType: fileTypeOf(named), fileId: fileIdOf(named) }
+    if (found.fileType !== "file") return { kind: "unreadable", ...found }
+    beforeOpen?.()
+    fd = openSync(lockPath, READ_FLAGS)
+    // One descriptor, so the identity and the text are from the same file.
+    const st = fstatSync(fd, { bigint: true })
+    if (!st.isFile() || st.dev !== named.dev || st.ino !== named.ino) return { kind: "changed" }
+    if (st.size > MAX_LOCK_BYTES) return { kind: "foreign" }
+    const fileId = fileIdOf(st)
+    const text = decodeLockText(readFileSync(fd))
+    if (text === null) return { kind: "foreign" }
+    const holder = parseHolder(text)
+    if (holder) return { kind: "record", holder, fileId, text }
+    return isCutRecord(text)
+      ? { kind: "incomplete", mtimeMs: Number(st.mtimeMs), fileId, text }
+      : { kind: "foreign" }
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException
+    if (err.code === "ENOENT") return { kind: "missing" }
+    // `O_NOFOLLOW` failed: a symlink replaced the regular file.
+    if (err.code === "ELOOP" && found) return { kind: "changed" }
+    return { kind: "unreadable", ...found, err }
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function fileTypeOf(st: BigIntStats): LockFileType {
+  if (st.isFile()) return "file"
+  if (st.isDirectory()) return "folder"
+  return st.isSymbolicLink() ? "symlink" : "special file"
+}
+
+function fileIdOf(st: BigIntStats): string {
+  return `${st.dev}:${st.ino}:${st.mtimeNs}`
+}
+
+/**
+ * True when the lock file is still the exact file that `seen` describes. A
+ * symlink to that same file is a change, because the type is different.
+ */
+export function isUnchanged(lockPath: string, seen: LockFileState): boolean {
+  const cur = inspectLockFile(lockPath)
+  if (cur.kind === "record" || cur.kind === "incomplete") {
+    return cur.kind === seen.kind && cur.fileId === seen.fileId && cur.text === seen.text
+  }
+  if (cur.kind === "unreadable") {
+    return cur.kind === seen.kind && cur.fileType === seen.fileType && cur.fileId === seen.fileId
+  }
+  return cur.kind === "missing" && seen.kind === "missing"
+}
+
+/**
+ * Remove a lock that `seen` shows as abandoned, if the file is still the same.
+ * The same text is the same record: the token, and each other field.
+ *
+ * NOT ATOMIC. POSIX has no "unlink if unchanged". A peer can replace the file
+ * between this read and the unlink, and then we remove the lock of that peer.
+ * The read and the unlink have no `await` between them, so the window is small.
+ *
+ * @param lockPath - The lock file.
+ * @param seen - What the examination of the lock found.
+ * @param beforeRemove - Test seam: runs just before the final read.
+ * @returns `removed`, and `err` when the unlink itself failed.
+ */
+export function removeIfUnchanged(
+  lockPath: string,
+  seen: LockFileState,
+  beforeRemove?: (lockPath: string) => void,
+): { removed: boolean; err?: Error } {
+  if (seen.kind !== "record" && seen.kind !== "incomplete") return { removed: false }
+  beforeRemove?.(lockPath)
+  if (!isUnchanged(lockPath, seen)) return { removed: false }
+  try {
+    unlinkSync(lockPath)
+    return { removed: true }
+  } catch (e) {
+    return { removed: false, err: e as Error }
   }
 }
 
@@ -355,12 +660,12 @@ export function tryAcquireOnce(
       try {
         const cur = readLockFile(lockPath)
         if (
-          cur === null ||
-          (cur.sessionId === holder.sessionId &&
-            cur.pid === holder.pid &&
-            cur.acquiredAtMs === holder.acquiredAtMs)
+          cur !== null &&
+          cur.sessionId === holder.sessionId &&
+          cur.pid === holder.pid &&
+          cur.acquiredAtMs === holder.acquiredAtMs
         ) {
-          // Ours (or corrupt remnant of ours). Safe to unlink.
+          // Ours. Safe to unlink.
           unlinkSync(lockPath)
         }
         // else: someone broke our lock and reacquired. Don't smash theirs.
@@ -403,14 +708,10 @@ export function tryAcquireOnce(
   }
 }
 
-/** Read+parse the lock file. Returns null on missing OR malformed. */
+/** Read+parse the lock file. Returns null on missing, malformed, or unreadable. */
 export function readLockFile(lockPath: string): LockHolder | null {
-  try {
-    const text = readFileSync(lockPath, "utf-8")
-    return parseHolder(text)
-  } catch {
-    return null
-  }
+  const state = inspectLockFile(lockPath)
+  return state.kind === "record" ? state.holder : null
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +736,8 @@ function installExitHook(): void {
   exitHookInstalled = true
   const cleanup = (): void => {
     for (const lockPath of heldLocks) {
+      const cur = readLockFile(lockPath)
+      if (cur?.pid !== process.pid || cur.host !== hostname()) continue
       try {
         unlinkSync(lockPath)
       } catch {
@@ -504,7 +807,9 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
  *
  * 1. Try to atomically create `<filePath>.locked` (`O_CREAT | O_EXCL`).
  * 2. On EEXIST: read the existing holder.
- *    - If the file is corrupt → break it, retry.
+ *    - If the file is empty or a cut record → wait. When it is older than
+ *      `staleAfterMs`, break a cut record, and throw for an empty file.
+ *    - If it is a file of the user, or unreadable → throw.
  *    - If our own session+pid → reentrant, return a no-op handle.
  *    - If holder is stale (PID dead OR age exceeds `staleAfterMs`) → break
  *      it, retry.
@@ -566,22 +871,22 @@ export async function acquireLock(
     // reason === "exists"
     lastExisting = result.existing
     if (lastExisting === null) {
-      // EEXIST + corrupt content → break and retry. Don't sleep; this is
-      // not contention, just garbage we need to clear.
-      //
-      // TOCTOU guard: only unlink if the lock file on disk is STILL
-      // corrupt/missing (matches the `null` we observed). A peer may have
-      // already broken this corrupt lock and reacquired it with a valid
-      // holder between our read and now; unlinking unconditionally would
-      // clobber their fresh lock. If the re-read parses to a real holder,
-      // skip the unlink and just retry the wx-create (which will EEXIST
-      // against the new holder and fall through to normal contention).
-      if (readLockFile(lockPathFor(filePath)) === null) {
-        try {
-          unlinkSync(lockPathFor(filePath))
-        } catch {
-          // ignore : next attempt will still see it; we'll retry
+      // No valid record. Only an old cut record can go: an empty file, other
+      // content, and an unreadable file can be a file of the user.
+      const lockPath = lockPathFor(filePath)
+      const state = inspectLockFile(lockPath)
+      if (state.kind === "foreign" || state.kind === "unreadable") {
+        throw new Error(`cannot lock ${filePath}: ${lockPath} is not a lock that we can read`)
+      }
+      if (state.kind === "incomplete") {
+        if (now() - state.mtimeMs > staleAfterMs) {
+          if (state.text === "") throw emptyFileError(filePath, lockPath)
+          removeIfUnchanged(lockPath, state)
         }
+        if (now() >= deadline) {
+          throw new LockTimeoutError(filePath, lockPath, null, now() - startMs, now, state)
+        }
+        await sleep(backoff[0] ?? 50, opts.signal)
       }
       continue
     }
@@ -669,10 +974,11 @@ function formatTimeoutMessage(
   holder: LockHolder | null,
   waitedMs: number,
   now: () => number,
+  unknown: string,
 ): string {
   const waited = (waitedMs / 1000).toFixed(1)
   if (!holder) {
-    return `File ${filePath} is locked (waited ${waited}s). Current holder unknown (lock file unreadable).`
+    return `File ${filePath} is locked (waited ${waited}s). ${unknown}`
   }
   const ageS = Math.round((now() - holder.acquiredAtMs) / 1000)
   return [
@@ -687,25 +993,40 @@ function formatTimeoutMessage(
 // Inventory: list locks under a directory
 // ---------------------------------------------------------------------------
 
-/** A located lock file plus its parsed holder (or null if corrupt). */
+/** A located lock file plus its parsed holder (or null if there is no valid record). */
 export interface ListedLock {
   /** Absolute path to the .locked file. */
   lockPath: string
   /** Absolute path to the protected file (lockPath without `.locked`). */
   filePath: string
-  /** Parsed holder, or `null` if the lock file is corrupt / unreadable. */
+  /** Parsed holder, or `null`: incomplete, unreadable, or a file of the user. */
   holder: LockHolder | null
+  /** What the read of the lock file found. Tells why `holder` is `null`. */
+  state?: LockFileState
+}
+
+/** A {@link ListedLock} that was read from disk. */
+export type ReadLock = Required<ListedLock>
+
+/** Read one lock file, or give `null` when it is missing. */
+export function readListedLock(lockPath: string, filePath: string): ReadLock | null {
+  const state = inspectLockFile(lockPath)
+  if (state.kind === "missing") return null
+  return { lockPath, filePath, holder: state.kind === "record" ? state.holder : null, state }
 }
 
 /**
- * Recursively walk `rootDir` and return every `*.locked` file found.
+ * Recursively walk `rootDir` and return every `*.locked` file found. A folder,
+ * a symlink, or a special file with a `.locked` name is in the result too, as an
+ * unreadable lock, because it blocks each acquire of that file. The walk does not
+ * follow a symlink.
  *
  * Skips common heavy directories (`node_modules`, `.git`, `dist`, `build`,
  * `.cache`) so a worktree-wide list stays fast. The skip list is
  * conservative : locks under those dirs would still be honored by acquire,
  * we just don't surface them in inventory walks.
  */
-export function listLocksUnder(rootDir: string): ListedLock[] {
+export function listLocksUnder(rootDir: string): ReadLock[] {
   const SKIP = new Set([
     "node_modules",
     ".git",
@@ -715,9 +1036,9 @@ export function listLocksUnder(rootDir: string): ListedLock[] {
     ".net-dbg",
     ".node-net-dbg",
   ])
-  const out: ListedLock[] = []
+  const out: ReadLock[] = []
   const walk = (dir: string): void => {
-    let entries: Array<{ name: string; isDirectory: () => boolean; isFile: () => boolean }>
+    let entries: Dirent[]
     try {
       entries = readdirSync(dir, { withFileTypes: true })
     } catch {
@@ -725,14 +1046,11 @@ export function listLocksUnder(rootDir: string): ListedLock[] {
     }
     for (const e of entries) {
       const full = join(dir, e.name)
-      if (e.isDirectory()) {
-        if (SKIP.has(e.name)) continue
-        walk(full)
-      } else if (e.isFile() && e.name.endsWith(LOCK_SUFFIX)) {
-        const filePath = full.slice(0, -LOCK_SUFFIX.length)
-        const holder = readLockFile(full)
-        out.push({ lockPath: full, filePath, holder })
+      if (e.name.endsWith(LOCK_SUFFIX)) {
+        const lock = readListedLock(full, full.slice(0, -LOCK_SUFFIX.length))
+        if (lock) out.push(lock)
       }
+      if (e.isDirectory() && !SKIP.has(e.name)) walk(full)
     }
   }
   walk(rootDir)

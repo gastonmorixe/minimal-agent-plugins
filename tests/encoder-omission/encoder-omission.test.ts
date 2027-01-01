@@ -38,7 +38,12 @@ import { buildOpenAIResponsesBody as buildZenResponses } from "../../ma-llm-open
 const RESULT_TEXT = "file contents: hello"
 
 const SIDEBAND = { kind: "probe-mark" }
-const OUTCOME = { v: 1, bodyEnd: RESULT_TEXT.length, annotations: [] }
+const OUTCOME = {
+  v: 1,
+  bodyEnd: RESULT_TEXT.length,
+  annotations: [],
+  data: { v: 1, matches: 1, lines: [1] },
+}
 
 /** The canonical conversation. `marked` adds `sideband` and `outcome` to the tool_result. */
 function conversation(marked: boolean): CanonicalMessage[] {

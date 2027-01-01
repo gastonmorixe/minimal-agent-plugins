@@ -133,6 +133,39 @@ describe("turn recovery contract", () => {
     ]
     for (const [k, f] of cases) expect(p.text(k, f).length).toBeGreaterThan(0)
   })
+  test("each lock reason has its code in the Edit text only", () => {
+    const lost = { detail: "DETAIL", reason: "lock_lost" }
+    const error = { detail: "DETAIL", reason: "lock_error" }
+    const step = "Tell the user the cause. Do not retry before it is corrected."
+    for (const [tool, code] of [
+      ["Edit", (reason: string) => `[${reason}] `],
+      ["Write", () => ""],
+    ] as const) {
+      expect(p.text("tool_result.lock_timeout", { tool, detail: "DETAIL" })).toBe(
+        `${tool} error: ${code("lock_timeout")}DETAIL`,
+      )
+      expect(p.text("tool_result.lock_failed", { tool, ...lost })).toBe(
+        `${tool} error: ${code("lock_lost")}Read the file again before you retry. ${tool} lost its lock before the write and did not change the file. Cause: DETAIL`,
+      )
+      // Read cannot open a new file, so the text does not ask for it.
+      expect(p.text("tool_result.lock_failed", { tool, ...lost, newFile: true })).toBe(
+        `${tool} error: ${code("lock_lost")}Send ${tool} again to create the file. ${tool} lost its lock before the write and did not create the file. Cause: DETAIL`,
+      )
+      expect(p.text("tool_result.lock_failed", { tool, ...error })).toBe(
+        `${tool} error: ${code("lock_error")}${step} ${tool} cannot get the lock: DETAIL`,
+      )
+      expect(p.text("tool_result.lock_failed", { tool, ...error, noAccess: true })).toBe(
+        `${tool} error: ${code("lock_error")}${step} The user must give write permission for the folder. ${tool} cannot get the lock: DETAIL`,
+      )
+    }
+    expect(p.text("tool_result.aborted", { site: "runtime", reason: "lock_aborted" })).toBe(
+      "Edit error: [lock_aborted] The user stopped Edit before it got the lock. Edit did not change the file.",
+    )
+    // An older core sends no reason.
+    expect(p.text("tool_result.lock_failed", { tool: "Edit", detail: "DETAIL" })).toBe(
+      "Edit error: cannot get the lock: DETAIL",
+    )
+  })
   test("unknown aborted site throws", () => {
     expect(() => p.text("tool_result.aborted", { site: "nope" })).toThrow()
     expect(() => p.text("tool_result.aborted", {})).toThrow()

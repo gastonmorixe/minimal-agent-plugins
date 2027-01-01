@@ -7,9 +7,15 @@
  *   list [PATH]                : walk PATH (default cwd) for *.locked files
  *   inspect <FILE>             : show one lock's holder (FILE is the path of
  *                                the protected file, NOT the .locked sibling)
- *   clear-stale [PATH]         : auto-remove locks the live acquirer would
- *                                also break (dead PID, time-stale, corrupt)
- *   clear <FILE>               : force-remove one lock (with a verdict)
+ *   clear-stale [PATH]         : remove stale locks (dead PID, or old with a
+ *                                reused PID, an owner we cannot identify, or
+ *                                a cut record). Keeps held, in-progress and
+ *                                unreadable locks, empty files, and files
+ *                                that are not locks
+ *   clear <FILE>               : force-remove one lock (WARNING if it is held,
+ *                                in progress or empty). Refuses what is not a lock
+ *                                (other content, a symlink, a folder, a pipe)
+ *                                and a file that it cannot read
  *   path                       : print the config path the auto-locker reads
  *
  * Global flags:
@@ -85,8 +91,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 const USAGE = `Usage:
   file-lock list [PATH]              # walk PATH (default cwd) for *.locked
   file-lock inspect <FILE>           # show one lock's holder
-  file-lock clear-stale [PATH]       # remove stale/corrupt locks
-  file-lock clear <FILE>             # force-remove one lock
+  file-lock clear-stale [PATH]       # remove stale locks, keep held or unreadable ones
+  file-lock clear <FILE>             # force-remove one lock, even if held
+                                     # (refuses what is not a lock, or cannot be read)
   file-lock path                     # print config path used by the auto-locker
 
 Flags:

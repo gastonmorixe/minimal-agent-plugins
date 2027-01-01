@@ -298,22 +298,101 @@ function modeRefusal(facts: SyntheticFacts): string {
 // --- P3.7 kinds (old core inline text: tools.ts, files-stats.ts,
 // binary-guard.ts, modes.ts at 56fc856) ---
 
-/** `tool_text.<Tool>.not_read`. */
-function notRead(tool: "Edit" | "Write") {
-  return (f: SyntheticFacts): string =>
-    `${tool} error: you did not read ${str(`tool_text.${tool}.not_read`, f, "path")} in this session. Read the file first. Then call ${tool} again.`
+/** Only explicit reasons change the generic error from older writers. */
+function editError(f: SyntheticFacts): string {
+  const detail = str("tool_text.Edit.error", f, "detail")
+  if (f.reason === "no_op") {
+    return `Edit error: [no_op] Confirm the intended change. Do not retry the same input. ${detail}`
+  }
+  if (f.reason === "invalid_input") {
+    return `Edit error: [invalid_input] Correct the input before you send Edit again. ${detail}`
+  }
+  return `Edit error: ${detail}`
 }
 
-/** `tool_text.<Tool>.stale`. */
+/** Each code point of `s` as `U+XXXX`, joined with a space. */
+function codePoints(s: string): string {
+  const hex = (c: string) => (c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")
+  return Array.from(s, (c) => `U+${hex(c)}`).join(" ")
+}
+
+/**
+ * The first white space that is different in the names of two files, or "". The
+ * two names look the same, so only the code points show the difference.
+ */
+function nameDifference(path: string, similar: string): string {
+  const spaces = (p: string) => p.slice(p.lastIndexOf("/") + 1).match(/\s+/g) ?? []
+  const sent = spaces(path)
+  const actual = spaces(similar)
+  const at = actual.findIndex((s, i) => s !== sent[i])
+  const was = sent[at]
+  const is = actual[at]
+  if (was === undefined || is === undefined) return ""
+  return ` Its name has ${codePoints(is)} where you sent ${was === " " ? "a space" : codePoints(was)}.`
+}
+
+/**
+ * The file is gone, and a Read of its name opens the file `similar`. That Read
+ * gives no permission for this name, so the text gives the exact other name.
+ */
+function similarName(tool: "Edit" | "Write", start: string, path: string, similar: string): string {
+  const step =
+    tool === "Edit"
+      ? "Read the similar file with its exact name. Then send Edit with that name."
+      : "Read cannot help, because it opens a file with a similar name. To change that file, use its exact name. To create a new file, use a different path."
+  return `${start} ${step} Exact name: ${similar}.${nameDifference(path, similar)} This file does not exist now: ${path}.`
+}
+
+/**
+ * `tool_text.<Tool>.not_read`. With a `state` or `similar`, a Read of this path
+ * cannot help, so the text names a different step. An old core sends none.
+ */
+function notRead(tool: "Edit" | "Write") {
+  return (f: SyntheticFacts): string => {
+    const path = str(`tool_text.${tool}.not_read`, f, "path")
+    const start = tool === "Edit" ? "Edit error: [missing_read]" : "Write error:"
+    if (f.state === "unreadable") {
+      // Name no other tool: Bash has no Read check, no lock and no comparison.
+      return `${start} Edit and Write cannot change this file. Ask the user before you change or replace it in a different way. Read cannot make a record for ${path}, because of its type or its size.`
+    }
+    if (typeof f.similar === "string") return similarName(tool, start, path, f.similar)
+    if (tool === "Write") {
+      return `${start} No current Read record for ${path}. Read the file first. Then call Write again.`
+    }
+    if (f.state === "absent") {
+      return `${start} Edit cannot change a file that does not exist. If the task needs the file, call Write to create it. The last Read found no file at ${path}.`
+    }
+    return `${start} Read the file first. Wait for a successful result before you send Edit. Use the path shown by Read. No current Read record for ${path}. This can happen if you did not read it or the file changed during Read.`
+  }
+}
+
+/**
+ * `tool_text.<Tool>.stale`. For a missing file, the next Read fails, and that
+ * failure lets Write create the file. The text says so, or the model stops there.
+ */
 function stale(tool: "Edit" | "Write") {
   return (f: SyntheticFacts): string => {
     const k = `tool_text.${tool}.stale`
     const status = str(k, f, "status")
-    let reason: string
-    if (status === "missing") reason = "the file does not exist now (it existed at the last read)"
-    else if (status === "changed") reason = "the file changed after the last read"
-    else throw new Error(`${k}: unknown status ${status}`)
-    return `${tool} error: ${reason}: ${str(k, f, "path")}. Read the file again. Then call ${tool} again.`
+    const path = str(k, f, "path")
+    if (status === "missing" && typeof f.similar === "string") {
+      const start = tool === "Edit" ? "Edit error: [stale]" : "Write error:"
+      return similarName(tool, start, path, f.similar)
+    }
+    if (status === "missing") {
+      const reason = `the file does not exist now (it existed at the last read): ${path}.`
+      const read = "call Read one time: it will fail, and that is expected."
+      if (tool === "Edit") {
+        return `Edit error: [stale] Edit cannot change a file that does not exist. If the task still needs the file, ${read} Then call Write to create the file. Reason: ${reason}`
+      }
+      return `Write error: ${reason} If the task still needs it, ${read} Then call Write again to create the file.`
+    }
+    if (status !== "changed") throw new Error(`${k}: unknown status ${status}`)
+    const reason = "the file changed after the last read"
+    if (tool === "Edit") {
+      return `Edit error: [stale] Read the file again. Reconsider the edit. Reason: ${reason}: ${path}.`
+    }
+    return `Write error: ${reason}: ${path}. Read the file again. Then call Write again.`
   }
 }
 
@@ -405,7 +484,7 @@ const TEXT: Readonly<
   "tool_text.Read.whitespace_resolved": (f) =>
     `Note: resolved to "${str("tool_text.Read.whitespace_resolved", f, "path")}" (the whitespace did not match).\n`,
   "tool_text.Read.too_large": (f) =>
-    `File is ${str("tool_text.Read.too_large", f, "sizeMb")} MB. The read limit is ${str("tool_text.Read.too_large", f, "limitMb")} MB. Use offset/limit to read a part of the file, or use Grep to search the file.`,
+    `File is ${str("tool_text.Read.too_large", f, "sizeMb")} MB. The read limit is ${str("tool_text.Read.too_large", f, "limitMb")} MB. Use Grep to search the file, or use Bash to show a part of it.`,
   "tool_text.Read.error": (f) => `Read error: ${str("tool_text.Read.error", f, "detail")}`,
   "tool_text.Read.binary_rejected": (f) => {
     const k = "tool_text.Read.binary_rejected"
@@ -432,17 +511,22 @@ const TEXT: Readonly<
     const k = "tool_text.Write.arg_not_string"
     return `Write \`${str(k, f, "key")}\` must be a string. Received type: ${str(k, f, "got")}.`
   },
-  "tool_text.Edit.not_found": (f) =>
-    `Edit error: old_string does not occur in ${str("tool_text.Edit.not_found", f, "path")}`,
+  "tool_text.Edit.not_found": (f) => {
+    const path = str("tool_text.Edit.not_found", f, "path")
+    if (f.crlf === true) {
+      return `Edit error: [absent] Send \\r\\n for each line break in old_string and new_string. The file uses CRLF line breaks. With CRLF, old_string occurs in ${path}`
+    }
+    return `Edit error: [absent] Read the file again. Copy exact text without display line numbers. old_string does not occur in ${path}`
+  },
   "tool_text.Edit.multiple": (f) => {
     const k = "tool_text.Edit.multiple"
-    return `Edit error: old_string matches ${str(k, f, "count")} locations in ${str(k, f, "path")}. Use replace_all, or add more context to old_string.`
+    return `Edit error: [ambiguous] Add more context to old_string to make it unique. If all copies must change, set replace_all to true. old_string matches ${str(k, f, "count")} locations in ${str(k, f, "path")}.`
   },
   "tool_text.Edit.edited": (f) => {
     const k = "tool_text.Edit.edited"
     return `File edited: ${str(k, f, "path")} (${str(k, f, "replacements")} replacement(s))`
   },
-  "tool_text.Edit.error": (f) => `Edit error: ${str("tool_text.Edit.error", f, "detail")}`,
+  "tool_text.Edit.error": editError,
   "tool_text.Glob.no_files": () => "No files matched the pattern.",
   "tool_text.Glob.missing_pattern": () => "Glob requires `pattern` (or alias `glob_pattern`).",
   "tool_text.Glob.arg_not_string": (f) => {

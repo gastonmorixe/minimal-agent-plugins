@@ -119,6 +119,8 @@ const INTERRUPTED_BY_STOP =
   "The process stopped while this tool call ran. The tool call possibly ran to the end, stopped before the end, or did not start. Examine its effects before you run it again."
 const ABORTED_ORPHAN = "The user stopped this tool call before it finished."
 const ABORTED_RUNTIME = "tool aborted by user"
+const ABORTED_EDIT_LOCK =
+  "Edit error: [lock_aborted] The user stopped Edit before it got the lock. Edit did not change the file."
 const POLICY_DENIED_TOOL_WILL_INVOKE = "A lifecycle policy hook prevented this tool call."
 const CANCELED_PLUGIN_CALL = "The plugin tool call was stopped."
 const SESSION_NO_EXECUTOR = "this session has no tool executor"
@@ -333,6 +335,31 @@ function outputRunaway(facts: SyntheticFacts, sb: SidebandApi | undefined): stri
   return tag === "" ? prose : `${tag}\n${prose}`
 }
 
+/** The start of a lock error. Only an Edit text has the code of the reason. */
+function lockStart(kind: SyntheticKind, facts: SyntheticFacts, reason: string): string {
+  const tool = str(kind, facts, "tool")
+  return tool === "Edit" ? `Edit error: [${reason}]` : `${tool} error:`
+}
+
+/** `tool_result.lock_failed`. In the two cases with a reason, the tool did not write. */
+function lockFailed(kind: SyntheticKind, facts: SyntheticFacts): string {
+  const tool = str(kind, facts, "tool")
+  const detail = str(kind, facts, "detail")
+  if (facts.reason === "lock_lost" && facts.newFile === true) {
+    return `${lockStart(kind, facts, "lock_lost")} Send ${tool} again to create the file. ${tool} lost its lock before the write and did not create the file. Cause: ${detail}`
+  }
+  if (facts.reason === "lock_lost") {
+    return `${lockStart(kind, facts, "lock_lost")} Read the file again before you retry. ${tool} lost its lock before the write and did not change the file. Cause: ${detail}`
+  }
+  if (facts.reason === "lock_error") {
+    // The detail of a file in the way has its own way out.
+    const step =
+      facts.noAccess === true ? " The user must give write permission for the folder." : ""
+    return `${lockStart(kind, facts, "lock_error")} Tell the user the cause. Do not retry before it is corrected.${step} ${tool} cannot get the lock: ${detail}`
+  }
+  return `${tool} error: cannot get the lock: ${detail}`
+}
+
 /** The text of one owned kind. Throws on a kind it does not own. */
 function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): string {
   switch (kind) {
@@ -356,6 +383,7 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
       return tagged(sb, "stream-interrupted", streamInterruptedMd)
     case "tool_result.aborted": {
       if (facts.site === "orphan") return ABORTED_ORPHAN
+      if (facts.reason === "lock_aborted") return ABORTED_EDIT_LOCK
       if (facts.site === "runtime") return ABORTED_RUNTIME
       throw new Error(`aborted: unknown site ${String(facts.site)}`)
     }
@@ -379,9 +407,9 @@ function render(kind: SyntheticKind, facts: SyntheticFacts, sb?: SidebandApi): s
       return `Error: The subprocess output was more than the maximum length of ${maxBytes} bytes. Details: ${detail}`
     }
     case "tool_result.lock_timeout":
-      return `${str(kind, facts, "tool")} error: ${str(kind, facts, "detail")}`
+      return `${lockStart(kind, facts, "lock_timeout")} ${str(kind, facts, "detail")}`
     case "tool_result.lock_failed":
-      return `${str(kind, facts, "tool")} error: cannot get the lock: ${str(kind, facts, "detail")}`
+      return lockFailed(kind, facts)
     case "tool_result.policy_denied": {
       if (facts.hook === "tool.willInvoke") return POLICY_DENIED_TOOL_WILL_INVOKE
       throw new Error(`policy_denied: unknown hook ${String(facts.hook)}`)
