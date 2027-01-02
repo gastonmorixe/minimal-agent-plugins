@@ -37,7 +37,7 @@ import {
   parseFileWithLines,
   serializeFile,
 } from "./parse.ts"
-import { reserveIds, withMemoryLock } from "./persistent-ids.ts"
+import { type AllocateId, withMemoryLock } from "./persistent-ids.ts"
 
 // ---------------------------------------------------------------------------
 // Types & constants
@@ -305,14 +305,15 @@ export class MemoryStore {
    * {@link formatBullet}). Empty bodies (after trim) throw.
    */
   add(body: string): AddResult {
-    return this.change(() => this.append(body))
+    return this.change((allocate) => this.append(body, allocate))
   }
 
-  private change<T>(fn: () => T): T {
-    return this.kind === "short-term" ? fn() : withMemoryLock(this.path, fn)
+  private change<T>(fn: (allocate: AllocateId) => T): T {
+    if (this.kind === "short-term") return fn((bullets) => String(nextShortTermId(bullets)))
+    return withMemoryLock(this.path, fn)
   }
 
-  private append(body: string): AddResult {
+  private append(body: string, allocate: AllocateId): AddResult {
     const trimmed = body.replace(/\s+/g, " ").trim()
     if (trimmed.length === 0) {
       throw new Error("memory.add: body is empty after trim")
@@ -321,11 +322,7 @@ export class MemoryStore {
     const lines = parseFileWithLines(this.readContent())
     const bullets = lines.flatMap((l) => (l.kind === "bullet" ? [l.bullet] : []))
 
-    // Generate id.
-    const id =
-      this.kind === "short-term"
-        ? String(nextShortTermId(bullets))
-        : `M${reserveIds(this.path, bullets, 1)}`
+    const id = allocate(bullets)
 
     const ts = localIsoSeconds(new Date(this.deps.now ? this.deps.now() : Date.now()))
     const input: BulletInput = {

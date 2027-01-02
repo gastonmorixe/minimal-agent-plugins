@@ -257,6 +257,27 @@ describe("MemoryStore.add", () => {
     expect(open().add("fourth").bullet.id).toBe("M4")
   })
 
+  it("allows concurrent saves after a writer exits inside the lock", async () => {
+    const store = MemoryStore.global({ home: tmpHome })
+    const run = (code: string) =>
+      Bun.spawn([process.execPath, "-e", code], { cwd: import.meta.dir, stderr: "inherit" }).exited
+    const path = JSON.stringify(store.path)
+    const crash = `import { withMemoryLock } from './persistent-ids.ts'
+      withMemoryLock(${path}, () => process.exit(23))`
+    expect(await run(crash)).toBe(23)
+    const bodies = ["alpha", "beta", "gamma", "omega"]
+    const exits = await Promise.all(
+      bodies.map((body) =>
+        run(`import { MemoryStore } from './store.ts'
+          new MemoryStore(${path}, 'global', null).add('${body}')`),
+      ),
+    )
+    expect(exits).toEqual(bodies.map(() => 0))
+    const saved = store.list()
+    expect(saved.map((entry) => entry.id)).toEqual(["M1", "M2", "M3", "M4"])
+    expect(saved.map((entry) => entry.body).sort()).toEqual(bodies)
+  })
+
   it("project: stamps the first permanent id", () => {
     const s = MemoryStore.project("/p", { home: tmpHome })
     const { bullet } = s.add("hello")

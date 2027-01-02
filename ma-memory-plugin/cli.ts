@@ -62,7 +62,7 @@ import {
   formatRemoved,
 } from "./lib/format.ts"
 import { formatBullet, parseFileWithLines, serializeFile } from "./lib/parse.ts"
-import { reserveIds, withMemoryLock } from "./lib/persistent-ids.ts"
+import { type AllocateId, withMemoryLock } from "./lib/persistent-ids.ts"
 import {
   globalMemoryPath,
   MemoryStore,
@@ -463,14 +463,12 @@ function cmdRewriteIds(flags: Flags, io: IO): number {
     io.stdout.write(`(no file at ${path}; nothing to rewrite)\n`)
     return 0
   }
-  return withMemoryLock(path, () => rewriteLegacy(path, flags, io))
+  return withMemoryLock(path, (allocate) => rewriteLegacy(path, flags, io, allocate))
 }
 
-function rewriteLegacy(path: string, flags: Flags, io: IO): number {
+function rewriteLegacy(path: string, flags: Flags, io: IO, allocate: AllocateId): number {
   const lines = parseFileWithLines(readFileSync(path, "utf-8"))
   const bullets = lines.flatMap((line) => (line.kind === "bullet" ? [line.bullet] : []))
-  const count = bullets.filter((bullet) => bullet.isLegacy).length
-  const first = count ? reserveIds(path, bullets, count) : 0
   let stamped = 0
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]
@@ -479,7 +477,7 @@ function rewriteLegacy(path: string, flags: Flags, io: IO): number {
     // Mint a fresh persistent id and rewrite the line. The bullet's
     // existing ts/sid are preserved (they were `null` for many legacy
     // bullets, which is fine — `formatBullet` omits null fields).
-    const id = `M${first + stamped}`
+    const id = allocate(bullets)
     const newRaw = formatBullet({
       id,
       ts: l.bullet.ts,
