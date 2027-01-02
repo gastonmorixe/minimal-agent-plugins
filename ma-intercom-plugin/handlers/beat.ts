@@ -13,17 +13,21 @@
 
 import { statSync } from "node:fs"
 
+import { toBeatNotice } from "../lib/arrival-notice.ts"
 import { type BeatDeps, runBeat } from "../lib/beat.ts"
 import { presenceDisabled, resolveThresholds } from "../lib/config.ts"
-import { advanceCursor, readCursor } from "../lib/cursors.ts"
+import { advanceCursor, type Cursor, readCursor, resetCursor } from "../lib/cursors.ts"
 import { runGc } from "../lib/gc.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
 import { selfIdentity, thisHost } from "../lib/identity.ts"
-import { cursorPath, sessionLogPath } from "../lib/paths.ts"
+import { sessionOffers } from "../lib/inbox-offers.ts"
+import { nodeInboxIo } from "../lib/inbox-reader.ts"
+import { type InboxScan, scanInbox } from "../lib/inbox-scan.ts"
+import { cursorPath, inboxPath, sessionLogPath } from "../lib/paths.ts"
 import { phaseFromMtime } from "../lib/presence.ts"
-import { toArrivalNotice } from "../lib/render.ts"
 import { readSelfState, selfStatePath } from "../lib/selfstate.ts"
 import { makeLocalFsTransport, realPidAlive } from "../lib/service.ts"
+import { createWakeState, type WakeState } from "../lib/wake-policy.ts"
 
 /** Read a file's mtime in ms, or null when it doesn't exist / can't stat. */
 function mtimeMs(path: string): number | null {
@@ -32,6 +36,32 @@ function mtimeMs(path: string): number | null {
   } catch {
     return null
   }
+}
+
+/**
+ * The wake state of each session, by cursor file. The host imports this module
+ * once and calls the same function on each beat, so the state stays until the
+ * process ends. A process can change its session, so there can be more than one.
+ */
+const wakeStates = new Map<string, WakeState>()
+
+function wakeStateFor(key: string): WakeState {
+  const known = wakeStates.get(key)
+  if (known) return known
+  const state = createWakeState()
+  wakeStates.set(key, state)
+  return state
+}
+
+/** One scan step. It also keeps the offers of the attachment valid and their counts exact. */
+function scanWithOffers(path: string, cursorFile: string, cursor: Cursor): InboxScan {
+  const offers = sessionOffers.find(cursorFile)
+  offers?.check(path, nodeInboxIo.stat(path))
+  const scan = scanInbox(path, cursor)
+  // The same file was truncated, so the positions of the offers are wrong too.
+  if (scan.reset && scan.reset.ino === cursor.pos?.ino) offers?.clear()
+  if (scan.marks?.countAt) offers?.learnCounts(scan.marks.countAt)
+  return scan
 }
 
 /** Live-area heartbeat slot handler. */
@@ -70,9 +100,11 @@ export default async function beat(ctx: LiveAreaHandlerContext): Promise<string 
     thresholds.heartbeatMs * 2,
   )
 
-  // Presence, roster, and inbox use the local transport. The saved title is
-  // read separately through the host and never included in presence.
+  // Presence and roster use the local transport. The inbox owner is always
+  // local, so the heartbeat reads its file directly, in bounded steps. The saved
+  // title is read separately through the host and never included in presence.
   const transport = makeLocalFsTransport(env, self.sid)
+  const cursorFile = cursorPath(self.sid, env)
   const deps: BeatDeps = {
     self,
     sessionTitle: ctx.host?.sessions?.title?.(self.sid),
@@ -89,13 +121,20 @@ export default async function beat(ctx: LiveAreaHandlerContext): Promise<string 
     publish: (rec) => transport.publishPresence(rec),
     // Footer counts intercom peers only (own feed), not the sub-agents graveyard.
     readAllPresence: () => transport.readPresence(),
-    readMyInbox: () => transport.readInbox(self.sid),
-    readMyCursor: () => readCursor(cursorPath(self.sid, env)),
+    readMyCursor: () => readCursor(cursorFile),
+    scanMyInbox: (cursor) => scanWithOffers(inboxPath(self.sid, env), cursorFile, cursor),
+    mailInFlight: () => sessionOffers.find(cursorFile)?.coverage(),
+    resetMyCursor: (identity) => resetCursor(cursorFile, identity),
     // Merge-on-write (Math.max per field) so the heartbeat's `woken` advance
     // never clobbers a concurrent `seen`/`read` advance from the attachment or
     // the Inbox tool in this same process.
-    writeMyCursor: (c) => advanceCursor(cursorPath(self.sid, env), c),
-    emit: (channel, payload) => ctx.emit?.(channel, payload),
+    writeMyCursor: (c) => advanceCursor(cursorFile, c),
+    wakeState: wakeStateFor(cursorFile),
+    emit: (channel, payload) => {
+      // With no emitter the wake is not sent, so it must stay pending.
+      if (!ctx.emit) throw new Error("the host gave no emitter")
+      ctx.emit(channel, payload)
+    },
   }
 
   const result = runBeat(deps)
@@ -105,17 +144,15 @@ export default async function beat(ctx: LiveAreaHandlerContext): Promise<string 
   // (that bypassed the host's framing, html-escaped the body, and was never
   // persisted). Instead we emit a structured notice on the shared bus and let
   // the HOST own framing, escaping, routing, and persistence to the session log.
-  // This shell decides WHEN to notify; `toArrivalNotice` owns WHAT the notice
+  // This shell decides WHEN to notify; `toBeatNotice` owns WHAT the notice
   // looks like (icon/title/color/rows/text), so presentation stays out of here.
-  // One toast per message so the header is always a clear `from Name (short)`,
-  // never a batch line like "2 new messages · A, B".
-  if (result.fresh.length > 0) {
-    for (const env of result.fresh) {
-      try {
-        ctx.emit?.("notification.emit", toArrivalNotice(env))
-      } catch {
-        // best-effort per message
-      }
+  // One notice per beat, so that a flood of messages cannot flood the screen.
+  const notice = toBeatNotice(result.fresh, result.oversized)
+  if (notice) {
+    try {
+      ctx.emit?.("notification.emit", notice)
+    } catch {
+      // best-effort
     }
   }
 

@@ -55,11 +55,17 @@ events.
 - **Content** rides the `turnAttachments` port: a producer renders inbox
   messages past the `seen` cursor as a `<ma::agent::intercom-inbox>` block on the
   first user message each turn (cache-friendly, zero cost when empty, replay-safe
-  via the core `<ma::agent::*>` scrubber). Each message is shown exactly once.
-  The model dedups on envelope `id` for the at-least-once replay window.
-- **Wake** rides `prompt.inject`: the heartbeat slot, on seeing a new
-  `ping`/`interrupt` past the `woken` cursor, injects one nudge so an idle REPL
-  wakes between turns (never mid-response). `note` messages never wake.
+  via the core `<ma::agent::*>` scrubber). `seen` moves only when the host
+  reports that the model answered. Mail of a discarded block comes again with
+  the next turn. An older host with no such report moves `seen` at once. The
+  model dedups on envelope `id`, because a restart before the answer shows the
+  mail again.
+- **Wake** rides `prompt.inject`: the heartbeat slot, on seeing a new message
+  past the `woken` and `seen` marks, injects at most one nudge per beat so an
+  idle REPL wakes between turns. While the session reads no mail, the nudges
+  wait 5, 10, 20, 40, then 60 seconds. A new `interrupt` skips the wait. Mail
+  in a block that waits for its answer starts no nudge. If that block is
+  discarded, its mail gets one nudge, but only if none announced it before.
 
 ### Message size
 

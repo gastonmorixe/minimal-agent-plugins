@@ -223,6 +223,31 @@ export interface ToolSchemaChange {
  */
 export const TOOL_SCHEMA_CHANGES: readonly ToolSchemaChange[] = [
   {
+    tool: "IntercomInbox",
+    addedProperties: [
+      { name: "id", schema: { type: "string", description: "One message id or position." } },
+      {
+        name: "part",
+        schema: {
+          type: "integer",
+          minimum: 1,
+          description: "With `id`, the part number (default 1).",
+        },
+      },
+      {
+        name: "after",
+        schema: {
+          type: "string",
+          description: "Next page after this id or position. Use without `id`.",
+        },
+      },
+    ],
+    enums: [],
+    reason:
+      "Read messages omitted from a bounded Intercom attachment and page through long bodies.",
+    date: "2027-01-01",
+  },
+  {
     tool: "Task",
     addedProperties: [],
     removedProperties: [

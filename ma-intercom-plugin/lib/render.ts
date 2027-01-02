@@ -238,25 +238,66 @@ export function renderFooter(counts: RosterCounts, sessionTitle?: string | null)
 // Inbox (received messages)
 // ---------------------------------------------------------------------------
 
+/** Maximum length of each peer field in an inbox header line, in UTF-16 units. */
+export const INBOX_FIELD_MAX = {
+  id: 200,
+  ts: 40,
+  short: 64,
+  name: 64,
+  model: 128,
+  cwd: 255,
+  kind: 16,
+} as const
+
+/** Only the end of a longer path is examined for its last segment. */
+const MAX_PATH_UNITS = 4096
+
+/** Cut text to `max` UTF-16 units or fewer, and never inside a surrogate pair. */
+export function cutUnits(text: string, max: number): string {
+  if (text.length <= max) return text
+  const last = text.charCodeAt(max - 1)
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)
+}
+
+/** One peer field as a clipped, sanitized single line. The clip comes before the escaping. */
+export function inboxField(input: string, max: number): string {
+  const line = input.replace(/\s+/g, " ").trim()
+  const cut = cutUnits(line, max)
+  return sanitizePeerLine(cut === line ? line : `${cut}…[clipped]`)
+}
+
+/** The last segment of a peer path, with bounded work for a very long path. */
+function inboxCwd(path: string): string {
+  const end = path.length > MAX_PATH_UNITS ? path.slice(-MAX_PATH_UNITS) : path
+  return inboxField(baseName(end.replace(/^[\udc00-\udfff]/, "")), INBOX_FIELD_MAX.cwd)
+}
+
+/** The header line of one message in the attachment (plain, model-facing). */
+export function renderInboxEntryHeader(e: Envelope): string {
+  // Every peer-sourced field is sanitized: a message from another session is
+  // untrusted text and must never be able to forge `<ma::...>` framing or a
+  // closing tag inside our trusted attachment block.
+  const max = INBOX_FIELD_MAX
+  const reply = e.replyTo ? ` reply-to=${inboxField(e.replyTo, max.id)}` : ""
+  const where = e.from.cwd ? ` cwd=${inboxCwd(e.from.cwd)}` : ""
+  const name = e.from.name ? inboxField(e.from.name, max.name) : undefined
+  const who = peerLabel(inboxField(e.from.short, max.short), name)
+  const model = e.from.model ? inboxField(e.from.model, max.model) : "?"
+  const id = inboxField(e.id, max.id)
+  return `[${inboxField(e.kind, max.kind)}] from ${who} (${model}${where}) id=${id}${reply} at ${inboxField(e.ts, max.ts)}`
+}
+
+/** The text of one message: sanitized, with an indent on each line. */
+export function renderInboxEntryText(body: string): string {
+  return sanitizePeerText(body)
+    .split("\n")
+    .map((line) => `    ${line}`)
+    .join("\n")
+}
+
 /** Body of the `<ma::agent::intercom-inbox>` attachment (plain, model-facing). */
 export function renderInboxBody(envs: readonly Envelope[]): string {
-  const lines: string[] = []
-  for (const e of envs) {
-    // Every peer-sourced field is sanitized: a message from another session is
-    // untrusted text and must never be able to forge `<ma::...>` framing or a
-    // closing tag inside our trusted attachment block.
-    const reply = e.replyTo ? ` reply-to=${sanitizePeerLine(e.replyTo)}` : ""
-    const where = e.from.cwd ? ` cwd=${sanitizePeerLine(baseName(e.from.cwd))}` : ""
-    const short = sanitizePeerLine(e.from.short)
-    const name = e.from.name ? sanitizePeerLine(e.from.name) : undefined
-    const who = peerLabel(short, name)
-    const model = e.from.model ? sanitizePeerLine(e.from.model) : "?"
-    lines.push(
-      `[${e.kind}] from ${who} (${model}${where}) id=${sanitizePeerLine(e.id)}${reply} at ${e.ts}`,
-    )
-    for (const bl of sanitizePeerText(e.body).split("\n")) lines.push(`    ${bl}`)
-  }
-  return lines.join("\n")
+  return envs.map((e) => `${renderInboxEntryHeader(e)}\n${renderInboxEntryText(e.body)}`).join("\n")
 }
 
 /** ANSI inbox for the transcript (Inbox tool display). */
@@ -506,7 +547,8 @@ export function arrivalLabel(count: number): string {
 /**
  * Header `info` slot for one arrival notice (after icon + "Intercom" title).
  *
- * Always one envelope per toast (the beat emits one notice per message):
+ * For a notice about one message. A beat with several new messages sends one
+ * summary notice, see `lib/arrival-notice.ts`:
  *   `from Sergio (c3c85e2d)`
  *   `interrupt · from Sergio (c3c85e2d)`  — "interrupt" is palette-red ANSI
  *
@@ -566,8 +608,8 @@ export interface ArrivalNotice {
 /**
  * Build the full `notification.emit` payload for ONE fresh message.
  *
- * One toast per envelope (the beat loops). That keeps the header always
- * `from Name (short)` — never a vague "2 new messages · …" batch line.
+ * The beat uses it when exactly one message arrived. For several messages it
+ * sends one summary notice, see `lib/arrival-notice.ts`.
  *
  * Interrupt urgency: host dims the entire `info` slot, so "interrupt" would
  * lose its red. Put the urgency word in `title` instead (`Intercom interrupt`),
@@ -599,8 +641,8 @@ export function toArrivalNotice(e: Envelope): ArrivalNotice {
 }
 
 /**
- * Build one notice per envelope. Prefer this at the beat so each message gets
- * its own framed toast with a clear `from …` header.
+ * Build one notice per envelope. The beat does not use it: it sends one notice
+ * per beat, see `lib/arrival-notice.ts`.
  */
 export function toArrivalNotices(fresh: readonly Envelope[]): ArrivalNotice[] {
   return fresh.map((e) => toArrivalNotice(e))

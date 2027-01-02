@@ -1,11 +1,13 @@
 import { describe, expect, it } from "bun:test"
 
-import { type BeatDeps, buildSelfPresenceRecord, runBeat, wakeMessage } from "./beat.ts"
+import { type BeatDeps, buildSelfPresenceRecord, runBeat } from "./beat.ts"
 import type { Thresholds } from "./config.ts"
-import { type Cursor, ZERO_CURSOR } from "./cursors.ts"
+import { type Cursor, type CursorMarks, ZERO_CURSOR } from "./cursors.ts"
 import { buildEnvelope, type Envelope, type EnvelopeFrom } from "./envelope.ts"
 import type { SelfIdentity } from "./identity.ts"
+import type { InboxScan } from "./inbox-scan.ts"
 import type { PresenceRecord } from "./presence.ts"
+import { createWakeState } from "./wake-policy.ts"
 
 const TH: Thresholds = { heartbeatMs: 5_000, freshMs: 20_000, staleMs: 90_000 }
 const NOW = Date.parse("2026-06-13T12:00:00.000Z")
@@ -31,11 +33,24 @@ function msg(kind: Envelope["kind"], body: string): Envelope {
   return buildEnvelope({ from: PEER_FROM, to: SELF.sid, scope: SELF.sid, kind, body, nowMs: NOW })
 }
 
+/** A scan of the whole fake inbox, in which each message has one byte. */
+function fakeScan(inbox: readonly Envelope[], cursor: Cursor): InboxScan {
+  const end = inbox.length
+  const items = inbox.map((env, i) => ({ env, start: i, end: i + 1 }))
+  return {
+    fresh: items.slice(cursor.woken),
+    reset: null,
+    marks: { ...cursor },
+    range: { start: 0, startCount: 0, end, count: end, lineEnd: end },
+    oversized: [],
+  }
+}
+
 /** Build BeatDeps with capturing fakes. */
 function harness(opts: { inbox?: Envelope[]; cursor?: Cursor; presence?: PresenceRecord[] }) {
   const published: PresenceRecord[] = []
   const injected: { channel: string; payload: unknown }[] = []
-  let written: Cursor | null = null
+  let written: CursorMarks | null = null
   const deps: BeatDeps = {
     self: SELF,
     state: { phase: "busy", activity: "doing x", cwd: "/work", projectRoot: "/work" },
@@ -45,11 +60,13 @@ function harness(opts: { inbox?: Envelope[]; cursor?: Cursor; presence?: Presenc
     probe: { now: NOW, pidAlive: () => true, host: "h" },
     publish: (rec) => published.push(rec),
     readAllPresence: () => opts.presence ?? [],
-    readMyInbox: () => opts.inbox ?? [],
     readMyCursor: () => opts.cursor ?? ZERO_CURSOR,
+    scanMyInbox: (cursor) => fakeScan(opts.inbox ?? [], cursor),
+    resetMyCursor: () => {},
     writeMyCursor: (c) => {
       written = c
     },
+    wakeState: createWakeState(),
     emit: (channel, payload) => injected.push({ channel, payload }),
   }
   return {
@@ -98,7 +115,7 @@ describe("runBeat — wake channel", () => {
     expect(payload.source).toBe("intercom")
     expect(payload.text).toContain("message")
     // advances woken to the full inbox length
-    expect(h.written).toEqual({ seen: 0, woken: 1, read: 0 })
+    expect(h.written).toEqual({ seen: 0, woken: 1, read: 0, wokenEnd: 1 })
   })
 
   it("injects for an interrupt and surfaces it in the text", () => {
@@ -126,14 +143,51 @@ describe("runBeat — wake channel", () => {
   })
 })
 
-describe("wakeMessage", () => {
+describe("runBeat — cursor writes", () => {
+  it("resets the cursor first, then wakes, then writes the next cursor", () => {
+    const h = harness({})
+    const calls: string[] = []
+    runBeat({
+      ...h.deps,
+      scanMyInbox: (cursor) => ({
+        ...fakeScan([msg("message", "a")], cursor),
+        reset: { dev: "1", ino: "2" },
+      }),
+      resetMyCursor: () => calls.push("reset"),
+      emit: () => calls.push("emit"),
+      writeMyCursor: () => calls.push("write"),
+    })
+    expect(calls).toEqual(["reset", "emit", "write"])
+  })
+
+  it("does not move `woken` when the wake fails, so the next beat tries again", () => {
+    const h = harness({ inbox: [msg("message", "a")] })
+    const res = runBeat({
+      ...h.deps,
+      emit: () => {
+        throw new Error("no bus")
+      },
+    })
+    expect(res.woke).toBe(0)
+    expect(h.written).toEqual({ seen: 0, woken: 0, read: 0 })
+  })
+})
+
+describe("wake text", () => {
+  const wakeText = (inbox: Envelope[]): string => {
+    const h = harness({ inbox })
+    runBeat(h.deps)
+    const payload = h.injected[0]?.payload as { text: string } | undefined
+    return payload?.text ?? ""
+  }
+
   it("leads with total count and names interrupts when present", () => {
-    const text = wakeMessage([msg("message", "p"), msg("interrupt", "i")])
+    const text = wakeText([msg("message", "p"), msg("interrupt", "i")])
     expect(text.startsWith("intercom: 2 message(s), 1 interrupt(s)")).toBe(true)
     expect(text).toContain("i")
   })
   it("points at the inbox attachment and names the sender, without forging the tag", () => {
-    const text = wakeMessage([msg("message", "p")])
+    const text = wakeText([msg("message", "p")])
     expect(text).toContain("intercom: 1 message(s)")
     expect(text).toContain("intercom-inbox attachment")
     // It must NOT contain a live `<ma::` framing sequence (that would let a peer

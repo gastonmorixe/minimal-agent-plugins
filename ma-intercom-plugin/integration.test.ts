@@ -7,7 +7,7 @@
  * @module integration.test
  */
 
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -16,9 +16,10 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import beat from "./handlers/beat.ts"
 import { type BeatDeps, runBeat } from "./lib/beat.ts"
 import { resolveThresholds } from "./lib/config.ts"
-import { readCursor, writeCursor } from "./lib/cursors.ts"
+import { advanceCursor, readCursor, resetCursor } from "./lib/cursors.ts"
 import type { SelfIdentity } from "./lib/identity.ts"
 import { drainInbox } from "./lib/inbox.ts"
+import { scanInbox } from "./lib/inbox-scan.ts"
 import {
   cursorPath,
   inboxPath,
@@ -29,6 +30,7 @@ import {
 import { readPresenceDir, readSubagentPresenceDir, writePresence } from "./lib/presence.ts"
 import { mergePresence } from "./lib/roster.ts"
 import { loadRoster, type ServiceDeps, send } from "./lib/service.ts"
+import { createWakeState } from "./lib/wake-policy.ts"
 
 let home: string
 let env: NodeJS.ProcessEnv
@@ -81,9 +83,11 @@ function beatFor(
         readPresenceDir(presenceDir(env)),
         readSubagentPresenceDir(subagentsPresenceDir(env)),
       ),
-    readMyInbox: () => drainInbox(inboxPath(self.sid, env), 0).fresh,
     readMyCursor: () => readCursor(cursorPath(self.sid, env)),
-    writeMyCursor: (c) => writeCursor(cursorPath(self.sid, env), c),
+    scanMyInbox: (cursor) => scanInbox(inboxPath(self.sid, env), cursor),
+    resetMyCursor: (identity) => resetCursor(cursorPath(self.sid, env), identity),
+    writeMyCursor: (c) => advanceCursor(cursorPath(self.sid, env), c),
+    wakeState: createWakeState(),
     emit: () => {},
   }
 }
@@ -278,6 +282,44 @@ describe("message delivery between sessions", () => {
 })
 
 describe("wake channel end-to-end", () => {
+  it("the heartbeat handler saves its byte position and wakes again for a replaced inbox", async () => {
+    const a = ident("aaaaaaaa-1", 9001)
+    const b = ident("bbbbbbbb-2", 9002)
+    const now = Date.now()
+    const alive = () => true
+    runBeat(beatFor(a, now, alive))
+    runBeat(beatFor(b, now, alive))
+    const injected: string[] = []
+    const ctx = {
+      packageDir: import.meta.dir,
+      cwd: home,
+      env: { MINIMAL_AGENT_HOME: home },
+      abort: new AbortController().signal,
+      stderr: process.stderr,
+      tick: 1,
+      agent: { sessionId: b.sid, pid: process.pid, model: "m", version: "0.1.0" },
+      emit: (channel: string, payload: unknown) => {
+        if (channel === "prompt.inject") injected.push((payload as { text: string }).text)
+      },
+    }
+
+    for (const body of ["one", "two"])
+      send(svc(a, now, alive), { to: "bbbbbb", body, kind: "message" })
+    await beat(ctx)
+    await beat(ctx)
+    expect(injected).toHaveLength(1)
+    expect(readCursor(cursorPath(b.sid, env))).toMatchObject({
+      woken: 2,
+      pos: { scanEnd: statSync(inboxPath(b.sid, env)).size, scanCount: 2 },
+    })
+
+    rmSync(inboxPath(b.sid, env))
+    send(svc(a, now, alive), { to: "bbbbbb", body: "fresh start", kind: "message" })
+    await beat(ctx)
+    expect(injected).toHaveLength(2)
+    expect(injected[1]).toContain("fresh start")
+  })
+
   it("a message into B causes B's next beat to inject a prompt", () => {
     const a = ident("aaaaaaaa-1", 8001)
     const b = ident("bbbbbbbb-2", 8002)

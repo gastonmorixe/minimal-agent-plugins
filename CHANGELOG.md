@@ -15,10 +15,11 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
    On hosts that report delivery, the next independent turn
    shows the mail again in file order. A crash after the transcript append but before the
    acknowledgement can repeat the same envelope ID. Ignore duplicates by ID.
-   The attachment holds at most 64 KiB and the newest 50 entries. It identifies large messages
-   by ID and reports omitted older mail. Use `IntercomInbox` with `scope: "recent"` and the
-   indicated `limit`. If more mail arrives, increase `limit` until the first ID appears.
-   This manual call advances `read`.
+   Mail that waits for an answer starts no wake. If it comes back and no wake announced it
+   before, it gets one wake.
+   The attachment holds at most 64 KiB and 50 messages. It gives an excerpt of a large message
+   and a summary of omitted mail. Use `IntercomInbox` with the `id` that the block names,
+   then with `after` set to that `id`.
 
 1. `17:24:19 -0500` **ACP shows an empty reply notice.** Without a result sentinel,
    sub-agents report an empty reply as incomplete and keep earlier text as salvage.
@@ -62,6 +63,8 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
   does nothing outside a Rex pane.
 
 ### Fixed
+
+**Intercom limits work during a message flood** (`16:32:39 -0500`). Each beat reads a bounded window and emits at most one notice. Turn attachments summarize excess mail. Use `IntercomInbox` with `id`, `part` or `after` to recover omitted text. Manual reads now start with the earliest unread message. `recent` no longer marks mail as read. Update core and the CLI before the plugin.
 
 - `23:25:00 -0500` **A cut reply does not make title requests all day** (`ma-title-plugin`).
   The new core gives an error when an Anthropic, Chat or Antigravity server closes a reply

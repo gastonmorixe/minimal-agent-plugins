@@ -5,10 +5,10 @@
  * A tick does three things:
  *   1. Publishes THIS session's presence record (the liveness signal peers
  *      derive aliveness from).
- *   2. Drains the wake channel: new `ping`/`interrupt` messages past the
- *      `woken` cursor trigger ONE `prompt.inject` nudge so an idle REPL wakes
- *      between turns and renders the inbox attachment. `note` messages never
- *      wake (they wait for the user's next turn).
+ *   2. Drains the wake channel: messages past the `woken` and `seen` marks
+ *      trigger at most ONE `prompt.inject` nudge, so an idle REPL wakes between
+ *      turns and renders the inbox attachment. `lib/wake-policy.ts` limits how
+ *      often that occurs.
  *   3. Returns the ambient footer line (counts), or null when alone.
  *
  * The heartbeat handler is a thin wrapper that supplies real fs/clock/emit.
@@ -17,15 +17,18 @@
  */
 
 import type { Thresholds } from "./config.ts"
-import type { Cursor } from "./cursors.ts"
+import type { Cursor, CursorMarks } from "./cursors.ts"
 import type { Envelope } from "./envelope.ts"
 import type { SelfIdentity } from "./identity.ts"
+import type { Coverage } from "./inbox-offers.ts"
+import type { FileIdentity, OversizedLine } from "./inbox-reader.ts"
+import { type InboxScan, settledMarks } from "./inbox-scan.ts"
 import type { Liveness, LivenessProbe } from "./liveness.ts"
 import { classifyLiveness } from "./liveness.ts"
 import type { PresenceRecord, SelfPhase } from "./presence.ts"
 import { renderFooter } from "./render.ts"
 import { buildRoster, mergePresence, type RosterCounts, rosterCounts } from "./roster.ts"
-import { sanitizePeerLine } from "./sanitize.ts"
+import { finishWake, planWake, type WakeState } from "./wake-policy.ts"
 
 /** The mutable bits a session reports about itself each beat. */
 export interface SelfState {
@@ -88,13 +91,19 @@ export interface BeatDeps {
   readonly publish: (rec: PresenceRecord) => void
   /** Read all presence records (own feed + adapted sub-agents feed, merged by caller). */
   readonly readAllPresence: () => PresenceRecord[]
-  /** Read my inbox envelopes. */
-  readonly readMyInbox: () => Envelope[]
   /** Read my cursor. */
   readonly readMyCursor: () => Cursor
-  /** Persist my cursor after advancing `woken`. */
-  readonly writeMyCursor: (c: Cursor) => void
-  /** Fire-and-forget prompt injection (the wake channel). */
+  /** Read the next bounded part of my inbox, from the position in my cursor. */
+  readonly scanMyInbox: (cursor: Cursor) => InboxScan
+  /** Set my cursor back to zero, because the inbox file is a different one. */
+  readonly resetMyCursor: (identity: FileIdentity) => void
+  /** Persist my cursor after advancing `woken` and the scan position. */
+  readonly writeMyCursor: (marks: CursorMarks) => void
+  /** Pending mail and the wait, kept in memory from beat to beat. A beat changes it. */
+  readonly wakeState: WakeState
+  /** The mail that waits for an answer of the model. Called after the scan. Absent: none. */
+  readonly mailInFlight?: () => Coverage | undefined
+  /** Prompt injection (the wake channel). It must throw when nothing can receive it. */
   readonly emit: (channel: string, payload: unknown) => void
 }
 
@@ -102,24 +111,12 @@ export interface BeatDeps {
 export interface BeatResult {
   readonly footer: string | null
   readonly counts: RosterCounts
+  /** Messages that this beat announced for the first time. 0 when it sent no wake. */
   readonly woke: number
-  /** Fresh messages that triggered a wake (for TUI notification). Empty when no new messages. */
+  /** New messages of this beat, for the user notice, also when their wake must wait. */
   readonly fresh: readonly Envelope[]
-}
-
-/** A short, human nudge injected when messages arrive while idle. */
-export function wakeMessage(fresh: readonly Envelope[]): string {
-  const interrupts = fresh.filter((e) => e.kind === "interrupt")
-  const froms = [...new Set(fresh.map((e) => e.from.short))]
-  const parts: string[] = [`${fresh.length} message(s)`]
-  if (interrupts.length > 0) parts.push(`${interrupts.length} interrupt(s)`)
-  const lead = `intercom: ${parts.join(", ")} from ${froms.join(", ")}`
-  // First message body, clipped + sanitized, as a hint. The body is
-  // peer-controlled and this string becomes a `prompt.inject` user turn, so it
-  // must not be able to forge `<ma::...>` framing.
-  const first = fresh[fresh.length - 1]
-  const hint = first ? ` Latest: "${sanitizePeerLine(first.body).slice(0, 140)}"` : ""
-  return `${lead}.${hint} The full message(s) are in the intercom-inbox attachment on this turn. Reply with IntercomSend if you need to.`
+  /** Malformed long lines that this beat finished skipping. Each one is reported once. */
+  readonly oversized: readonly OversizedLine[]
 }
 
 /**
@@ -140,26 +137,36 @@ export function runBeat(deps: BeatDeps): BeatResult {
   // 2. Drain the wake channel (all message kinds wake the peer).
   let woke = 0
   let fresh: readonly Envelope[] = []
+  let oversized: readonly OversizedLine[] = []
   try {
-    const inbox = deps.readMyInbox()
-    const cursor = deps.readMyCursor()
-    fresh = inbox.slice(Math.min(cursor.woken, inbox.length))
-    // All fresh messages wake — there is no passive "note" kind.
-    if (fresh.length > 0) {
-      // `emit` is best-effort and may be a no-op when the host wired no bus. If
-      // it throws, we DON'T advance `woken`, so the next beat retries the wake.
+    const stored = deps.readMyCursor()
+    const scan = deps.scanMyInbox(stored)
+    if (scan.reset) deps.resetMyCursor(scan.reset)
+    const plan = planWake(deps.wakeState, stored, scan, deps.nowMs, deps.mailInFlight?.())
+    fresh = plan.arrived.map((item) => item.env)
+    oversized = plan.oversized
+    if (plan.text !== null) {
+      // If `emit` throws, `woken` does not advance, so the next beat retries.
+      let sent = false
       try {
-        deps.emit("prompt.inject", { text: wakeMessage(fresh), source: "intercom" })
-        woke = fresh.length
+        deps.emit("prompt.inject", {
+          text: plan.text,
+          source: "intercom",
+          coalesceKey: "intercom-wake",
+        })
+        sent = true
+        woke = plan.count
       } catch {
-        // emit failed — hold the cursor so it retries next tick
+        // The wake stays pending.
       }
+      finishWake(deps.wakeState, plan, sent, deps.nowMs)
     }
-    // Advance `woken` only as far as we've actually handled. When the wake emit
-    // failed, woke stays 0 and the cursor stays put for the next beat.
-    if (fresh.length > 0 && woke > 0) {
-      deps.writeMyCursor({ ...cursor, woken: inbox.length })
-    }
+    // The scan position always moves. `woken` moves only when no scanned mail
+    // still needs a wake, so that a restart can find the mail that does. Mail in
+    // flight with no wake can still need one.
+    const settled = woke === plan.count && !plan.held
+    const marks = settled ? settledMarks(scan, scan.reset ? 0 : stored.woken) : scan.marks
+    if (marks) deps.writeMyCursor(marks)
   } catch {
     // ignore — wake is best-effort
   }
@@ -172,7 +179,7 @@ export function runBeat(deps: BeatDeps): BeatResult {
     selfSid: deps.self.sid,
   })
   const counts = rosterCounts(rows)
-  return { footer: renderFooter(counts, deps.sessionTitle), counts, woke, fresh: fresh ?? [] }
+  return { footer: renderFooter(counts, deps.sessionTitle), counts, woke, fresh, oversized }
 }
 
 export type { Liveness }

@@ -168,6 +168,17 @@ export function coerceEnvelope(o: unknown): Envelope | null {
   }
 }
 
+/** Parse one inbox line. Null for a blank, torn or invalid line. */
+export function parseEnvelopeLine(line: string): Envelope | null {
+  const t = line.trim()
+  if (!t) return null
+  try {
+    return coerceEnvelope(JSON.parse(t))
+  } catch {
+    return null
+  }
+}
+
 /**
  * Parse an inbox JSONL blob into envelopes, tolerating blank lines, a torn
  * last line, and junk. Order preserved (append order == roughly time order).
@@ -175,14 +186,8 @@ export function coerceEnvelope(o: unknown): Envelope | null {
 export function parseInbox(text: string): Envelope[] {
   const out: Envelope[] = []
   for (const line of text.split("\n")) {
-    const t = line.trim()
-    if (!t) continue
-    try {
-      const env = coerceEnvelope(JSON.parse(t))
-      if (env) out.push(env)
-    } catch {
-      // skip torn/corrupt line
-    }
+    const env = parseEnvelopeLine(line)
+    if (env) out.push(env)
   }
   return out
 }

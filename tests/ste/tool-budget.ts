@@ -128,7 +128,7 @@ export const TOOL_WORDS: Readonly<Record<string, number>> = {
   FilesStats: 62,
   Glob: 119,
   Grep: 168,
-  IntercomInbox: 88,
+  IntercomInbox: 73,
   IntercomPeers: 139,
   IntercomSend: 198,
   LockStatus: 215,

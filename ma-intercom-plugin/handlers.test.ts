@@ -6,9 +6,23 @@
  * @module handlers.test
  */
 
-import { mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { hostname, tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
@@ -20,10 +34,13 @@ import inboxHandler from "./handlers/inbox.ts"
 import makeInboxAttachment, { InboxAttachment } from "./handlers/inbox_attachment.ts"
 import peersHandler from "./handlers/peers.ts"
 import sendHandler from "./handlers/send.ts"
+import { ATTACHMENT_MAX_BYTES } from "./lib/attachment-body.ts"
 import { advanceCursor, readCursor } from "./lib/cursors.ts"
-import { buildEnvelope, type EnvelopeFrom } from "./lib/envelope.ts"
+import { buildEnvelope, type EnvelopeFrom, parseInbox, serializeEnvelope } from "./lib/envelope.ts"
 import type { AgentContext, TUIContext } from "./lib/host-types.ts"
 import { appendEnvelope } from "./lib/inbox.ts"
+import type { InboxIo } from "./lib/inbox-reader.ts"
+import { scanInbox } from "./lib/inbox-scan.ts"
 import { cursorPath, inboxPath, presencePath } from "./lib/paths.ts"
 import { type PresenceRecord, writePresence } from "./lib/presence.ts"
 
@@ -180,7 +197,7 @@ describe("InboxAttachment", () => {
     )
     advanceCursor(path, { read: 1, woken: 2 })
     att.onDelivery(block, "answered")
-    expect(readCursor(path)).toEqual({ seen: 1, read: 1, woken: 2 })
+    expect(readCursor(path)).toMatchObject({ seen: 1, read: 1, woken: 2 })
     const next = att.toAttachment()
     expect(next?.text).toContain("next body")
     expect(next?.text).not.toContain("ping body")
@@ -212,6 +229,10 @@ describe("InboxAttachment", () => {
       if (!block) throw new Error("Missing current block")
       expect(readCursor(path).seen).toBe(2)
       current.onDelivery(block, "answered")
+      // A new producer knows only the position. The scan of the beat sets the count.
+      expect(readCursor(path).pos?.seenEnd).toBe(statSync(inboxPath(sid, env)).size)
+      const { marks } = scanInbox(inboxPath(sid, env), readCursor(path))
+      if (marks) advanceCursor(path, marks)
       expect(readCursor(path).seen).toBe(3)
     } finally {
       if (previous === undefined) delete process.env.MINIMAL_AGENT_HOME
@@ -230,7 +251,7 @@ describe("InboxAttachment", () => {
     if (!replay) throw new Error("Missing replay")
     expect(replay.text).toMatch(/first body.*second body/s)
     att.onDelivery(first, "answered")
-    expect(readCursor(cursorPath(sid, env))).toEqual({ seen: 0, read: 0, woken: 0 })
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 0, read: 0, woken: 0 })
     expect(att.toAttachment()).toBeNull()
     att.onDelivery(replay, "answered")
     expect(att.toAttachment()).toBeNull()
@@ -258,14 +279,14 @@ describe("InboxAttachment", () => {
       expect(replay.text).toMatch(/pending body.*last body/s)
       expect(replay.text).not.toContain("next body")
       att.onDelivery(replay, "answered")
-      expect(readCursor(cursorPath(sid, env))).toEqual({ seen: 3, read: 0, woken: 0 })
+      expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 3, read: 0, woken: 0 })
       expect(att.toAttachment()).toBeNull()
     })
   }
 
-  it("includes intervening confirmed positions in the recent retrieval limit", () => {
+  it("offers a discarded large message again, with the way to read all of it", () => {
     const att = new InboxAttachment(sid, env, sb)
-    send("x".repeat(70_000))
+    const large = send("x".repeat(70_000))
     const first = att.toAttachment()
     if (!first) throw new Error("Missing first block")
     send("already answered")
@@ -273,7 +294,11 @@ describe("InboxAttachment", () => {
     if (!second) throw new Error("Missing second block")
     att.onDelivery(first, "discarded")
     att.onDelivery(second, "answered")
-    expect(att.toAttachment()?.text).toContain('scope "recent" and limit 2')
+    const replay = att.toAttachment()?.text ?? ""
+    expect(replay).toContain(`id=${large}`)
+    expect(replay).toContain("[excerpt]")
+    expect(replay).toContain("call IntercomInbox with this id")
+    expect(replay).not.toContain("already answered")
   })
 
   it("treats stat errors as unavailable on offer and acknowledgement", () => {
@@ -326,14 +351,14 @@ describe("InboxAttachment", () => {
     expect(Buffer.byteLength(batch.text)).toBeLessThanOrEqual(65_536)
     expect(batch.text).toContain("mail-50")
     expect(batch.text).toContain(oldest)
-    expect(batch.text).toContain("Increase the limit")
+    expect(batch.text).toContain("[summary] 1 more message is not shown here")
     send("after render")
     att.onDelivery(batch, "answered")
-    expect(readCursor(cursorPath(sid, env))).toEqual({ seen: 53, read: 0, woken: 0 })
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 53, read: 0, woken: 0 })
     expect(att.toAttachment()?.text).toContain("after render")
   })
 
-  it("retrieves omitted and oversized mail by increasing the recent limit after an append", async () => {
+  it("retrieves omitted and oversized mail with the calls that the block names, after an append", async () => {
     const att = new InboxAttachment(sid, env, sb)
     const first = send("oldest body")
     const largeBody = "界".repeat(30_000)
@@ -341,31 +366,34 @@ describe("InboxAttachment", () => {
     for (let i = 0; i < 49; i++) send(`later-${i}`)
     const batch = att.toAttachment()
     if (!batch) throw new Error("Missing batch")
-    expect(batch.text).toContain(`First id=${first}`)
-    expect(batch.text).toContain(`id=${large} (body omitted)`)
+    expect(batch.text).toContain(`start with IntercomInbox id "${first}"`)
+    expect(batch.text).toContain(`then call it with after "${first}"`)
+    expect(batch.text).toContain(`id=${large}`)
     expect(batch.text).not.toContain("oldest body")
-    expect(batch.text).not.toContain("界")
-    const limit = Number(/scope "recent" and limit (\d+)/.exec(batch.text)?.[1])
-    expect(limit).toBe(51)
+    expect(batch.text).not.toContain(largeBody)
     send("new arrival")
     att.onDelivery(batch, "answered")
 
-    async function recent(count: number) {
-      const input = { scope: "recent", limit: count, format: "json" }
-      const result = await inboxHandler(toolCtx(sid, process.pid, "IntercomInbox", input))
+    async function read(input: Record<string, unknown>) {
+      const call = toolCtx(sid, process.pid, "IntercomInbox", { ...input, format: "json" })
+      const result = await inboxHandler(call)
       if (result.kind !== "tool_result" || result.is_error) throw new Error("Inbox read failed")
-      return JSON.parse(result.content) as { id: string; body: string }[]
+      return JSON.parse(result.content)
     }
 
-    const initial = await recent(limit)
-    expect(initial[0]?.id).toBe(large)
-    expect(initial[0]?.body === largeBody).toBe(true)
-    const expanded = await recent(limit + 1)
-    expect(expanded[0]?.id).toBe(first)
-    expect(expanded[0]?.body).toBe("oldest body")
-    expect(expanded[1]?.id).toBe(large)
-    expect(expanded.at(-1)?.body).toBe("new arrival")
-    expect(readCursor(cursorPath(sid, env))).toEqual({ seen: 51, read: 52, woken: 0 })
+    expect(await read({ id: first })).toMatchObject({ id: first, body: "oldest body" })
+    const page = (await read({ after: first })) as { id: string }[]
+    expect(page[0]?.id).toBe(large)
+    let body = ""
+    for (let part = 1, parts = 1; part <= parts; part += 1) {
+      const piece = (await read({ id: large, part })) as { body: string; parts: number }
+      parts = piece.parts
+      body += piece.body
+    }
+    expect(body === largeBody).toBe(true)
+    const recent = (await read({ scope: "recent" })) as { body: string }[]
+    expect(recent.at(-1)?.body).toBe("new arrival")
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 51, read: 0, woken: 0 })
     expect(att.toAttachment()?.text).toContain("new arrival")
   })
 
@@ -379,5 +407,270 @@ describe("InboxAttachment", () => {
     expect(new InboxAttachment(sid, env).toAttachment()).toBeNull()
     // Not marked seen: a session with a codec still gets the message.
     expect(new InboxAttachment(sid, env, sb).toAttachment()?.text).toContain("kept body")
+  })
+
+  /** One turn that the model answers: the offer and its receipt. */
+  function turn(att: InboxAttachment): { text: string } | null {
+    const block = att.toAttachment()
+    if (block) att.onDelivery(block, "answered")
+    return block
+  }
+
+  /** Write `count` messages at once and return the path of the inbox. */
+  function fill(sid: string, count: number, body = "small"): string {
+    const path = inboxPath(sid, env)
+    const lines = Array.from({ length: count }, (_, n) =>
+      serializeEnvelope(
+        buildEnvelope({ from: FROM, to: sid, scope: sid, kind: "message", body: `${body} ${n}.` }),
+      ),
+    )
+    mkdirSync(dirname(path), { recursive: true })
+    appendFileSync(path, lines.join(""))
+    return path
+  }
+
+  function storeCursor(sid: string, cursor: Record<string, unknown>): void {
+    const path = cursorPath(sid, env)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(cursor))
+  }
+
+  /** The real file access, with a count of the bytes that it gives. */
+  function countingIo(): { io: InboxIo; total: () => number } {
+    let total = 0
+    const io: InboxIo = {
+      stat(path) {
+        const st = statSync(path, { bigint: true, throwIfNoEntry: false })
+        return st ? { size: Number(st.size), dev: String(st.dev), ino: String(st.ino) } : null
+      },
+      read(path, position, length) {
+        const fd = openSync(path, "r")
+        try {
+          const buffer = new Uint8Array(length)
+          const count = readSync(fd, buffer, 0, length, position)
+          total += count
+          return buffer.subarray(0, count)
+        } finally {
+          closeSync(fd)
+        }
+      },
+    }
+    return { io, total: () => total }
+  }
+
+  it("stores the exact count and the byte position, and no read or woken mark", () => {
+    const sid = "me-4"
+    const path = fill(sid, 3)
+    expect(turn(new InboxAttachment(sid, env, sb))?.text).toContain('count="3"')
+    const cursor = readCursor(cursorPath(sid, env))
+    expect(cursor).toMatchObject({ seen: 3, read: 0, woken: 0 })
+    expect(cursor.pos?.seenEnd).toBe(statSync(path).size)
+  })
+
+  it("leaves a partial last line for the turn after it is complete", () => {
+    const sid = "me-5"
+    const path = fill(sid, 1)
+    const size = statSync(path).size
+    const line = serializeEnvelope(
+      buildEnvelope({ from: FROM, to: sid, scope: sid, kind: "message", body: "late" }),
+    )
+    appendFileSync(path, line.slice(0, 40))
+    const att = new InboxAttachment(sid, env, sb)
+    expect(turn(att)?.text).toContain('count="1"')
+    expect(readCursor(cursorPath(sid, env)).pos?.seenEnd).toBe(size)
+    expect(turn(att)).toBeNull()
+    appendFileSync(path, line.slice(40))
+    expect(turn(att)?.text).toContain("    late")
+  })
+
+  it("settles a backlog in one turn, with an exact summary", () => {
+    const sid = "me-6"
+    fill(sid, 300)
+    const att = new InboxAttachment(sid, env, sb)
+    const text = turn(att)?.text ?? ""
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(ATTACHMENT_MAX_BYTES)
+    expect(text).toContain("[summary] 250 more messages are not shown here")
+    expect(readCursor(cursorPath(sid, env)).seen).toBe(300)
+    expect(turn(att)).toBeNull()
+  })
+
+  it("uses the count of an old cursor file", () => {
+    const sid = "me-7"
+    fill(sid, 5)
+    storeCursor(sid, { seen: 3, woken: 5, read: 1 })
+    const text = turn(new InboxAttachment(sid, env, sb))?.text ?? ""
+    expect(text).toContain('count="2"')
+    expect(text).toContain("small 3.")
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 5, woken: 5, read: 1 })
+  })
+
+  it("reads at most one window of a large file, and says that the rest is not known", () => {
+    const sid = "me-8"
+    const path = fill(sid, 400)
+    const windowBytes = 20_000
+    expect(statSync(path).size).toBeGreaterThan(windowBytes * 3)
+    storeCursor(sid, { seen: 2, woken: 0, read: 0 })
+    const { io, total } = countingIo()
+    const att = new InboxAttachment(sid, env, sb, { windowBytes, io })
+
+    const text = turn(att)?.text ?? ""
+    expect(text).toContain("small 399.")
+    expect(text).toContain("Its count is not known")
+    expect(text).toContain("can contain interrupts")
+    expect(total()).toBeLessThanOrEqual(windowBytes)
+
+    // The count is not known, so only the position moves.
+    const cursor = readCursor(cursorPath(sid, env))
+    expect(cursor).toMatchObject({ seen: 2, woken: 0, read: 0 })
+    expect(cursor.pos?.seenEnd).toBe(statSync(path).size)
+
+    const before = total()
+    expect(turn(att)).toBeNull()
+    expect(total() - before).toBeLessThanOrEqual(2)
+
+    fill(sid, 1, "next")
+    const next = turn(att)?.text ?? ""
+    expect(next).toContain('count="1"')
+    expect(next).toContain("next 0.")
+    expect(next).not.toContain("[summary]")
+  })
+
+  it("gives an exact count for a large file that the beat scanned", () => {
+    const sid = "me-9"
+    const path = fill(sid, 400)
+    const { io } = countingIo()
+    const st = io.stat(path)
+    const pos = { v: 1, dev: st?.dev, ino: st?.ino, scanEnd: st?.size, scanCount: 400 }
+    storeCursor(sid, { seen: 100, woken: 400, read: 0, pos })
+    const att = new InboxAttachment(sid, env, sb, { windowBytes: 20_000, io })
+    expect(turn(att)?.text).toContain("[summary] 250 more messages are not shown here")
+    expect(readCursor(cursorPath(sid, env)).seen).toBe(400)
+  })
+
+  /** The id of the message at `index` in the inbox file. */
+  function idAt(path: string, index: number): string {
+    return parseInbox(readFileSync(path, "utf-8"))[index]?.id ?? "absent"
+  }
+
+  it("names the first omitted message, not an old one, when the tool was never used", () => {
+    const sid = "me-14"
+    const path = fill(sid, 1000)
+    storeCursor(sid, { seen: 1000, woken: 1000, read: 0 })
+    fill(sid, 120, "backlog")
+    const text = turn(new InboxAttachment(sid, env, sb))?.text ?? ""
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(ATTACHMENT_MAX_BYTES)
+    expect(text).toContain("[summary] 70 more messages are not shown here")
+    expect(text).toContain(`IntercomInbox id "${idAt(path, 1000)}"`)
+    expect(text).not.toContain('scope "unread"')
+  })
+
+  it("finds the first omitted message of a part that was not scanned, within one window", () => {
+    const sid = "me-15"
+    const path = fill(sid, 100)
+    const { io, total } = countingIo()
+    const st = io.stat(path)
+    const pos = { v: 1, dev: st?.dev, ino: st?.ino, scanEnd: 0, scanCount: 0, seenEnd: st?.size }
+    storeCursor(sid, { seen: 0, woken: 0, read: 0, pos })
+    fill(sid, 400, "backlog")
+    const windowBytes = 20_000
+    const att = new InboxAttachment(sid, env, sb, { windowBytes, io })
+    const text = turn(att)?.text ?? ""
+    expect(text).toContain("Its count is not known")
+    expect(text).toContain("backlog 399.")
+    expect(text).toContain(`IntercomInbox id "${idAt(path, 100)}"`)
+    expect(total()).toBeGreaterThan(windowBytes / 2)
+    expect(total()).toBeLessThanOrEqual(windowBytes)
+  })
+
+  it("names no start when the first omitted message does not fit in the small read", () => {
+    const sid = "me-16"
+    fill(sid, 1, "x".repeat(6000))
+    fill(sid, 400)
+    const { io, total } = countingIo()
+    const att = new InboxAttachment(sid, env, sb, { windowBytes: 20_000, io })
+    const text = turn(att)?.text ?? ""
+    expect(text).toContain('IntercomInbox with scope "unread"')
+    expect(text).toContain("oldest message that this tool has not returned yet")
+    expect(text).not.toContain("IntercomInbox id")
+    expect(total()).toBeLessThanOrEqual(20_000)
+  })
+
+  it("starts again when the inbox file was replaced", () => {
+    const sid = "me-10"
+    const path = fill(sid, 5)
+    const att = new InboxAttachment(sid, env, sb)
+    turn(att)
+    rmSync(path)
+    fill(sid, 1, "new file")
+    expect(turn(att)?.text).toContain("new file 0.")
+    expect(readCursor(cursorPath(sid, env)).seen).toBe(1)
+    expect(turn(att)).toBeNull()
+  })
+
+  it("finds the mail after a long line that the beat skips", () => {
+    const sid = "me-12"
+    const path = fill(sid, 2)
+    const lineStart = statSync(path).size
+    appendFileSync(path, "x".repeat(3000))
+    const { io } = countingIo()
+    const st = io.stat(path)
+    const scan = { scanEnd: lineStart + 2000, scanCount: 2, skipFrom: lineStart }
+    storeCursor(sid, {
+      seen: 2,
+      woken: 2,
+      read: 1,
+      pos: { v: 1, dev: st?.dev, ino: st?.ino, ...scan },
+    })
+    appendFileSync(path, "\n")
+    fill(sid, 1, "after")
+    const text = turn(new InboxAttachment(sid, env, sb))?.text ?? ""
+    expect(text).toContain('count="1"')
+    expect(text).toContain("after 0.")
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 3, woken: 2, read: 1 })
+  })
+
+  it("shows the complete mail before a very long last line one time", () => {
+    const sid = "me-13"
+    const path = fill(sid, 2)
+    const size = statSync(path).size
+    appendFileSync(path, "x".repeat(20_000))
+    const { io, total } = countingIo()
+    const att = new InboxAttachment(sid, env, sb, { windowBytes: 8000, io })
+    expect(turn(att)?.text).toContain("small 1.")
+    expect(total()).toBeLessThanOrEqual(8000)
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 2, pos: { seenEnd: size } })
+    expect(turn(att)).toBeNull()
+  })
+
+  it("gives nothing when only a very long last line with no newline is unseen", () => {
+    const sid = "me-17"
+    const path = fill(sid, 3)
+    const att = new InboxAttachment(sid, env, sb, { windowBytes: 1000 })
+    for (let i = 0; i < 3; i += 1) turn(att)
+    appendFileSync(path, "x".repeat(5000))
+    expect(turn(att)).toBeNull()
+  })
+
+  it("summarizes one time the mail that only the beat found before a very long last line", () => {
+    const sid = "me-18"
+    const path = fill(sid, 2, "y".repeat(2000))
+    const lineStart = statSync(path).size
+    appendFileSync(path, "x".repeat(20_000))
+    const { io } = countingIo()
+    const st = io.stat(path)
+    const scan = { scanEnd: lineStart + 2000, scanCount: 2, skipFrom: lineStart }
+    const pos = { v: 1, dev: st?.dev, ino: st?.ino, ...scan, seenEnd: 0 }
+    storeCursor(sid, { seen: 0, woken: 2, read: 0, pos })
+    const att = new InboxAttachment(sid, env, sb, { windowBytes: 8000, io })
+    expect(turn(att)?.text).toContain("[summary] 2 more messages are not shown here")
+    expect(readCursor(cursorPath(sid, env))).toMatchObject({ seen: 2, pos: { seenEnd: lineStart } })
+    expect(turn(att)).toBeNull()
+  })
+
+  it("moves no mark with no codec", () => {
+    const sid = "me-11"
+    fill(sid, 60)
+    expect(new InboxAttachment(sid, env, NO_SIDEBAND).toAttachment()).toBeNull()
+    expect(existsSync(cursorPath(sid, env))).toBe(false)
   })
 })

@@ -69,7 +69,7 @@ The roster is not a file. Each reader derives it from the presence files (`lib/t
 │   │   ├── <sid>.jsonl                mailbox, one envelope per line
 │   │   └── <sid>.jsonl.appendlock     short-lived lock of a sender
 │   ├── cursors/
-│   │   └── <sid>.json                 {seen, woken, read}
+│   │   └── <sid>.json                 {seen, woken, read, pos?}
 │   └── self/
 │       └── <sid>.json                 {phase, activity, startedAt, gone?}
 ├── machine-id                     id of this computer
@@ -87,7 +87,7 @@ The roster is not a file. Each reader derives it from the presence files (`lib/t
 | `intercom/presence/<sid>.json`                                    | One JSON object and a newline              | Owner, each beat  | Temp file, then `rename` (`lib/presence.ts:312-317`)         |
 | `intercom/inbox/<sid>.jsonl`                                      | JSONL, one envelope for each line          | Each sender       | `appendFileSync` under a lock (`lib/inbox.ts:160-165`)       |
 | `intercom/inbox/<sid>.jsonl.appendlock`                           | Marker `pid\nms\n`, not parsed             | Sender            | `open` with flag `wx` (`lib/inbox.ts:41,73-82`)              |
-| `intercom/cursors/<sid>.json`                                     | JSON `{seen, woken, read}`                 | Owner             | Temp file, then `rename`, max-merge (`lib/cursors.ts:53-85`) |
+| `intercom/cursors/<sid>.json`                                     | JSON `{seen, woken, read, pos?}`           | Owner             | Temp file, then `rename`, max-merge (`lib/cursors.ts:53-85`) |
 | `intercom/self/<sid>.json`                                        | JSON `{phase, activity, startedAt, gone?}` | Owner             | Temp file, then `rename` (`lib/selfstate.ts:67-72`)          |
 | `machine-id`                                                      | Plain text id and a newline                | First session     | Temp file, then `rename` (`lib/machine-id.ts:73-78`)         |
 | `sessions/<sid>.jsonl`                                            | Core transcript                            | Core              | Intercom reads only the mtime (`lib/paths.ts:88-90`)         |
@@ -104,11 +104,19 @@ The manifest declares `Peers`, `Send` and `Inbox` (`manifest.json:22,70,110`).
 The manifest description and the wake text name them with the `Intercom` prefix (`manifest.json:5`, `lib/beat.ts:111-123`).
 With no session id, each tool returns "Intercom is inactive" (`lib/identity.ts:121-122`, `handlers/send.ts:24-30`).
 
-| Tool            | Parameters                                                                                        | Limits                                                                                                                                                                  | Result                                                                                                                               |
-| --------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `IntercomPeers` | `action` (`list` or `inspect`), `peer`, `include[]`, `liveOnly`, `format` (`manifest.json:27-52`) | `inspect` shows tasks, activity and jobs by default (`handlers/peers.ts:38`). Transcript: 12 rows of 200 chars. Activity: 6 rows of 90 chars (`lib/service.ts:452-456`) | Roster text, or JSON `{peers, counts}` (`handlers/peers.ts:63-88`)                                                                   |
-| `IntercomSend`  | `to` and `body` (necessary), `kind` (`message` or `interrupt`), `replyTo` (`manifest.json:75-93`) | The body is cut at 256_000 chars, then a `[truncated N chars]` mark (`lib/envelope.ts:78,115-118`)                                                                      | `Delivered <kind> to N session(s): ... (envelope <id>)`, or `Not delivered (...)` (`handlers/send.ts:63-104`)                        |
-| `IntercomInbox` | `scope` (`unread` or `recent`), `limit`, `format` (`manifest.json:115-128`)                       | `limit` default is 20 (`handlers/inbox.ts:38`)                                                                                                                          | One header line for each message, then the body with a 4-space indent, or `No unread intercom messages.` (`handlers/inbox.ts:53-85`) |
+| Tool            | Parameters                                                                                        | Limits                                                                                                                                                                  | Result                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `IntercomPeers` | `action` (`list` or `inspect`), `peer`, `include[]`, `liveOnly`, `format` (`manifest.json:27-52`) | `inspect` shows tasks, activity and jobs by default (`handlers/peers.ts:38`). Transcript: 12 rows of 200 chars. Activity: 6 rows of 90 chars (`lib/service.ts:452-456`) | Roster text, or JSON `{peers, counts}` (`handlers/peers.ts:63-88`)                                            |
+| `IntercomSend`  | `to` and `body` (necessary), `kind` (`message` or `interrupt`), `replyTo` (`manifest.json:75-93`) | The body is cut at 256_000 chars, then a `[truncated N chars]` mark (`lib/envelope.ts:78,115-118`)                                                                      | `Delivered <kind> to N session(s): ... (envelope <id>)`, or `Not delivered (...)` (`handlers/send.ts:63-104`) |
+| `IntercomInbox` | `scope`, `limit`, `format`, `id`, `part`, `after`                                                 | `limit` defaults to 20. Byte, line and line length limits also apply.                                                                                                   | A page of messages or one part of a message (`handlers/inbox.ts`, `lib/inbox-tool.ts`)                        |
+
+### Read omitted mail
+
+1. Use `scope: "unread"` for the next manual page, earliest first. Only this mode advances `read`. An excerpt counts as a displayed entry.
+2. Use `scope: "recent"` for a preview of the newest complete records. This no longer marks older mail as read.
+3. Use `id` for a single message. Set `part` to a number starting at 1. For the original body, parse each `format: "json"` result and concatenate the `body` strings in sequence through `parts`. Text output escapes peer markup.
+4. Use `after` with the last message id to page forward. Both `id` and `after` also accept the `position` from a list. Use it for a duplicate or clipped id. Positions apply only to the current inbox file. Lookups by id scan bounded windows from the start and can take time on a large file.
+5. The automatic delivery position is independent of manual reads. If an attachment summarizes earlier mail, use the first omitted id when available. Otherwise manual reads can start before the omitted range.
 
 ## How a message moves
 
@@ -162,10 +170,10 @@ The number on an arrow is the number of the step in the list below.
 1. Model A calls `IntercomSend {to, body, kind}`. The handler validates `to`, `body` and `kind` (`handlers/send.ts:32-52`).
 2. The handler reads `intercom/presence/*.json`, classifies each peer, and resolves `to` to one or more reachable sids (`lib/service.ts:296-343`). Reachable means `online` or `stale` (`lib/liveness.ts:245-247`).
 3. The handler builds one envelope for each recipient and appends one line to `intercom/inbox/<toSid>.jsonl` under the lock (`lib/service.ts:354-364`, `lib/transport.ts:138-140`). It returns `Delivered ... (envelope <id>)`. The sender sends no signal.
-4. Each 5 s, the beat slot of session B writes its presence, reads its full inbox, and takes the lines after `woken` (`lib/beat.ts:144-146`).
-5. If there are new lines, the beat emits `prompt.inject` with `{text, source: "intercom"}` and one `notification.emit` for each message. Then it sets `woken` (`lib/beat.ts:147-162`, `handlers/beat.ts:112-120`).
-6. The CLI host queues the text as a submit with the source `inject`, and starts a turn when the session is idle (`minimal-agent-cli/src/repl-prompt-inject.ts:36-49`). The web server ignores the inject (`minimal-agent-web/server/src/backend/runtime-backend.ts:217-232,631-637`).
-7. At the start of the run, the attachment reads the inbox from `seen`, sanitizes the text, renders the `intercom-inbox` block, and sets `seen` (`handlers/inbox_attachment.ts:47-74`).
+4. The beat writes its presence and reads a bounded window from the saved byte position (`lib/inbox-scan.ts`).
+5. The beat emits at most one notice and one wake. A wake uses `prompt.inject` with source `intercom` and `coalesceKey: "intercom-wake"`. Without consumption the wait increases from 5 to 10, 20, 40 and then 60 seconds. A new interrupt bypasses the wait (`lib/wake-policy.ts`). Mail in a block that waits for its answer starts no wake (`lib/inbox-offers.ts`).
+6. The CLI replaces a pending wake with the same key, source and turn policy. A wake already in a turn is no longer pending. The web server ignores the injection.
+7. At the start of a run the attachment renders a bounded `intercom-inbox` block. It includes at most 50 messages and 64 KiB with framing. It summarizes omitted mail and gives an excerpt for an oversized message. The original remains in the mailbox (`handlers/inbox_attachment.ts`). The host then reports `answered` or `discarded`. Only `answered` moves `seen`. Discarded mail comes again with the next turn.
 8. Model B reads the block, ignores an `id` that it saw before, and replies with `IntercomSend` if necessary.
 
 The wake text of step 5 holds the message count, the senders, and the first 140 chars of the latest body (`lib/beat.ts:111-123`).
@@ -201,15 +209,15 @@ An `interrupt` changes only the display: the `interrupt` count, the wake text an
 
 ### The three cursors
 
-A cursor counts envelopes, not bytes. Each write keeps the larger value of each field (`lib/cursors.ts:6-15,72-85`).
+The numeric fields count valid envelopes. The optional `pos` object adds the file identity, scan progress and byte offsets. Readers validate offsets before use. Counts can lag behind positions while a beat indexes an older inbox. A replaced or truncated file resets the cursor (`lib/cursors.ts`, `lib/inbox-reader.ts`).
 
-| Cursor  | Owner code                                             | Meaning                                                                                                               |
-| ------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `woken` | Beat slot (`lib/beat.ts:158-162`)                      | The number of envelopes that caused a wake prompt. If the emit throws, the value stays and the next beat tries again. |
-| `seen`  | Turn attachment (`handlers/inbox_attachment.ts:47-74`) | The number of envelopes that the attachment gave to the model.                                                        |
-| `read`  | `IntercomInbox` tool (`handlers/inbox.ts:45-50`)       | The number of envelopes that the tool showed as `unread`. The tool never changes `seen` or `woken`.                   |
+| Cursor  | Owner code                                       | Meaning                                                                           |
+| ------- | ------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `woken` | Beat (`lib/beat.ts`)                             | Mail covered by a wake or already handled. A failed emit leaves the wake pending. |
+| `seen`  | Turn attachment (`handlers/inbox_attachment.ts`) | Mail shown or summarized in an attachment that the model answered.                |
+| `read`  | Manual pages (`handlers/inbox.ts`)               | Mail returned by `unread`, independent of automatic delivery.                     |
 
-Delivery is at-least-once. A crash between the render and the cursor write shows the same messages again (`lib/inbox.ts:6-9`).
+The reports live in memory, so a restart before the answer repeats a message. The mail of a failed turn comes again after its block is discarded. On an older host with no reports, `seen` moves at once, and a failed turn can leave the mail only in the inbox. Use `IntercomInbox` to recover it.
 
 ## Presence and liveness
 
@@ -268,7 +276,7 @@ Intercom first normalizes the `to` value: it trims the text, removes a leading `
 3. Mention keys: Up and Down select. Tab completes and adds a space. Enter completes and submits. Esc closes the menu (`handlers/on_key.ts:81-118`).
 4. Mention rewrite: at `turn.willStart`, each `@token` with one match becomes an `intercom-peer` block with `name` and `sid`. Only the model sees it (`handlers/on_turn_will_start.ts:34-48`).
 5. Footer: the beat slot returns `⇆ intercom · N online · N busy · N gone · <title>`. It returns nothing when no peer is reachable and there is no title (`lib/render.ts:226-235`).
-6. Notice: one notice for each new message, with the icon `↓`, the title `Intercom` or `Intercom interrupt`, and the color magenta (`lib/render.ts:578-599`).
+6. Notice: at most one notice per beat. For several messages it shows a summary with sender names, interrupts and a preview (`lib/arrival-notice.ts`).
 
 ## Config
 
@@ -296,11 +304,7 @@ Intercom sanitizes on the reader side. The sender applies only the body limit (`
 4. Text for the terminal: `sanitizeTerminalText` removes OSC, CSI, ESC pairs, C1 introducers, and C0 controls other than tab and newline (`lib/sanitize.ts:104-120`).
 5. Path guard: `isSafeSid` checks the presence sid and the envelope `from.sid` (`lib/presence.ts:130`, `lib/envelope.ts:146`).
 
-Gaps that the code reading found:
-
-1. The envelope `ts` goes into the attachment with no sanitize step (`lib/render.ts:255`, `lib/envelope.ts:161`).
-2. The `IntercomInbox` result holds the raw body and raw JSON (`handlers/inbox.ts:66,73-78`).
-3. The block has `trust: "harness"`. There is no separate wrapper that marks peer text as not trusted (`manifest.json:234`).
+`IntercomInbox` escapes peer markup in text and uses reversible JSON escapes for angle brackets. Treat the decoded body as peer data. The attachment wrapper has `trust: "harness"`. This does not make a peer's instructions trusted.
 
 ## GC
 
@@ -322,9 +326,9 @@ The next beat of that peer writes the file again (`lib/gc.ts:25-28`).
 5. No code writes `gone`. A clean exit shows as `dead`, not as `offline` (`lib/selfstate.ts:7`, `handlers/beat.ts:79-84`).
 6. The manifest has no `hooks:prompt.inject` or `hooks:notification.emit` permission, but the beat emits both (`manifest.json:7-14`).
 7. A write after a lock timeout can tear a line. `parseInbox` drops a bad line with no error (`lib/inbox.ts:129-131`, `lib/envelope.ts:183-185`).
-8. The inbox file is never trimmed while its owner has a presence record. Each beat reads the full file (`lib/inbox.ts:168-175`).
-9. `IntercomInbox` with `unread` marks all messages as read, but shows only the last `limit` messages (`handlers/inbox.ts:45-50`).
-10. With no codec, the attachment gives nothing and `seen` stays (`handlers/inbox_attachment.ts:65-67`).
+8. The inbox file is not trimmed while its owner has a presence record. Each beat reads a bounded window. An initial scan can take several beats.
+9. `recent` reads only a bounded tail. Use `unread` for sequential access to older messages. A manual lookup by id can scan the entire file in windows.
+10. With no codec, the attachment gives nothing and `seen` stays (`handlers/inbox_attachment.ts`).
 11. `CompositeTransport` ignores a delivery error of a child, and the peer still counts as delivered (`lib/transport.ts:200-209`).
 12. GC can delete one beat of a peer that returns from a long stall. See "GC" (`lib/gc.ts:25-28`).
 

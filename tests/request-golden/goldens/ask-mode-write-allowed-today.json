@@ -1086,10 +1086,14 @@
           "name": "IntercomSend"
         },
         {
-          "description": "Read again the Intercom messages that you got. Do not use it to wait: new messages come at each turn automatically. A message can come two times. If you did the work of a message `id` before, do not do it again. The tool gives the session id, model, timestamp and body of each message, or an empty text.",
+          "description": "Read Intercom messages. Do not wait or do the same work again. For the full body, put JSON parts together in sequence.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
+              "after": {
+                "description": "Next page after this id or position. Use without `id`.",
+                "type": "string"
+              },
               "format": {
                 "description": "The default is `text`.",
                 "enum": [
@@ -1098,12 +1102,21 @@
                 ],
                 "type": "string"
               },
+              "id": {
+                "description": "One message id or position.",
+                "type": "string"
+              },
               "limit": {
                 "description": "The maximum number of messages. The default is 20.",
                 "type": "number"
               },
+              "part": {
+                "description": "With `id`, the part number (default 1).",
+                "minimum": 1,
+                "type": "integer"
+              },
               "scope": {
-                "description": "- `unread` (default): the messages after you last used this tool.\n- `recent`: the last messages.",
+                "description": "`unread` (default): read and mark the next messages. `recent`: show the last messages without a mark.",
                 "enum": [
                   "unread",
                   "recent"

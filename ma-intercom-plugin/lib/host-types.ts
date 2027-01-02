@@ -420,6 +420,11 @@ export interface TurnAttachmentContext {
 /** The producer shape the host drains once per `Agent.run` at the user-content seam. */
 export interface TurnAttachmentProducer {
   toAttachment(): AttachmentTextBlock | null
+  /**
+   * The outcome of a block that `toAttachment` returned, by object identity.
+   * The host calls it only when the context has `deliveryReceipts`.
+   */
+  onDelivery?(block: AttachmentTextBlock, outcome: "answered" | "discarded"): void
 }
 
 export type TurnAttachmentFactory = (ctx: TurnAttachmentContext) => TurnAttachmentProducer

@@ -2,9 +2,102 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
-import { advanceCursor, coerceCursor, readCursor, writeCursor, ZERO_CURSOR } from "./cursors.ts"
+import {
+  advanceCursor,
+  coerceCursor,
+  readCursor,
+  resetCursor,
+  writeCursor,
+  ZERO_CURSOR,
+} from "./cursors.ts"
+
+const ID = { dev: "1", ino: "2" }
+const POS = { v: 1 as const, ...ID, scanEnd: 100, scanCount: 2 }
+
+describe("byte positions", () => {
+  let dir: string
+  let path: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "intercom-pos-"))
+    path = join(dir, "c.json")
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it("loads valid positions and drops bad ones, with the counts intact", () => {
+    const marks = { seen: 2, woken: 2, read: 0 }
+    const good = { ...POS, skipFrom: 50, seenEnd: 50, wokenEnd: 50, readEnd: 0 }
+    expect(coerceCursor({ ...marks, pos: good })).toStrictEqual({ ...marks, pos: good })
+    const bad = [
+      null,
+      7,
+      { ...POS, v: 2 },
+      { ...POS, scanEnd: -1 },
+      { ...POS, scanEnd: 1.5 },
+      { ...POS, scanCount: "2" },
+      { ...POS, scanCount: 101 },
+      { ...POS, ino: 2 },
+      { ...POS, ino: "" },
+      { ...POS, skipFrom: 100 },
+    ]
+    for (const pos of bad) expect(coerceCursor({ ...marks, pos })).toStrictEqual(marks)
+    expect(coerceCursor({ ...marks, pos: { ...POS, seenEnd: "x" } })).toStrictEqual({
+      ...marks,
+      pos: POS,
+    })
+  })
+
+  it("keeps the maximum of each position, and the other fields", () => {
+    writeCursor(path, { seen: 1, woken: 2, read: 0, pos: { ...POS, seenEnd: 50 } })
+    advanceCursor(path, { identity: ID, seenEnd: 100 })
+    advanceCursor(path, { identity: ID, seenEnd: 40, readEnd: 60 })
+    advanceCursor(path, { seen: 2 })
+    expect(readCursor(path)).toStrictEqual({
+      seen: 2,
+      woken: 2,
+      read: 0,
+      pos: { ...POS, seenEnd: 100, readEnd: 60 },
+    })
+  })
+
+  it("replaces the scan state, and removes skipFrom when the skip is done", () => {
+    advanceCursor(path, { identity: ID, scan: { end: 90, count: 1, skipFrom: 40 } })
+    expect(readCursor(path).pos).toMatchObject({ scanEnd: 90, skipFrom: 40 })
+    advanceCursor(path, { identity: ID, scan: { end: 100, count: 2 } })
+    expect(readCursor(path).pos).toStrictEqual(POS)
+  })
+
+  it("stores a first position with its identity, and none without one", () => {
+    advanceCursor(path, { seen: 3, seenEnd: 70 })
+    expect(readCursor(path)).toStrictEqual({ seen: 3, woken: 0, read: 0 })
+    advanceCursor(path, { identity: ID, seenEnd: 70 })
+    expect(readCursor(path).pos).toStrictEqual({ ...POS, scanEnd: 0, scanCount: 0, seenEnd: 70 })
+  })
+
+  it("ignores marks for another file, and goes back only with a reset", () => {
+    const stored = { seen: 2, woken: 2, read: 2, pos: POS }
+    writeCursor(path, stored)
+    const other = { dev: "1", ino: "3" }
+    advanceCursor(path, { identity: other, seen: 9, seenEnd: 900 })
+    expect(readCursor(path)).toStrictEqual(stored)
+    resetCursor(path, other)
+    expect(readCursor(path)).toStrictEqual({
+      ...ZERO_CURSOR,
+      pos: {
+        ...POS,
+        ...other,
+        scanEnd: 0,
+        scanCount: 0,
+        seenEnd: 0,
+        wokenEnd: 0,
+        readEnd: 0,
+      },
+    })
+  })
+})
 
 describe("coerceCursor", () => {
   it("defaults to zero for junk", () => {
