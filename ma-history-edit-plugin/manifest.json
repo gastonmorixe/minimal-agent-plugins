@@ -5,6 +5,7 @@
   "description": "Select an earlier current-session prompt, revise it, and continue from a safely rewound conversation timeline.",
   "permissions": [
     "hooks:editor.key",
+    "hooks:editor.buffer.changed",
     "hooks:editor.buffer.set",
     "hooks:editor.footer.set",
     "hooks:editor.overlay.open",
@@ -14,9 +15,11 @@
     "hooks:editor.picker.set",
     "hooks:editor.picker.clear",
     "hooks:command.run",
-    "hooks:history.edit.expanded"
+    "hooks:history.edit.expanded",
+    "hooks:turn.didEnd",
+    "hooks:turn.aborted"
   ],
-  "capabilities": ["sessions:read", "sessions:write"],
+  "capabilities": ["sessions:read", "sessions:write", "models:read"],
   "headless": {
     "commands": [
       {
@@ -25,6 +28,24 @@
         "handler": {
           "type": "module",
           "path": "./handlers/cmd_history_edit.ts",
+          "export": "default"
+        }
+      },
+      {
+        "name": "rewind",
+        "summary": "Go back to an earlier prompt",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/cmd_rewind.ts",
+          "export": "default"
+        }
+      },
+      {
+        "name": "undo",
+        "summary": "Bring back the chat that the last rewind removed",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/cmd_undo.ts",
           "export": "default"
         }
       }
@@ -49,7 +70,37 @@
           "path": "./handlers/on_key.ts",
           "export": "default"
         },
-        "priority": 90
+        "priority": 90,
+        "host": true
+      },
+      {
+        "id": "on_buffer_changed",
+        "channel": "editor.buffer.changed",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_buffer_changed.ts",
+          "export": "default"
+        }
+      },
+      {
+        "id": "on_turn_end",
+        "channel": "turn.didEnd",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn.ts",
+          "export": "default"
+        },
+        "host": true
+      },
+      {
+        "id": "on_turn_aborted",
+        "channel": "turn.aborted",
+        "handler": {
+          "type": "module",
+          "path": "./handlers/on_turn.ts",
+          "export": "default"
+        },
+        "host": true
       }
     ]
   }

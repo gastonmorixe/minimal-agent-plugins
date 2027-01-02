@@ -2,80 +2,23 @@
  * The types inside the new rewind flow: the state machine, the session index
  * and the effects. The state of the old flow stays in `state.ts`.
  *
- * The first block has the shape of the core types of the `sessionsWrite`
- * capability. This plugin keeps its own structural copy, as `host-types.ts`
- * does, because the public capability types do not have them yet.
+ * The shapes of the `sessionsWrite` capability come from the plugin API.
  */
+import type {
+  RemovedChatInfo,
+  RewindResult,
+} from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
-/** What the caller saw in the session file. Core refuses the act when it changed. */
-export interface RewindExpect {
-  tailRecords: number
-  lastTs: string | null
-}
-
-/** The size of a removed part of the chat. */
-export interface RemovedCounts {
-  prompts: number
-  replies: number
-  toolCalls: number
-  firstTs: string
-  lastTs: string
-  firstNumber: number
-  lastNumber: number
-}
-
-/** The counts of a removed part, with its first and last text (200 characters maximum). */
-export interface RemovedSummary {
-  counts: RemovedCounts
-  firstText?: string
-  lastText?: string
-}
-
-/** The note for the model after the act. */
-export interface RewindNote {
-  firstRemoved: number
-  lastRemoved: number
-  filesThatStay: readonly string[]
-  text?: string
-}
-
-/** One removed chat that an undo can bring back. */
-export interface RemovedChatInfo extends RemovedCounts {
-  removedChatId: string
-  by: "rewind" | "undo"
-  at: string
-  firstText?: string
-  lastText?: string
-  bytes?: number
-  backupSid: string
-  backupOfSid: string
-  /** True when the 7 count fields are empty, because nobody counted. */
-  noCounts?: true
-}
-
-export type RewindFailureCode =
-  | "busy"
-  | "compacting"
-  | "changed"
-  | "target_not_found"
-  | "save_failed"
-  | "write_failed"
-  | "locked"
-  | "handler_unavailable"
-  | "copy_missing"
-  | "not_found"
-  | "invalid_input"
-
-export interface RewindFailure {
-  ok: false
-  code: RewindFailureCode
-  message: string
-  now?: RewindExpect
-}
-
-export type RewindResult =
-  | { ok: true; removedChatId: string; removedRecords: number; liveCut: boolean }
-  | RewindFailure
+export type {
+  RemovedChatInfo,
+  RemovedCounts,
+  RemovedSummary,
+  RewindExpect,
+  RewindFailure,
+  RewindFailureCode,
+  RewindNote,
+  RewindResult,
+} from "@minimal-agent/core/plugin-api/types/host-capabilities"
 
 /** The error that the title row shows. `gone` turns `Enter` off. */
 export type CommitError = "changed" | "gone" | "save" | "busy"
@@ -180,6 +123,8 @@ export interface Facts {
   queued: number
   columns: number
   rows: number
+  /** The names of the registered commands. Absent when the host did not give them. */
+  commands?: readonly string[]
 }
 
 /** One user record of the session. */

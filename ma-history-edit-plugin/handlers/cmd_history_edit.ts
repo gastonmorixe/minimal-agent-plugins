@@ -1,3 +1,4 @@
+import { flowOn, onCommand } from "../lib/flow.ts"
 import type { CommandContext } from "../lib/host-types.ts"
 import { close, OWNER, openPicker, paintEditing, paintPicker } from "../lib/runtime.ts"
 import {
@@ -126,6 +127,7 @@ async function discover(
 
 /** Accept only the request issued by the current modal, or a new direct open. */
 export default async function cmdHistoryEdit(ctx: CommandContext): Promise<Result> {
+  if (flowOn(ctx)) return onCommand(ctx, "history-edit")
   const action = ctx.argv.trim()
   const send = action.match(/^commit\s+(\d+)$/)
   if (send) return commit(ctx, Number(send[1]))

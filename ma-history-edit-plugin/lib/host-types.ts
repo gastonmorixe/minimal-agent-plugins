@@ -1,4 +1,13 @@
+import type {
+  ModelsReadApi,
+  SessionsReadApi,
+  SessionsWriteApi,
+} from "@minimal-agent/core/plugin-api/types/host-capabilities"
+
 export type EmitFn = (channel: string, payload?: unknown) => void
+
+/** The calls that only the new flow makes. An old core does not have them. */
+type RewindCalls = Partial<Pick<SessionsWriteApi, "rewind" | "restoreRemovedChat" | "removedChats">>
 
 export interface HistoryEditHost {
   sessions?: {
@@ -14,7 +23,7 @@ export interface HistoryEditHost {
       }[]
       total: number
     } | null>
-  }
+  } & Partial<Pick<SessionsReadApi, "records">>
   sessionsWrite?: {
     beginHistoryEdit(input: { targetUserId: string }): Promise<
       | {
@@ -32,7 +41,8 @@ export interface HistoryEditHost {
     }): Promise<
       { ok: true; droppedRecordCount: number } | { ok: false; code: string; message: string }
     >
-  }
+  } & RewindCalls
+  models?: Pick<ModelsReadApi, "find" | "findForProvider">
 }
 
 export interface CommandContext {
@@ -40,16 +50,30 @@ export interface CommandContext {
   emit: EmitFn
   agent?: { sessionId: string }
   host?: HistoryEditHost
+  log?: { warn(source: string, message: string): void }
 }
 
 export interface HookContext {
   emit: EmitFn
   agent?: { sessionId: string }
   host?: HistoryEditHost
+  /** The registered commands. A command handler does not get them. */
+  listCommands?: () => readonly { name: string }[]
+  log?: { warn(source: string, message: string): void }
 }
 
 export interface EditorKeyPayload {
   key: string
   buffer: string
   result: { halt?: boolean; buffer?: string }
+  // The facts of the new flow. An old CLI does not send them.
+  turnRunning?: boolean
+  compacting?: boolean
+  queued?: number
+  /** 1: this CLI draws the rewind panel. */
+  panel?: 1
+  /** Only with the key `Paste`. */
+  text?: string
+  termColumns?: number
+  termRows?: number
 }

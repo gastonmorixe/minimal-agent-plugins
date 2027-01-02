@@ -1,3 +1,4 @@
+import { onKey as flowKey, flowOn, noteKey } from "../lib/flow.ts"
 import type { EditorKeyPayload, HookContext } from "../lib/host-types.ts"
 import { close, OWNER, paintCommitting, paintPicker, paintReview } from "../lib/runtime.ts"
 import { getState, type State, setState, takeToken } from "../lib/state.ts"
@@ -28,7 +29,13 @@ function reviewKey(key: string, ctx: HookContext, state: Extract<State, { kind: 
 
 /** Claim modal keys before the asynchronous command bridge runs. */
 export default function onKey(raw: unknown, ctx: HookContext): void {
-  if (!payload(raw) || raw.result.halt) return
+  if (!payload(raw)) return
+  noteKey(raw)
+  if (flowOn(ctx)) {
+    flowKey({ ...ctx, payload: raw })
+    return
+  }
+  if (raw.result.halt) return
   const state = getState()
   const { key } = raw
   if (state.kind === "closed") {

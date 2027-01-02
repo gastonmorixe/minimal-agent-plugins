@@ -62,6 +62,10 @@ const LAST_ACTION = 1
 const COMMAND_TEXT = /^\/[A-Za-z][\w:-]*(\s|$)/
 /** `/undo` and `/rewind` with more text are not commands: the text is a prompt (RW-163). */
 const NOT_WHOLE = /^\/(rewind|undo)\s+\S/
+/** True when the CLI can run the text as a command. With no names, each `/word` is one. */
+const isCommand = (text: string, names?: readonly string[]): boolean =>
+  COMMAND_TEXT.test(text) &&
+  (names === undefined || names.includes(text.slice(1).split(/\s/)[0] ?? ""))
 
 const same = (state: State): Step => ({ state, effects: [] })
 const closed = (kept: KeptEdits): ClosedState => ({ kind: "closed", kept })
@@ -254,7 +258,7 @@ function dropStage(state: StagedState): Step {
 
 function stagedEnter(state: StagedState, text: string, facts: Facts, now: number): Step {
   if (state.error === "gone") return ignore(state)
-  if (COMMAND_TEXT.test(text) && !NOT_WHOLE.test(text)) return dropStage(state)
+  if (isCommand(text, facts.commands) && !NOT_WHOLE.test(text)) return dropStage(state)
   if (!text.trim()) return shown({ ...state, question: "empty" })
   // The view shows Q3 while a compaction runs. No call.
   if (facts.compacting) return shown({ ...state, question: null })
