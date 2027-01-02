@@ -18,12 +18,7 @@
  * path with tiny files). Switch to async if files ever grow past a few
  * tens of KB — they shouldn't.
  *
- * Concurrency: a `MemoryStore` is a thin wrapper around `readFileSync` /
- * `writeFileSync` / `appendFileSync`. Two processes writing to the same
- * file can race; for the persistent files the cost is at worst a torn
- * line on a giant paste, same model as `src/session-store.ts`. For the
- * short-term file there is exactly one writer per session by
- * construction (the session id is unique), so no race.
+ * Persistent changes share a file lock. Each session owns its short-term file.
  *
  * @module memory/lib/store
  */
@@ -38,11 +33,11 @@ import {
   type BulletInput,
   formatBullet,
   localIsoSeconds,
-  newPersistentId,
   nextShortTermId,
   parseFileWithLines,
   serializeFile,
 } from "./parse.ts"
+import { reserveIds, withMemoryLock } from "./persistent-ids.ts"
 
 // ---------------------------------------------------------------------------
 // Types & constants
@@ -114,15 +109,11 @@ export interface AddResult {
 }
 
 /**
- * Optional dependency injection for testing — lets tests pin the clock,
- * the random source, and `$HOME`/cwd resolution without touching the
- * real filesystem or process env.
+ * Tests can supply a clock and a home directory.
  */
 export interface StoreDeps {
   /** Unix-millis clock. Default: `Date.now`. */
   now?: () => number
-  /** Random bytes (used for the persistent id tail). Default: 2 bytes from `crypto.randomBytes`. */
-  rand?: () => Buffer
   /** Override the resolved `$HOME`. Default: `process.env.HOME ?? os.homedir()`. */
   home?: string
   /**
@@ -306,7 +297,7 @@ export class MemoryStore {
   /**
    * Append a new bullet. Generates the id according to {@link kind}:
    *
-   * - `"global"` / `"project"` → fresh persistent id (`<base36>-<hex>`).
+   * Global and project files each have their own sequence: M1, M2, ...
    * - `"short-term"` → next integer id (`max-seen + 1`), and on overflow
    *   evicts oldest-first to bring the file back to {@link SHORT_TERM_CAP}.
    *
@@ -314,6 +305,14 @@ export class MemoryStore {
    * {@link formatBullet}). Empty bodies (after trim) throw.
    */
   add(body: string): AddResult {
+    return this.change(() => this.append(body))
+  }
+
+  private change<T>(fn: () => T): T {
+    return this.kind === "short-term" ? fn() : withMemoryLock(this.path, fn)
+  }
+
+  private append(body: string): AddResult {
     const trimmed = body.replace(/\s+/g, " ").trim()
     if (trimmed.length === 0) {
       throw new Error("memory.add: body is empty after trim")
@@ -326,7 +325,7 @@ export class MemoryStore {
     const id =
       this.kind === "short-term"
         ? String(nextShortTermId(bullets))
-        : newPersistentId(this.deps.now, this.deps.rand)
+        : `M${reserveIds(this.path, bullets, 1)}`
 
     const ts = localIsoSeconds(new Date(this.deps.now ? this.deps.now() : Date.now()))
     const input: BulletInput = {
@@ -406,6 +405,10 @@ export class MemoryStore {
    * NOT bumped — it always reflects who originally created the bullet.
    */
   edit(id: string, newBody: string): Bullet | null {
+    return this.change(() => this.replaceBody(id, newBody))
+  }
+
+  private replaceBody(id: string, newBody: string): Bullet | null {
     const trimmed = newBody.replace(/\s+/g, " ").trim()
     if (trimmed.length === 0) {
       throw new Error("memory.edit: body is empty after trim")
@@ -470,6 +473,10 @@ export class MemoryStore {
    * rows on repeated removes.
    */
   remove(id: string): Bullet | null {
+    return this.change(() => this.removeBullet(id))
+  }
+
+  private removeBullet(id: string): Bullet | null {
     const lines = parseFileWithLines(this.readContent())
     let removed: Bullet | null = null
 

@@ -195,7 +195,7 @@ describe("memory plugin v0.3 — closing-the-loop integration", () => {
     const idMatch = /id="([^"]+)"/.exec(echoText)
     expect(idMatch).not.toBeNull()
     const id = idMatch![1]
-    expect(id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(id).toBe("M1")
 
     // --- 3. Edit by that id via MemoryTool ---
     const editResult = await memoryToolHandler(

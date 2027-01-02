@@ -90,8 +90,8 @@ function cfgWith(inject: MemoryConfig["inject"]): MemoryConfig {
 }
 
 // Regex fragments. New v0.3 bullet shape: `- [#<id>] [<ts>][ [session:<sid>]] body\n`.
-// `ID_RE` matches both flavors: persistent (`<base36>-<hex>`) and short-term int.
-const ID_RE = "(?:[0-9a-z]+-[0-9a-f]{4}|\\d+|legacy:[0-9a-f]{12})"
+// New permanent ids start at M1. Short-term tests check integer ids separately.
+const ID_RE = "M[1-9]\\d*"
 const TS_RE = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}"
 /** Convenient prefix `- [#<id>] [<ts>] ` (no trailing space sentinel). */
 const PREFIX = "- \\[#" + ID_RE + "\\] \\[" + TS_RE + "\\] "
@@ -427,7 +427,7 @@ describe("memory: save handler: emits memory.saved on the wired save bus", () =>
 
     expect(events.length).toBe(1)
     expect(events[0]?.scope).toBe("project")
-    expect(events[0]?.id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(events[0]?.id).toBe("M1")
     expect(events[0]?.body).toBe("with bus")
     expect(events[0]?.evicted).toBeUndefined()
 

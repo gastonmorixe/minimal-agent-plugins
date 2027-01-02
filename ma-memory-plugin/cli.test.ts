@@ -219,10 +219,7 @@ describe("main — list", () => {
     await main(["list", "--no-color", "-L", "2"], io)
     const text = io.out.join("")
     expect(text).toContain("(showing 2 of 4 entries, offset 0)")
-    // Bullet rows render as `  #<id>  <ts>  <body>`. Assert on the body
-    // column (the last whitespace-delimited field) rather than the raw
-    // blob: ids are base36+hex, so a substring like "e1" can land inside
-    // a randomly-generated id and make a naive `toContain` check flaky.
+    // Check the body column only, not the id or timestamp.
     const bodies = text
       .split("\n")
       .filter((l) => l.trimStart().startsWith("#"))
@@ -329,7 +326,7 @@ describe("main — add", () => {
     const io = makeIO()
     await main(["add", "x", "-f", "json"], io)
     const parsed = JSON.parse(io.out.join(""))
-    expect(parsed.id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(parsed.id).toBe("M1")
   })
 })
 
@@ -492,27 +489,33 @@ describe("main — rewrite-ids", () => {
   it("stamps persistent ids onto legacy bullets", async () => {
     const path = projectMemoryPath(process.cwd(), { home: tmpHome })
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(
-      path,
-      "- legacy one\n" +
-        "- [#abc-1234] [2026-05-08T16:57:30-04:00] new bullet\n" +
-        "- legacy two\n",
-    )
+    const old = "- [#abc-1234] [2026-05-08T16:57:30-04:00] old bullet"
+    const current = "- [#M9] [2026-05-08T16:58:30-04:00] current bullet"
+    writeFileSync(path, `- legacy one\n${old}\n${current}\n- legacy two\n`)
 
     const io = makeIO()
     const code = await main(["rewrite-ids"], io)
     expect(code).toBe(0)
     expect(io.out.join("")).toContain("stamped 2 legacy bullet(s)")
 
-    const after = readFileSync(path, "utf-8")
-    // No more legacy bullets — every line has [#<id>].
-    const lines = after.trimEnd().split("\n")
-    expect(lines.length).toBe(3)
-    for (const l of lines) {
-      expect(l).toMatch(/^- \[#[\w-]+\]/)
-    }
-    // The previously-stamped bullet is preserved verbatim.
-    expect(after).toContain("[#abc-1234]")
+    const lines = readFileSync(path, "utf-8").trimEnd().split("\n")
+    expect(lines).toEqual([
+      expect.stringMatching(/^- \[#M10\] .*legacy one$/),
+      old,
+      current,
+      expect.stringMatching(/^- \[#M11\] .*legacy two$/),
+    ])
+  })
+
+  it("does not reuse a removed permanent id during rewrite", async () => {
+    const store = MemoryStore.project(process.cwd(), { home: tmpHome })
+    mkdirSync(dirname(store.path), { recursive: true })
+    writeFileSync(store.path, "- legacy\n")
+    const { bullet } = store.add("temporary")
+    expect(bullet.id).toBe("M1")
+    store.remove(bullet.id)
+    expect(await main(["rewrite-ids"], makeIO())).toBe(0)
+    expect(store.read("M2")?.body).toBe("legacy")
   })
 
   it("idempotent: running twice does nothing the second time", async () => {

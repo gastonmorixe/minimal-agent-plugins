@@ -856,7 +856,7 @@ describe("MemoryTool: format='json'", () => {
     expect(parsed.shown).toBe(2)
     expect(parsed.bullets.length).toBe(2)
     expect(parsed.bullets[0].body).toBe("alpha")
-    expect(parsed.bullets[0].id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(parsed.bullets[0].id).toBe("M1")
     // display is still ANSI text.
     expect(r.display).toContain("\x1b[")
   })
@@ -887,7 +887,7 @@ describe("MemoryTool: format='json'", () => {
     if (r.kind !== "tool_result") return
     const parsed = JSON.parse(r.content)
     expect(parsed.scope).toBe("project")
-    expect(parsed.id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(parsed.id).toBe("M1")
     expect(parsed.evicted).toBe(0)
   })
 

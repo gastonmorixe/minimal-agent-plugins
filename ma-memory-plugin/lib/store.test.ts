@@ -244,10 +244,23 @@ describe("MemoryStore.add", () => {
     expect(existsSync(s.path)).toBe(true)
   })
 
-  it("project: stamps a persistent id with shape <base36>-<4hex>", () => {
+  it("allocates permanent ids per file and never reuses removed ids", () => {
+    const open = () => MemoryStore.project("/p", { home: tmpHome })
+    const s = open()
+    expect(s.add("first").bullet.id).toBe("M1")
+    expect(s.add("second").bullet.id).toBe("M2")
+    expect(MemoryStore.global({ home: tmpHome }).add("other").bullet.id).toBe("M1")
+    s.remove("M2")
+    expect(open().add("third").bullet.id).toBe("M3")
+    s.remove("M1")
+    s.remove("M3")
+    expect(open().add("fourth").bullet.id).toBe("M4")
+  })
+
+  it("project: stamps the first permanent id", () => {
     const s = MemoryStore.project("/p", { home: tmpHome })
     const { bullet } = s.add("hello")
-    expect(bullet.id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+    expect(bullet.id).toBe("M1")
     expect(bullet.body).toBe("hello")
     expect(bullet.ts).not.toBeNull()
     expect(bullet.isLegacy).toBe(false)
@@ -313,7 +326,7 @@ describe("MemoryStore.add", () => {
     const out = readFileSync(s.path, "utf-8")
     expect(out.startsWith("- legacy one\n- legacy two\n")).toBe(true)
     // New bullet is appended after, with a stamped id.
-    expect(out).toMatch(/- \[#[0-9a-z]+-[0-9a-f]{4}\] /)
+    expect(out).toContain("- [#M1] ")
     expect(out.endsWith("\n")).toBe(true)
   })
 

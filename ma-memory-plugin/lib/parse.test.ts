@@ -8,7 +8,7 @@
  *     on real memory files (legacy + new format mixed).
  *   - formatBullet: idempotent round-trip with parseBullet for all
  *     supported shapes.
- *   - newPersistentId: shape, sortability under controlled clock.
+ *   - maxPersistentId: numeric maximum, mixed formats, overflow.
  *   - legacyIdFor: stable, distinct on metadata change.
  *   - nextShortTermId: gap-resistant, ignores non-integer ids.
  */
@@ -19,7 +19,7 @@ import {
   formatBullet,
   legacyIdFor,
   localIsoSeconds,
-  newPersistentId,
+  maxPersistentId,
   nextShortTermId,
   parseBullet,
   parseFile,
@@ -262,37 +262,26 @@ describe("formatBullet", () => {
 })
 
 // ---------------------------------------------------------------------------
-// newPersistentId
+// maxPersistentId
 // ---------------------------------------------------------------------------
 
-describe("newPersistentId", () => {
-  it("emits `<base36-millis>-<4hex>`", () => {
-    const id = newPersistentId()
-    expect(id).toMatch(/^[0-9a-z]+-[0-9a-f]{4}$/)
+describe("maxPersistentId", () => {
+  it("returns zero without positive uppercase M ids", () => {
+    const ids = ["M0", "m99", "99", "M-9", "M9x", "M1.5", "M1e3", "lwq8tg-a8f3"]
+    expect(maxPersistentId([])).toBe(0)
+    expect(maxPersistentId(parseFile(ids.map((id) => `- [#${id}] body`).join("\n")))).toBe(0)
   })
 
-  it("is sortable by time when called with a controlled clock", () => {
-    let t = 1_000_000_000_000
-    const fixed =
-      (_n: number): (() => Buffer) =>
-      () =>
-        Buffer.from([0xab, 0xcd])
-    const a = newPersistentId(() => t, fixed(0))
-    t += 1
-    const b = newPersistentId(() => t, fixed(0))
-    t += 1000
-    const c = newPersistentId(() => t, fixed(0))
-    expect(a < b).toBe(true)
-    expect(b < c).toBe(true)
+  it("parses M ids and compares their numbers", () => {
+    const bullets = parseFile("- [#M12] first\n- legacy\n- [#M9] last")
+    expect(bullets[0]).toMatchObject({ id: "M12", body: "first", isLegacy: false })
+    expect(maxPersistentId(bullets)).toBe(12)
   })
 
-  it("two calls in the same millisecond produce different ids (random tail)", () => {
-    const t = 1_000_000_000_000
-    const a = newPersistentId(() => t)
-    const b = newPersistentId(() => t)
-    // 16-bit collision is 1/65536 — flake risk is real but not for 2 calls
-    // in a synchronous test; if this ever fails investigate, don't ignore.
-    expect(a).not.toBe(b)
+  it("accepts the largest safe integer and rejects overflow", () => {
+    const max = Number.MAX_SAFE_INTEGER
+    expect(maxPersistentId(parseFile(`- [#M${max}] safe`))).toBe(max)
+    expect(() => maxPersistentId(parseFile(`- [#M${max + 1}] overflow`))).toThrow(RangeError)
   })
 })
 

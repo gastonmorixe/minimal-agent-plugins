@@ -15,11 +15,8 @@
  *
  * Two regimes:
  *
- * - **Persistent** (global, project): `<base36-millis>-<rand4hex>`
- *   e.g. `lwq8tg-a8f3`. Sortable by `Date.now()` (millisecond precision)
- *   so lexicographic sort = chronological sort. Random tail prevents
- *   ms-collision and makes ids opaque to the eye (so the model is less
- *   tempted to reason about timestamps).
+ * Persistent ids (global, project) use `M` and a positive integer.
+ * Older ids such as `lwq8tg-a8f3` remain valid but do not count toward the maximum.
  *
  * - **Short-term** (per-session scratchpad): a small auto-incrementing
  *   integer (`1`, `2`, `3`, …). The "next id" is `max-seen-int + 1`
@@ -35,7 +32,7 @@
  * @module memory/lib/parse
  */
 
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 
 // ---------------------------------------------------------------------------
 // Bullet model
@@ -50,7 +47,7 @@ import { createHash, randomBytes } from "node:crypto"
  * touching the file).
  */
 export interface Bullet {
-  /** `lwq8tg-a8f3` (persistent), `3` (short-term int as string), or `legacy:<sha12>`. */
+  /** `M12` or `lwq8tg-a8f3` (persistent), `3` (short-term int as string), or `legacy:<sha12>`. */
   id: string
   /** ISO 8601 (local time, with offset). `null` for legacy lines that lack a timestamp. */
   ts: string | null
@@ -237,26 +234,20 @@ export function formatBullet(b: BulletInput): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Generate a fresh persistent id of the form `<base36-millis>-<rand4hex>`.
- *
- * Sortable lexicographically because base36 of `Date.now()` preserves
- * the numeric ordering of millisecond timestamps within a fixed digit
- * count (and grows length-monotonically across digit boundaries, which
- * happen on multi-year scales — irrelevant for any realistic memory
- * file lifetime).
- *
- * The 4-hex-char (16-bit) random tail makes intra-millisecond
- * collisions astronomically unlikely (1/65536 per save inside the same
- * ms), and gives the id an opaque feel so the model doesn't try to
- * decompose it.
+ * Return the largest persistent M id number, or zero if none exists.
+ * @throws RangeError if a numeric M id exceeds the safe integer range.
  */
-export function newPersistentId(
-  now: () => number = Date.now,
-  rand: () => Buffer = () => randomBytes(2),
-): string {
-  const millis = now().toString(36)
-  const tail = rand().toString("hex")
-  return `${millis}-${tail}`
+export function maxPersistentId(bullets: readonly Bullet[]): number {
+  let max = 0
+  for (const { id } of bullets) {
+    if (!/^M\d+$/.test(id)) continue
+    const value = Number(id.slice(1))
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError("Persistent memory id exceeds the safe integer range")
+    }
+    if (value > max) max = value
+  }
+  return max
 }
 
 /**
