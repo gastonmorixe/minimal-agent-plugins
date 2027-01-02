@@ -173,7 +173,7 @@ Use this only for trusted tasks. See [Specialists](./ma-sub-agents-plugin/README
 | [`ma-slash-menu-plugin/`](./ma-slash-menu-plugin) | `ma-slash-menu` | The `/` command menu and the `$` skills menu. |
 | [`ma-history-plugin/`](./ma-history-plugin) | `history` | Up and down arrow recall of earlier prompts. |
 | [`ma-paste-plugin/`](./ma-paste-plugin) | `paste` | A text paste goes to a session file. The editor holds a short ref, and each send expands it. |
-| [`ma-history-edit-plugin/`](./ma-history-edit-plugin) | `history-edit` | `/history-edit`: change an earlier prompt of the session and continue from there. |
+| [`ma-history-edit-plugin/`](./ma-history-edit-plugin) | `history-edit` | `/history-edit`: change an earlier prompt of the session and continue from there. A new flow is off by default, and `MINIMAL_AGENT_REWIND_UX=1` turns it on: `Esc Esc` or `/rewind` opens a list of your prompts, and `/undo` brings a removed chat back. Files on disk never go back. |
 | [`ma-quota-status-plugin/`](./ma-quota-status-plugin) | `quota-status` | The quota line in the footer. |
 | [`ma-tps-plugin/`](./ma-tps-plugin) | `tps` | Tokens per second, on the quota line. |
 | [`ma-header-template-plugin/`](./ma-header-template-plugin) | `header-template` | A custom start header from a `%%name%%` template (`--header-format`). |

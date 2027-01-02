@@ -26,6 +26,17 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ### Added
 
+- `21:28:58 -0500` **A new rewind with undo, off by default** (`ma-history-edit-plugin`,
+  `ma-slash-menu-plugin`). `MINIMAL_AGENT_REWIND_UX=1` turns it on. `Esc Esc` or `/rewind`
+  opens a list of your typed prompts above the editor, with a strip that shows what goes away
+  and what stays. `Enter` puts a prompt in the editor and removes nothing. The next `Enter`
+  rewinds and sends. `Esc` goes back one step. `/undo` brings a removed chat back, and saves
+  the current chat first. No saved copy is deleted automatically. An `Enter` that runs an act
+  does nothing for 250 ms after the previous `Enter`. Files on disk never go back: the screen
+  names the files that stay changed. With the switch off, `/history-edit` and `Esc Esc` work as
+  before, and the `/` menu does not show `/rewind` and `/undo`. If you type them, `/rewind`
+  opens the old flow and `/undo` says that it is not available. Needs the core and the CLI of
+  the same release.
 - `16:30:53 -0500` **Large images and files go to OpenAI one time, not in each request**
   (`ma-llm-openai-plugin`, Responses API). When a request has 4 MB or more of media in
   total, the plugin uploads each item of 100 KB or more and then sends only its file id. A
