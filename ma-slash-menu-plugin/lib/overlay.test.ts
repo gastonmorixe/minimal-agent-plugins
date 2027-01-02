@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
+import { commandItems } from "../providers/actions.ts"
+
 import {
   CLOSED,
   completeIntoBuffer,
@@ -36,8 +38,12 @@ const ITEMS: Item[] = [
 // ---------------------------------------------------------------------------
 
 describe("Enter on a command that runs only as the whole text", () => {
-  const items = ["rewind", "undo", "config"].map((slug) => mkItem(slug))
-  const enter = (text: string, tokenStart: number) => {
+  const command = (name: string, pluginId = "history-edit") => ({ name, summary: name, pluginId })
+  const menu = (wish: "0" | "1", owner?: string) =>
+    commandItems([command("rewind", owner), command("undo", owner), command("config", "config")], {
+      MINIMAL_AGENT_REWIND_UX: wish,
+    })
+  const enter = (text: string, tokenStart: number, items = menu("1")) => {
     const ctx = { ...mkCtx(items), bufferText: text }
     const arm = { kind: "slash-typed", trigger: "/", cursor: tokenStart + 1 } as const
     const armed = transition(CLOSED, arm, ctx).state
@@ -62,6 +68,19 @@ describe("Enter on a command that runs only as the whole text", () => {
         { kind: "set-buffer", text: "explain /undo", cursor: 13 },
       ])
     }
+  })
+
+  it("the /undo of another plugin runs from the middle of a text while the switch is off", () => {
+    for (const text of ["explain /undo", "explain /un"]) {
+      const { effects } = enter(text, 8, menu("0", "my-plugin"))
+      expect(effects).toContainEqual({ kind: "run-command", slug: "undo" })
+      expect(effects).toContainEqual({ kind: "halt-key" })
+    }
+  })
+
+  it("with the switch on, the rule is for each plugin, as in the CLI", () => {
+    const { effects } = enter("explain /undo", 8, menu("1", "my-plugin"))
+    expect(effects).not.toContainEqual({ kind: "run-command", slug: "undo" })
   })
 
   it("another command runs from the middle of a text, as before", () => {

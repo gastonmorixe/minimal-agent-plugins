@@ -1,5 +1,6 @@
 /** Test data and helpers for the tests of the rewind state machine. */
-import { step } from "./machine.ts"
+import { step as realStep } from "./machine.ts"
+import type { Step } from "./machine-parts.ts"
 import type {
   ActionsState,
   CommittingState,
@@ -29,6 +30,22 @@ export const LATER = 1000
 export const CLOSED: State = { kind: "closed", kept: new Map() }
 /** The id of the newest removed chat of `sample(n, 3)`. */
 export const NEWEST_REMOVED = "s-backup-03"
+
+function rested(state: State): State {
+  const copy = { ...state }
+  delete copy.enterAt
+  return copy
+}
+
+/**
+ * One step of a user who waits between 2 keys: it forgets the time of the last
+ * `Enter`. So a test can use one time for each event. The fast keys are in
+ * `machine.reflex.test.ts`, with the real `step`.
+ */
+export function step(state: State, event: Event, facts: Facts, now: number): Step {
+  const done = realStep(rested(state), event, facts, now)
+  return { state: rested(done.state), effects: done.effects }
+}
 
 /** One typed prompt with the id `u<n>`. */
 export function prompt(n: number, text = `prompt ${n}`): IndexEntry {

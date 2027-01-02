@@ -2,7 +2,7 @@
   "id": "history-edit",
   "name": "History Edit",
   "version": "0.1.0",
-  "description": "Select an earlier current-session prompt, revise it, and continue from a safely rewound conversation timeline.",
+  "description": "Go back to an earlier prompt of this session, change it, and send it again.",
   "permissions": [
     "hooks:editor.key",
     "hooks:editor.buffer.changed",

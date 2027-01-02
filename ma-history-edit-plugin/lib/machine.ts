@@ -4,8 +4,9 @@
  * flow (`flow.ts`) does each effect.
  *
  * The rule over all rows: no reflex key removes a part of the chat. Only
- * `commit` in `machine-parts.ts` makes a `run` effect, and each path to it has
- * a stage or a question before it.
+ * `commit` in `machine-parts.ts` makes a `run` effect. An `Enter` that comes
+ * less than 250 ms after the last one runs no act and answers no question: see
+ * `step`.
  */
 import { copy } from "./copy.ts"
 import { listKey } from "./machine-list.ts"
@@ -145,10 +146,15 @@ function firstList(state: LoadingState, index: SessionIndex, facts: Facts): Step
       { do: "hint", text, ms: HINT_MS },
     ],
   })
-  if (state.openOn === "removed" && !removed) return refuse(copy.nothingToUndo)
-  const first = state.openOn === "removed" ? removed : (newest ?? removed)
-  if (!first) return refuse(copy.nothingToRewind)
-  return replay(select(base, first, facts, 0), state.keys, facts)
+  const wantsRemoved = state.openOn === "removed"
+  const isUnread = index.removedUnread === true
+  if (wantsRemoved && !removed && !isUnread) return refuse(copy.nothingToUndo)
+  const first = wantsRemoved ? (removed ?? newest) : (newest ?? removed)
+  if (!first) return refuse(isUnread ? copy.removedUnread : copy.nothingToRewind)
+  const list = select(base, first, facts, 0)
+  // The user wants a removed chat. The stored keys must not act on a prompt.
+  if (wantsRemoved && !removed) return { state: { ...list, error: "unread" }, effects: [PAINT] }
+  return replay(list, state.keys, facts)
 }
 
 /** The staged text after a stored key. The editor did not see that key, so the machine types it. */
@@ -365,14 +371,23 @@ function committingStep(state: CommittingState, event: Event, facts: Facts): Ste
   if (event.result?.ok === true) return resultOk(state)
   // A file change during the act can show that the target is gone. That is E2 for each failure.
   const error = state.from.error === "gone" ? "gone" : errorOf(event.result)
-  return { state: { ...state.from, error }, effects: [PAINT] }
+  const back: Effect[] =
+    state.from.kind === "staged"
+      ? [
+          { do: "overlay", keys: "editor" },
+          { do: "buffer", text: state.text },
+        ]
+      : []
+  return { state: { ...state.from, error }, effects: [...back, PAINT] }
 }
 
 // The file changed
 
 /** The list with a new index and the same selection. */
 function refreshList(list: ListState, index: SessionIndex, facts: Facts): ListState {
-  const next: ListState = { ...list, index }
+  // A later read that is good ends the text of the failed one.
+  const isRead = list.error === "unread" && index.removedUnread !== true
+  const next: ListState = { ...list, index, ...(isRead && { error: null }) }
   if (next.olderOpen && itemsOf(next).length === 0) {
     return select({ ...next, olderOpen: false, top: 0, question: null }, "", facts)
   }
@@ -436,12 +451,43 @@ function unreachable(state: never): never {
   throw new Error(`rewind: no such state: ${JSON.stringify(state)}`)
 }
 
+const isEnter = (event: Event): boolean => event.type === "key" && event.key === "Enter"
+
+/** True when an `Enter` in this state is the answer to a question. `empty` is only a hint. */
+function isAsked(state: State): boolean {
+  if (state.kind !== "list" && state.kind !== "actions" && state.kind !== "staged") return false
+  return state.question !== null && state.question !== "empty"
+}
+
+/** The new time of the last `Enter`: see {@link State}. */
+function enterTime(state: State, event: Event, now: number): number | undefined {
+  const opens = event.type === "command" || (event.type === "loaded" && state.kind === "loading")
+  return opens || isEnter(event) ? now : state.enterAt
+}
+
 /**
  * The next state and the effects of one event. For one state and one event,
  * the first row of spec 6.2 whose guard is true wins. An event with no row
  * gives the same state and no effect.
+ *
+ * An `Enter` that comes too fast after the last one is ignored when it would
+ * run an act or answer a question. Its time counts too, so a held key never acts.
  */
 export function step(state: State, event: Event, facts: Facts, now: number): Step {
+  const last = state.enterAt
+  // A clock that goes back must not turn `Enter` off.
+  const isFast = last !== undefined && Math.abs(now - last) < GUARD_MS
+  let done = stepEvent(state, event, facts, now)
+  if (isEnter(event) && isFast) {
+    const acts = done.effects.some((effect) => effect.do === "run")
+    if (acts || isAsked(state)) done = ignore(state)
+  }
+  const enterAt = enterTime(state, event, now)
+  if (enterAt === undefined || enterAt === done.state.enterAt) return done
+  return { state: { ...done.state, enterAt }, effects: done.effects }
+}
+
+function stepEvent(state: State, event: Event, facts: Facts, now: number): Step {
   if (event.type === "key") return stepKey(state, event, facts, now)
   switch (state.kind) {
     case "closed":

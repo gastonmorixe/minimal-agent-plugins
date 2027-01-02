@@ -23,6 +23,7 @@ const META: Raw = {
   agentVersion: "0",
 }
 const wish = process.env.MINIMAL_AGENT_REWIND_UX
+const REFLEX_MS = 260
 let dir = ""
 
 beforeEach(() => {
@@ -95,6 +96,8 @@ test("Esc Esc to a rewind, then /undo, on a real session file", async () => {
   setBuffer("a new text")
   await until(() => view?.title.text.includes("edited") === true)
   const before = users()
+  // An `Enter` less than 250 ms after the last one runs no act.
+  await Bun.sleep(REFLEX_MS)
   press("Enter")
   await until(() => results.length === 1)
   expect(results[0]).toMatchObject({ kind: "expand", prompt: "a new text" })
@@ -106,6 +109,7 @@ test("Esc Esc to a rewind, then /undo, on a real session file", async () => {
   writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify(prompt)}\n`)
   setBuffer("")
   expect(await loader.dispatchCommand("/undo")).toMatchObject({ kind: "none" })
+  await Bun.sleep(REFLEX_MS)
   press("Enter")
   await until(() => results.length === 2)
   expect(results[1]).toMatchObject({ kind: "none" })

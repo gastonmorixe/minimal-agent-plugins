@@ -39,6 +39,7 @@ export const copy = {
   menuUndo: "Bring back the chat that the last rewind removed", // T3
   nothingToRewind: "Nothing to rewind yet.", // L6
   nothingToUndo: "Nothing to undo.", // U2
+  removedUnread: "⚠ The removed chats could not be read. Try /undo again.",
 
   // The list
   rewind: "Rewind", // L1
@@ -103,11 +104,12 @@ export const copy = {
   yourChatNow: "your chat of now", // U2, an older removed chat
   savedFirst: (many: boolean) => (many ? "They are saved first." : "It is saved first."), // U2
   savedShort: (isTry: boolean) => `your ${isTry ? "try" : "chat"} is saved`,
-  noNewTry: "nothing. You sent no prompt after the rewind.", // N7e
+  noNewTry: (after: "rewind" | "undo") => `nothing. You sent no prompt after the ${after}.`, // N7e
   nothing: "nothing",
   allFiles: "all files, as they are now",
   allFilesShort: "all files",
-  editedAfter: (n: number) => `all files, as they are now: ${n} edited after the rewind`,
+  editedAfter: (n: number, after: "rewind" | "undo") =>
+    `all files, as they are now: ${n} edited after the ${after}`,
 
   // The staged editor
   stagedHead: "↶ Rewind", // B1, B2

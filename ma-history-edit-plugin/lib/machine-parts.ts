@@ -24,7 +24,10 @@ export interface Step {
   effects: Effect[]
 }
 
-/** An extra `Esc` does nothing for this time after the open. */
+/**
+ * The time of a reflex. An extra `Esc` does nothing for this time after the open,
+ * and an `Enter` runs no act for this time after the last `Enter`.
+ */
 export const GUARD_MS = 250
 /** How long a status bar hint stays. */
 export const HINT_MS = 2000
@@ -194,7 +197,11 @@ export function stage(list: ListState, facts: Facts): Step {
   return { state, effects }
 }
 
-/** The act. This is the only place that makes a `run` effect. */
+/**
+ * The act. This is the only place that makes a `run` effect. From the staged
+ * editor, the panel takes the keys: a letter that the user types during the act
+ * would be lost at its end. A failure gives the keys and the text back.
+ */
 export function commit(
   from: CommittingState["from"],
   act: CommittingState["act"],
@@ -209,7 +216,13 @@ export function commit(
   if (act === "stop") words.push("stop")
   if (stopping) words.push("stop-turn")
   const state: CommittingState = { kind: "committing", from, act, token, text, stopping }
-  return { state, effects: [HALT, PAINT, { do: "run", line: `/history-edit ${words.join(" ")}` }] }
+  const effects: Effect[] = [
+    HALT,
+    ...(from.kind === "staged" ? [{ do: "overlay", keys: "panel" } as const] : []),
+    PAINT,
+    { do: "run", line: `/history-edit ${words.join(" ")}` },
+  ]
+  return { state, effects }
 }
 
 /** `Esc` after error E2: a new read. No key stays off. */

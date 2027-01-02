@@ -1,8 +1,7 @@
 /** Must 8 of WP-P4: with the command names, an unknown `/word` text is a prompt. */
 import { expect, test } from "bun:test"
 
-import { asCommitting, asStaged, FACTS, LATER, lines, staged } from "./machine.fixture.ts"
-import { step } from "./machine.ts"
+import { asCommitting, asStaged, FACTS, LATER, lines, staged, step } from "./machine.fixture.ts"
 import type { Event, Facts } from "./rewind-types.ts"
 
 const COMMANDS: Facts = { ...FACTS, commands: ["model", "rewind", "undo", "history-edit"] }

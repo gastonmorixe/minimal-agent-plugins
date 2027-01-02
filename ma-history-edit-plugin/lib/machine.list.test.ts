@@ -19,9 +19,10 @@ import {
   prompt,
   sample,
   staged,
+  step,
   TURN,
 } from "./machine.fixture.ts"
-import { listSize, step, windowTop } from "./machine.ts"
+import { listSize, windowTop } from "./machine.ts"
 import type { ListState, State } from "./rewind-types.ts"
 import { OLDER_ROW_ID } from "./rewind-types.ts"
 import { listItems } from "./view.ts"

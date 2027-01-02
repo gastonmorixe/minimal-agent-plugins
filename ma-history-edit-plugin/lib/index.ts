@@ -59,7 +59,14 @@ interface Sums {
   /** In the order of the calls. Null for a call that failed. */
   work: (Work | null)[]
   /** The last `history_edit` or `history_restore` record. */
-  audit: { kind: "edit" | "restore"; savedSid: string; mark: Mark; entry: number } | null
+  audit: {
+    kind: "edit" | "restore"
+    savedSid: string
+    /** The removed chat that an undo brought back. Empty for a rewind. */
+    restoredFrom: string
+    mark: Mark
+    entry: number
+  } | null
   contextWindow: number | null
 }
 
@@ -343,6 +350,7 @@ export function buildIndex(
         sums.audit = {
           kind: edit ? "edit" : "restore",
           savedSid: stringOf(edit ? record.backupSid : record.savedAs),
+          restoredFrom: edit ? "" : stringOf(record.restoredFrom),
           mark: { ...now },
           entry: entries.length,
         }
@@ -388,6 +396,16 @@ function addCounts(entries: readonly IndexEntry[], sums: Sums): void {
 const sumsOf = (index: SessionIndex): Sums | undefined => index.sums as Sums | undefined
 
 /**
+ * True when the last undo brought this removed chat back. Then the active chat is
+ * that chat, with only the records after the undo.
+ */
+export function isBackNow(index: SessionIndex, removedChatId: string): boolean {
+  const from = sumsOf(index)?.audit?.restoredFrom
+  const chat = index.removed.find((item) => item.removedChatId === removedChatId)
+  return chat !== undefined && Boolean(from) && from === chat.backupSid
+}
+
+/**
  * The range that goes away for an id: from a prompt to the end, or for a
  * removed chat the part of the active chat that the undo replaces.
  *
@@ -406,6 +424,7 @@ function rangeOf(index: SessionIndex, id: string): Range | undefined {
   if (!chat) throw new Error(`The session index has no id "${id}"`)
   if (!sums) return undefined
   const { audit } = sums
+  if (audit && isBackNow(index, id)) return { from: audit.mark, entry: audit.entry, target: null }
   if (chat === index.removed[0] && audit && audit.savedSid === chat.backupSid) {
     // After a rewind, the new try is all that came after its record.
     if (audit.kind === "edit") return { from: audit.mark, entry: audit.entry, target: null }

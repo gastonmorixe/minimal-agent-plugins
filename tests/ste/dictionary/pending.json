@@ -449,7 +449,6 @@
     "word": "conversation",
     "files": [
       "ma-acp-plugin/stop-reason.ts",
-      "ma-history-edit-plugin/manifest.json",
       "ma-turn-recovery-plugin/prompts/compact-local-stub.md",
       "ma-turn-recovery-plugin/prompts/compact-summary-system.md",
       "ma-turn-recovery-plugin/prompts/session-resumed.md"
@@ -522,10 +521,6 @@
       "ma-tasks-plugin/manifest.json",
       "ma-turn-recovery-plugin/prompts/stream-interrupted.md"
     ]
-  },
-  {
-    "word": "current-session",
-    "files": ["ma-history-edit-plugin/manifest.json"]
   },
   {
     "word": "custom",
@@ -2010,14 +2005,6 @@
     "files": ["ma-sub-agents-plugin/manifest.json"]
   },
   {
-    "word": "revise",
-    "files": ["ma-history-edit-plugin/manifest.json"]
-  },
-  {
-    "word": "rewound",
-    "files": ["ma-history-edit-plugin/manifest.json"]
-  },
-  {
     "word": "rewrite",
     "files": ["ma-agent-writing-style-plugin/PROMPT.md"]
   },
@@ -2444,10 +2431,6 @@
   {
     "word": "threshold",
     "files": ["ma-file-lock-plugin/manifest.json"]
-  },
-  {
-    "word": "timeline",
-    "files": ["ma-history-edit-plugin/manifest.json"]
   },
   {
     "word": "today",

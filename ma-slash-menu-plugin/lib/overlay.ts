@@ -251,7 +251,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       // ONE Enter open `/config`'s TUI (the old path rewrote the buffer to
       // `/config ` and relied on a follow-up submit, which raced the async
       // buffer-changed re-open and took several Enters + leaked to scrollback).
-      if (selected.category === "act" && !isPartOfPrompt(state, selected.slug, ctx.bufferText)) {
+      if (selected.category === "act" && !isPartOfPrompt(state, selected, ctx.bufferText)) {
         return {
           state: CLOSED,
           effects: [
@@ -290,18 +290,17 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
 // ---------------------------------------------------------------------------
 
 /**
- * The commands that run only as the whole text of the editor. With other text,
- * the name is a part of a prompt, for example `explain /undo`.
+ * True when the command runs only as the whole text of the editor and the editor
+ * has more text than its token. Then the name is a part of a prompt, for example
+ * `explain /undo`. The actions provider marks these commands with `wholeText`.
  */
-const WHOLE_TEXT_COMMANDS: ReadonlySet<string> = new Set(["rewind", "undo"])
-
-/** True when `slug` is such a command and the editor has more text than its token. */
 function isPartOfPrompt(
   state: Extract<State, { kind: "open" }>,
-  slug: string,
+  item: Pick<Item, "payload">,
   text: string | undefined,
 ): boolean {
-  if (text === undefined || !WHOLE_TEXT_COMMANDS.has(slug)) return false
+  const { wholeText } = (item.payload ?? {}) as { wholeText?: unknown }
+  if (text === undefined || wholeText !== true) return false
   return `${text.slice(0, state.tokenStart)}${text.slice(state.tokenEnd)}`.trim() !== ""
 }
 

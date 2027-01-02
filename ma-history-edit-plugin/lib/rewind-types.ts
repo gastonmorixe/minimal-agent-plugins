@@ -66,7 +66,8 @@ export interface ListState {
   openedAt: number
   kept: KeptEdits
   question: null | "undo-turn"
-  error: null | CommitError
+  /** `unread`: `/undo` opened the list, but the removed chats could not be read. */
+  error: null | CommitError | "unread"
 }
 
 export interface ActionsState {
@@ -107,14 +108,25 @@ export interface WaitingState {
   number?: number
 }
 
-export type State =
-  | ClosedState
-  | LoadingState
-  | ListState
-  | ActionsState
-  | StagedState
-  | CommittingState
-  | WaitingState
+/** What each state has. Only `step` in `machine.ts` sets it. */
+export interface EnterClock {
+  /**
+   * The time of the last `Enter`, also of one that did nothing. The command that
+   * opens the list and the first view of the list count as an `Enter`.
+   */
+  enterAt?: number
+}
+
+export type State = EnterClock &
+  (
+    | ClosedState
+    | LoadingState
+    | ListState
+    | ActionsState
+    | StagedState
+    | CommittingState
+    | WaitingState
+  )
 
 /** What the host tells with each key. */
 export interface Facts {
@@ -169,6 +181,8 @@ export interface SessionIndex {
   compactions: readonly { ts: string; beforeEntry: number }[]
   /** Newest first. */
   removed: readonly RemovedChatInfo[]
+  /** True when the host did not give the removed chats. Then `removed` is not the truth. */
+  removedUnread?: true
   /** The data behind `stripFor`, `expectFor` and `summaryFor`. Only `index.ts` reads it. */
   readonly sums?: unknown
 }

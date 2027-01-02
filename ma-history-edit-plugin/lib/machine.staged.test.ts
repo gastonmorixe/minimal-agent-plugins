@@ -20,9 +20,9 @@ import {
   openList,
   sample,
   staged,
+  step,
   TURN,
 } from "./machine.fixture.ts"
-import { step } from "./machine.ts"
 import type { State } from "./rewind-types.ts"
 
 describe("6.2 S2 actions", () => {
@@ -173,6 +173,7 @@ describe("6.2 S3 staged", () => {
     })
     expect(effects).toEqual([
       { do: "halt" },
+      { do: "overlay", keys: "panel" },
       { do: "paint" },
       { do: "run", line: "/history-edit commit 1000" },
     ])
@@ -258,7 +259,12 @@ describe("6.2 committing", () => {
   test("committing | result changed: from with E1, and the next Enter tries again", () => {
     const back = step(sending(), fail("changed"), FACTS, LATER)
     expect(asStaged(back.state)).toMatchObject({ error: "changed", targetId: "u9" })
-    expect(back.effects).toEqual([{ do: "paint" }])
+    // The act had the keys. Now the editor has them again, with the text.
+    expect(back.effects).toEqual([
+      { do: "overlay", keys: "editor" },
+      { do: "buffer", text: "prompt 9!" },
+      { do: "paint" },
+    ])
     const again = step(back.state, key("Enter", "prompt 9!"), FACTS, 2000)
     expect(lines(again.effects)).toEqual(["/history-edit commit 2000"])
   })
@@ -274,7 +280,11 @@ describe("6.2 committing", () => {
   test("committing | result compacting: from with no error", () => {
     const { state, effects } = step(sending(), fail("compacting"), FACTS, LATER)
     expect(asStaged(state).error).toBeNull()
-    expect(effects).toEqual([{ do: "paint" }])
+    expect(effects).toEqual([
+      { do: "overlay", keys: "editor" },
+      { do: "buffer", text: "prompt 9!" },
+      { do: "paint" },
+    ])
   })
 
   test("committing | result target_not_found: from with E2, Enter off", () => {

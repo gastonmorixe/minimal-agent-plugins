@@ -6,7 +6,7 @@
  * choose the short form of a text, and to choose which rows are in the window.
  */
 import { copy, type KeyPair, keys } from "./copy.ts"
-import { stripFor, summaryFor } from "./index.ts"
+import { isBackNow, stripFor, summaryFor } from "./index.ts"
 import type {
   RewindMarkerData,
   RewindPanelView,
@@ -313,18 +313,21 @@ function rewindStrip(
 // The undo
 
 /**
- * What an undo takes away. `try`: the prompts after the rewind. `chat`: the chat
- * that the last undo brought back. `all`: the full chat, for an older removed chat.
+ * What an undo takes away. `try`: the prompts after the last rewind, or after the
+ * undo that brought this same chat back. `chat`: the chat that the last undo
+ * brought back. `all`: the full chat, for an older removed chat.
  */
 type Away = "try" | "chat" | "all" | "nothing"
 function awayOf(index: SessionIndex, chat: RemovedChatInfo, reads: IndexReads) {
   const { counts } = reads.summaryFor(index, chat.removedChatId)
   const data = reads.stripFor(index, chat.removedChatId)
   const isNewest = shownRemoved(index)[0] === chat
+  const isBack = isBackNow(index, chat.removedChatId)
   let away: Away = "all"
   if (data.laterPrompts === 0 && data.replies === 0) away = "nothing"
+  else if (isBack) away = "try"
   else if (isNewest) away = chat.by === "undo" ? "chat" : "try"
-  return { away, counts, data }
+  return { away, after: isBack ? ("undo" as const) : ("rewind" as const), counts, data }
 }
 
 function comesBackRow(chat: RemovedChatInfo, now: number, facts: Facts): StripRow {
@@ -343,7 +346,7 @@ function comesBackRow(chat: RemovedChatInfo, now: number, facts: Facts): StripRo
 
 function undoStrip(list: ListState, chat: RemovedChatInfo, facts: Facts, reads: IndexReads) {
   const now = list.openedAt
-  const { away, counts, data } = awayOf(list.index, chat, reads)
+  const { away, after, counts, data } = awayOf(list.index, chat, reads)
   const top = [
     comesBackRow(chat, now, facts),
     reply(copy.first, chat.firstText ?? ""),
@@ -360,7 +363,7 @@ function undoStrip(list: ListState, chat: RemovedChatInfo, facts: Facts, reads: 
   const tools = facts.columns >= 100 ? [copy.toolCalls(data.toolCalls)] : []
   const replies = copy.replies(data.replies)
   let goes: string[]
-  if (away === "nothing") goes = [copy.noNewTry]
+  if (away === "nothing") goes = [copy.noNewTry(after)]
   else if (away === "chat") {
     goes = sentence([copy.range(counts.firstNumber, counts.lastNumber), replies, ...tools], true)
   } else {
@@ -369,14 +372,14 @@ function undoStrip(list: ListState, chat: RemovedChatInfo, facts: Facts, reads: 
     goes = isNarrow(facts) ? [`${size}, ${replies}`] : sentence([size, replies, ...tools], false)
   }
   const changed = away === "try" && !isNarrow(facts) ? data.files.length : 0
-  const stays = changed > 0 ? copy.editedAfter(changed) : copy.allFiles
+  const stays = changed > 0 ? copy.editedAfter(changed, after) : copy.allFiles
   return [...top, factRow(copy.goesAway, parts(...goes)), factRow(copy.stays, parts(stays))]
 }
 
 // Title and key row
 
 /** The title of an error. It takes the place of the title, so the height is the same. */
-function errorTitle(error: CommitError, act: "rewind" | "undo", number?: number): Title {
+function errorTitle(error: CommitError | "unread", act: "rewind" | "undo", number?: number): Title {
   switch (error) {
     case "changed":
       return { text: copy.errorChanged(act), tone: "error" }
@@ -384,6 +387,8 @@ function errorTitle(error: CommitError, act: "rewind" | "undo", number?: number)
       return { text: copy.errorSave(act), tone: "error" }
     case "busy":
       return { text: copy.errorBusy(act), tone: "error" }
+    case "unread":
+      return { text: copy.removedUnread, tone: "warn" }
     case "gone":
       return { text: act === "undo" ? copy.errorGoneUndo : copy.errorGone(number), tone: "warn" }
   }
@@ -716,7 +721,7 @@ function undoMarker(
   reads: IndexReads,
 ): RewindMarkerData {
   const now = at.getTime()
-  const { away, counts, data } = awayOf(list.index, chat, reads)
+  const { away, after, counts, data } = awayOf(list.index, chat, reads)
   const hasNumbers = !chat.noCounts && chat.firstNumber > 0
   const from = chat.noCounts ? "" : timeOf(chat.firstTs, now)
   const unknown = copy.removedAt(timeOf(chat.at, now))
@@ -728,7 +733,7 @@ function undoMarker(
     const start = timeOf(counts.firstTs, now)
     switch (away) {
       case "nothing":
-        return { text: copy.noNewTry }
+        return { text: copy.noNewTry(after) }
       case "try": {
         const text = copy.tryGone(start, data.laterPrompts, data.replies)
         return { text: `${text} ${copy.noLonger}`, tail: copy.undoAgain }

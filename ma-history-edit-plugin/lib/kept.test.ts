@@ -13,8 +13,8 @@ import {
   OK,
   openList,
   sample,
+  step,
 } from "./machine.fixture.ts"
-import { step } from "./machine.ts"
 import type { Effect, State } from "./rewind-types.ts"
 
 const EDIT = "prompt 7, but with no new file"
@@ -129,7 +129,11 @@ test("a failed act keeps the text: it is in kept and in the editor", () => {
   const failed = feed(openList(), ["Enter", key("Enter", EDIT), fail("write_failed")])
   expect(asStaged(failed.state)).toMatchObject({ error: "save", targetId: "u9" })
   expect(asStaged(failed.state).from.kept.get("u9")).toBe(EDIT)
-  expect(failed.last).toEqual([{ do: "paint" }])
+  expect(failed.last).toEqual([
+    { do: "overlay", keys: "editor" },
+    { do: "buffer", text: EDIT },
+    { do: "paint" },
+  ])
 })
 
 test("an undo does not change the kept edits", () => {

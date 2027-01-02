@@ -39,6 +39,10 @@ export class World {
   now = new Date(at("11:20")).getTime()
   facts: Partial<EditorKeyPayload> = { panel: 1, termColumns: 120, termRows: 40 }
   buffer = ""
+  /** Who gets the keys of the open panel. Null with no panel. */
+  keysMode: "panel" | "editor" | "none" | null = null
+  /** The time between the last key and an `Enter`. Under 250 ms, an `Enter` runs no act. */
+  pause = 300
   view: RewindPanelView | null = null
   hint = ""
   private running: Promise<unknown>[] = []
@@ -115,7 +119,11 @@ export class World {
     const fields = payload as Raw
     if (channel === "editor.buffer.set") this.setBuffer(String(fields.text))
     if (channel === "editor.picker.set") this.view = fields.panel as RewindPanelView
-    if (channel === "editor.overlay.close") this.view = null
+    if (channel === "editor.overlay.open") this.setKeys(fields.keys as World["keysMode"])
+    if (channel === "editor.overlay.close") {
+      this.view = null
+      this.keysMode = null
+    }
     if (channel === "editor.footer.set" && fields.escHint === undefined) {
       this.hint = (fields.lines as string[]).join("\n")
     }
@@ -141,6 +149,13 @@ export class World {
     }
   }
 
+  /** The CLI clears the editor when the panel takes the keys from it. */
+  private setKeys(keys: World["keysMode"]): void {
+    const before = this.keysMode
+    this.keysMode = keys
+    if (keys === "panel" && before === "editor") this.setBuffer("")
+  }
+
   private setBuffer(text: string): void {
     this.buffer = text
     // The CLI tells each new text a moment later.
@@ -149,6 +164,7 @@ export class World {
 
   /** Press one key. The result tells if the plugin took it. */
   async press(key: string, text?: string): Promise<boolean> {
+    if (key === "Enter") this.now += this.pause
     const payload: EditorKeyPayload = {
       key,
       buffer: this.buffer,

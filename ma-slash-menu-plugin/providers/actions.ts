@@ -26,20 +26,36 @@ import type { Item } from "../lib/types.ts"
  */
 export const REWIND_UX_DEFAULT: boolean = false
 
+/** The plugin that owns the built-in `/rewind` and `/undo`. */
+const REWIND_PLUGIN = "history-edit"
+const REWIND_NAMES: ReadonlySet<string> = new Set(["rewind", "undo"])
+
+/** The switch of the new rewind: the same rule as in the CLI. */
+function rewindOn(env: Record<string, string | undefined>): boolean {
+  const wish = env.MINIMAL_AGENT_REWIND_UX
+  return wish === "1" || (wish !== "0" && REWIND_UX_DEFAULT)
+}
+
 /**
  * The names that the menu does not show. With the new rewind on, `/history-edit`
- * is only the old name of `/rewind`. It still runs when the user types it.
+ * is only the old name of `/rewind`. With it off, the `/rewind` and `/undo` of
+ * the same plugin are not ready. Each one still runs when the user types it.
  */
 function isHidden(
-  name: string,
+  { name, pluginId }: CommandInfo,
   commands: readonly CommandInfo[],
-  env: Record<string, string | undefined>,
+  on: boolean,
 ): boolean {
-  if (name !== "history-edit") return false
-  const wish = env.MINIMAL_AGENT_REWIND_UX
-  const on = wish === "1" || (wish !== "0" && REWIND_UX_DEFAULT)
-  return on && commands.some((command) => command.name === "rewind")
+  if (REWIND_NAMES.has(name)) return !on && pluginId === REWIND_PLUGIN
+  return name === "history-edit" && on && commands.some((command) => command.name === "rewind")
 }
+
+/**
+ * True when the command runs only as the whole text of the editor. This is the
+ * rule of the CLI: the switch is on, or the command is of the built-in plugin.
+ */
+const runsAsWholeText = ({ name, pluginId }: CommandInfo, on: boolean): boolean =>
+  REWIND_NAMES.has(name) && (on || pluginId === REWIND_PLUGIN)
 
 /**
  * Map the host's registered commands to menu items. Pure + dependency-free
@@ -50,7 +66,8 @@ export function commandItems(
   commands: readonly CommandInfo[],
   env: Record<string, string | undefined> = process.env,
 ): Item[] {
-  const shown = commands.filter(({ name }) => !isHidden(name, commands, env))
+  const on = rewindOn(env)
+  const shown = commands.filter((command) => !isHidden(command, commands, on))
   return shown.map((c) => ({
     slug: c.name,
     description: c.summary,
@@ -60,6 +77,7 @@ export function commandItems(
       kind: "command",
       pluginId: c.pluginId,
       ...(c.argHint ? { argHint: c.argHint } : {}),
+      ...(runsAsWholeText(c, on) ? { wholeText: true } : {}),
     },
   }))
 }

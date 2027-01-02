@@ -58,12 +58,25 @@ describe("the old name of /rewind", () => {
     expect(slugs(["history-edit", "rewind", "undo"], "1")).toEqual(["rewind", "undo"])
   })
 
-  it("stays in the menu when the new rewind is off", () => {
-    expect(slugs(["history-edit", "rewind", "undo"], "0")).toEqual([
-      "history-edit",
-      "rewind",
-      "undo",
-    ])
+  it("stays in the menu when the new rewind is off, and the 2 new names are not there", () => {
+    expect(slugs(["history-edit", "rewind", "undo"], "0")).toEqual(["history-edit"])
+  })
+
+  it("a /rewind or /undo of another plugin stays in the menu with the switch off", () => {
+    const mine = ["rewind", "undo"].map((name) => ({ name, summary: name, pluginId: "my-plugin" }))
+    const items = commandItems(mine, { MINIMAL_AGENT_REWIND_UX: "0" })
+    expect(items.map((item) => item.slug)).toEqual(["rewind", "undo"])
+  })
+
+  it("the rule of the whole text: the switch is on, or the command is of history-edit", () => {
+    const rule = (name: string, pluginId: string, wish: string) =>
+      commandItems([{ ...command(name), pluginId }], { MINIMAL_AGENT_REWIND_UX: wish }).map(
+        (item) => (item.payload as { wholeText?: boolean }).wholeText === true,
+      )
+    expect(rule("undo", "history-edit", "1")).toEqual([true])
+    expect(rule("rewind", "my-plugin", "1")).toEqual([true])
+    expect(rule("undo", "my-plugin", "0")).toEqual([false])
+    expect(rule("config", "history-edit", "1")).toEqual([false])
   })
 
   it("stays when there is no /rewind to take its place", () => {

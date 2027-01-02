@@ -65,6 +65,8 @@ const LOADING_MS = 150
 const POLL_MS = 1000
 /** A read that took longer than this is too slow for the poll. */
 const SLOW_READ_MS = 250
+/** With no answer in this time, the list opens without the removed chats. */
+const REMOVED_LIMIT_MS = 2000
 /** The CLI waits 10 s at most for the end of a turn. After this time the act did not start. */
 const START_LIMIT_MS = 15_000
 
@@ -390,13 +392,27 @@ class Flow {
 
   // The read
 
-  private async removedChats(host: HistoryEditHost): Promise<readonly RemovedChatInfo[]> {
+  /** The removed chats, or null when the host gives an error or no answer in time. */
+  private async removedChats(host: HistoryEditHost): Promise<readonly RemovedChatInfo[] | null> {
+    const late = Promise.withResolvers<never>()
+    const stop = this.deps.after(REMOVED_LIMIT_MS, () => late.reject(new Error("no answer")))
     try {
-      return (await host.sessionsWrite?.removedChats?.()) ?? []
+      const chats = host.sessionsWrite?.removedChats?.() ?? []
+      return (await Promise.race([chats, late.promise])) ?? []
     } catch (error) {
       this.warn("removedChats", error)
-      return []
+      return null
+    } finally {
+      stop()
     }
+  }
+
+  /** The removed chats that the open list shows. A later read that fails must not hide them. */
+  private knownRemoved(): readonly RemovedChatInfo[] | null {
+    const { state } = this
+    if (state.kind === "committing") return indexOf(state).removed
+    if (state.kind === "list") return state.index.removed
+    return "from" in state ? state.from.index.removed : null
   }
 
   /** Read the session one time. Null when the host cannot read it. */
@@ -413,10 +429,11 @@ class Flow {
       ])
       if (!view) return null
       const contextWindow = windowOf(host, view)
-      return buildIndex(view.records, removed, {
+      const index = buildIndex(view.records, removed ?? this.knownRemoved() ?? [], {
         ...(contextWindow !== undefined && { contextWindow }),
         ...(this.ctx.sideband && { sideband: this.ctx.sideband }),
       })
+      return removed ? index : { ...index, removedUnread: true }
     } catch (error) {
       this.warn("records", error)
       return null

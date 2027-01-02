@@ -20,9 +20,10 @@ import {
   openList,
   sample,
   staged,
+  step,
   TURN,
 } from "./machine.fixture.ts"
-import { step } from "./machine.ts"
+import { step as realStep } from "./machine.ts"
 import type { Event, State } from "./rewind-types.ts"
 
 /** The command pattern of the plugin, contract 2.4. */
@@ -294,6 +295,7 @@ describe("a long walk over keys and results", () => {
     const names_ = [...KEYS, ...MORE]
     const kinds = new Set<string>()
     let acts = 0
+    let lastEnter = -1000
     let state: State = CLOSED
     for (let i = 0; i < 6000; i++) {
       const now = i * 100
@@ -304,17 +306,19 @@ describe("a long walk over keys and results", () => {
       else if (state.kind === "loading" && next(2) === 0) event = { type: "loaded", index }
       else if (state.kind === "committing" && next(2) === 0) event = RESULTS[next(4)] ?? none
       else if (next(12) === 0) event = { type: "refresh", index }
-      const done = step(state, event, facts, now)
+      const done = realStep(state, event, facts, now)
       const ran = lines(done.effects)
       if (ran.length > 0) {
         acts++
         expect(event).toMatchObject({ type: "key", key: "Enter" })
         expect(state).not.toMatchObject({ error: "gone" })
         expect(facts.compacting).toBe(false)
+        expect(now - lastEnter).toBeGreaterThanOrEqual(250)
         expect(ran).toHaveLength(1)
         expect(ran[0]).toMatch(ACT_LINE)
         expect(ran[0]?.endsWith(" stop-turn")).toBe(facts.turnRunning)
       }
+      if (event.type === "key" && event.key === "Enter") lastEnter = now
       state = done.state
       kinds.add(state.kind)
       expect(["closed", "waiting"]).toContain(leave(state, now).kind)

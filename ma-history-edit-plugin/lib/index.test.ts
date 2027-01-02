@@ -13,7 +13,7 @@ import {
   typed,
   user,
 } from "./index.fixture.ts"
-import { buildIndex, expectFor, fullText, stripFor, summaryFor } from "./index.ts"
+import { buildIndex, expectFor, fullText, isBackNow, stripFor, summaryFor } from "./index.ts"
 import type { RemovedChatInfo, RewindExpect, SessionIndex } from "./rewind-types.ts"
 
 const build = (...records: unknown[]): SessionIndex => buildIndex(records, [])
@@ -378,6 +378,35 @@ describe("what an undo takes away", () => {
     expect(expectFor(index, "s-backup-02")).toEqual({ tailRecords: 0, lastTs: null })
     // An older removed chat replaces the full active chat.
     expect(stripFor(index, "s-backup-01")).toMatchObject({ laterPrompts: 2, firstLine: "r1" })
+  })
+
+  test("the chat that the last undo brought back: only the records after that undo", () => {
+    const restore = {
+      kind: "history_restore",
+      ts: "e",
+      restoredFrom: "s-backup-01",
+      savedAs: "s-backup-02",
+    }
+    const back = [
+      ...before,
+      typed("b", "two"),
+      call("1", "Edit", { file_path: "a.ts" }),
+      reply("r2"),
+    ]
+    const row = removedChat("s-backup-01", { firstNumber: 2 })
+    const still = buildIndex([...back, restore], [row])
+    expect(stripFor(still, "s-backup-01")).toMatchObject({ laterPrompts: 0, replies: 0, files: [] })
+    expect(summaryFor(still, "s-backup-01").counts).toMatchObject({ prompts: 0, firstNumber: 0 })
+    expect(expectFor(still, "s-backup-01")).toEqual({ tailRecords: 0, lastTs: null })
+    expect(isBackNow(still, "s-backup-01")).toBe(true)
+
+    const more = buildIndex([...back, restore, typed("c", "three"), reply("r3")], [row])
+    expect(stripFor(more, "s-backup-01")).toMatchObject({ laterPrompts: 1, firstLine: "r3" })
+    expect(expectFor(more, "s-backup-01")).toEqual({ tailRecords: 2, lastTs: at("09:01") })
+    expect(summaryFor(more, "s-backup-01").counts).toMatchObject({ firstNumber: 3, lastNumber: 3 })
+    expect(
+      isBackNow(buildIndex([...back, restore], [removedChat("s-backup-09")]), "s-backup-09"),
+    ).toBe(false)
   })
 
   test("rewind and stop: nothing goes away", () => {

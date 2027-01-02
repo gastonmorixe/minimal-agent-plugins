@@ -20,9 +20,9 @@ import {
   openList,
   sample,
   staged,
+  step,
   TURN,
 } from "./machine.fixture.ts"
-import { step } from "./machine.ts"
 import type { State } from "./rewind-types.ts"
 import { OLDER_ROW_ID } from "./rewind-types.ts"
 import { listItems } from "./view.ts"
