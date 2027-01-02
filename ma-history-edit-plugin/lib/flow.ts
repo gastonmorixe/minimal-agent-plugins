@@ -6,7 +6,7 @@
  * at the end of this file. A test makes its own flow with {@link createFlow}.
  */
 import { copy } from "./copy.ts"
-import { rewindUxOn } from "./flag.ts"
+import { rewindUxOn, rewindUxWish } from "./flag.ts"
 import type {
   CommandContext,
   EditorKeyPayload,
@@ -182,10 +182,7 @@ class Flow {
       const commands = ctx.listCommands?.().map((command) => command.name)
       if (commands) this.facts = { ...this.facts, commands }
     }
-    if (!this.hasEscHint) {
-      this.hasEscHint = true
-      setEscHint(ctx.emit, copy.escAgain)
-    }
+    this.giveEscHint(ctx)
     if (payload.result.halt) return
     // With no session there is no chat to go back in.
     if (this.state.kind === "closed" && !this.sid()) return
@@ -195,6 +192,13 @@ class Flow {
     this.dispatch({ type: "key", key, buffer, ...(text !== undefined && { text }) }, payload.result)
   }
 
+  /** Give the CLI the text that it shows after the first `Esc`, one time. */
+  private giveEscHint({ emit }: HookContext): void {
+    if (this.hasEscHint) return
+    this.hasEscHint = true
+    setEscHint(emit, copy.escAgain)
+  }
+
   /**
    * The editor text changed. In the staged editor the CLI sends no text keys,
    * so this is how the machine gets the text. In `waiting`, an empty editor
@@ -202,6 +206,8 @@ class Flow {
    */
   onBufferChanged(ctx: HookContext, text: string): void {
     this.editorText = text
+    // The CLI sends no key for a letter. So the text comes before the first key.
+    if (rewindUxWish(this.deps.env())) this.giveEscHint(ctx)
     const { state } = this
     if (state.kind === "staged") {
       if (text === this.stagedText) return
@@ -231,6 +237,12 @@ class Flow {
     if (!this.sid()) return { kind: "error", message: "rewind needs an active session" }
     const before = this.state
     if (before.kind !== "closed" && before.kind !== "waiting") return NONE
+    if (ONE_COMMAND.test(this.editorText)) {
+      // The slash menu runs a command and leaves its text in the editor. The panel
+      // would save that text as the draft.
+      this.editorText = ""
+      setEditorText(ctx.emit, "")
+    }
     // The text of the command itself is not a draft. Another text is: a draft that came
     // back just before the command, or a text that the user typed after it.
     const text = ONE_COMMAND.test(this.editorText) ? "" : this.editorText
@@ -249,8 +261,15 @@ class Flow {
     const { emit } = ctx
     const agent = ctx.agent ?? this.ctx.agent
     const host = ctx.host ?? this.ctx.host
+    const sideband = ctx.sideband ?? this.ctx.sideband
     const log = ctx.log ?? this.ctx.log
-    this.ctx = { emit, ...(agent && { agent }), ...(host && { host }), ...(log && { log }) }
+    this.ctx = {
+      emit,
+      ...(agent && { agent }),
+      ...(host && { host }),
+      ...(sideband && { sideband }),
+      ...(log && { log }),
+    }
   }
 
   private sid(): string | undefined {
@@ -396,6 +415,7 @@ class Flow {
       const contextWindow = windowOf(host, view)
       return buildIndex(view.records, removed, {
         ...(contextWindow !== undefined && { contextWindow }),
+        ...(this.ctx.sideband && { sideband: this.ctx.sideband }),
       })
     } catch (error) {
       this.warn("records", error)

@@ -4,13 +4,19 @@
  */
 import { describe, expect, test } from "bun:test"
 
+import { pluginSideband } from "../../tests/support/sideband.ts"
+
+import oldTags from "./__fixtures__/old-tags.json"
 import { call, type Raw, reply, result, typed, user } from "./index.fixture.ts"
 import { buildIndex } from "./index.ts"
 import type { IndexEntry } from "./rewind-types.ts"
 
+/** The real codec. It writes the tags, and the index reads them with it. */
+const sb = await pluginSideband()
+
 /** The entry of the last record of `records`. */
 function last(...records: Raw[]): IndexEntry {
-  const entry = buildIndex(records, []).entries.at(-1)
+  const entry = buildIndex(records, [], { sideband: sb }).entries.at(-1)
   if (!entry) throw new Error("no entry")
   return entry
 }
@@ -51,27 +57,28 @@ describe("the guess for a record with no origin", () => {
     const marked = [{ type: "text", text: "tasks", sideband: { kind: "tasks" } }]
     expect(last(user("u", "", { content: marked }))).toMatchObject({ typed: false, origin: "note" })
     for (const tag of [
-      '<ma::agent::tasks count="1">',
-      "<ma::plugin::memory::saved>",
-      "\n<ma::context::compaction />",
-      "<MA::AGENT::policy>",
-      '<memory-saved id="1">',
+      sb.open("tasks", { attrs: { total: 1 } }),
+      `\n${sb.render("compaction")}`,
+      sb.open("policy").toUpperCase(),
+      ...oldTags.harness,
     ]) {
       expect(guess(tag)).toBe("note")
     }
   })
 
   test("an inline tag is a part of a typed prompt", () => {
-    expect(guess('<ma::agent::paste id="a" lines="3" /> what is this?')).toBe("typed")
-    expect(guess('<ma::agent::prompt name="review" />')).toBe("typed")
-    expect(guess('<ma::intercom::peer name="Ada" /> ask her')).toBe("typed")
-    expect(guess("<system-reminder> is a tag that I want to parse")).toBe("typed")
+    expect(guess(`${sb.render("paste", { attrs: { id: "a", lines: 3 } })} what is this?`)).toBe(
+      "typed",
+    )
+    expect(guess(sb.render("prompt", { attrs: { name: "review" } }))).toBe("typed")
+    expect(guess(`${sb.render("intercom-peer", { attrs: { name: "Ada" } })} ask her`)).toBe("typed")
+    for (const text of oldTags.typed) expect(guess(text)).toBe("typed")
   })
 
   test("harness blocks go out of the text, and the typed block stays", () => {
     const content = [
       { type: "text", text: "the time", sideband: { kind: "policy" } },
-      { type: "text", text: "<ma::agent::turn-aborted />" },
+      { type: "text", text: sb.render("turn-aborted") },
       { type: "text", text: "go on" },
     ]
     expect(last(user("u", "", { content }))).toMatchObject({ typed: true, text: "go on" })

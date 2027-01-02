@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test"
 
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
+
+import { pluginSideband } from "../../tests/support/sideband.ts"
+
 import { copy } from "./copy.ts"
 import { World } from "./flow.fixture.ts"
-import { at, type Raw, reply, shortSession } from "./index.fixture.ts"
+import { at, type Raw, reply, shortSession, user } from "./index.fixture.ts"
 import { buildIndex, expectFor } from "./index.ts"
 import type { RewindFailureCode } from "./rewind-types.ts"
 
@@ -161,8 +165,10 @@ describe("must 1: the text of the staged editor", () => {
     expect(world.rewinds).toEqual([])
   })
 
-  test("with the flow closed, a new text emits nothing", async () => {
+  test("with the flow closed, a new text emits nothing after the first Esc text", async () => {
     const world = new World()
+    await world.type("h")
+    world.emitted.length = 0
     await world.type("hello")
     expect(world.emitted).toEqual([])
   })
@@ -361,15 +367,30 @@ describe("the open", () => {
     await open
   })
 
+  const ESC_TEXT = [
+    "editor.footer.set",
+    { owner: "history-edit", source: "history-edit", lines: [], escHint: copy.escAgain },
+  ] as const
+
   test("the first key gives the CLI the text for the first Esc, one time", async () => {
     const world = new World()
     await world.keys("a", "b")
-    expect(world.emitted).toEqual([
-      [
-        "editor.footer.set",
-        { owner: "history-edit", source: "history-edit", lines: [], escHint: copy.escAgain },
-      ],
-    ])
+    expect(world.emitted).toEqual([[...ESC_TEXT]])
+  })
+
+  test("the first editor text gives it too: a letter is not a key of the hook", async () => {
+    const world = new World()
+    await world.type("a draft")
+    expect(world.emitted).toEqual([[...ESC_TEXT]])
+    await world.press("Enter")
+    expect(world.emitted).toHaveLength(1)
+  })
+
+  test("with the switch off, the first editor text gives nothing", async () => {
+    const world = new World()
+    world.wish = "0"
+    world.flow.onBufferChanged(world.ctx, "a draft")
+    expect(world.emitted).toEqual([])
   })
 
   test("must 7: a strip text has 400 characters at most", async () => {
@@ -377,6 +398,32 @@ describe("the open", () => {
     await world.open()
     const texts = world.view?.strip.flatMap((row) => row.parts.map((part) => part.text.length))
     expect(Math.max(...(texts ?? []))).toBe(400)
+  })
+})
+
+describe("a harness block of an old session, with no mark and no origin", () => {
+  const openList = async (sideband?: SidebandApi) => {
+    const tags = await pluginSideband()
+    const world = new World([...shortSession(), user("old", tags.render("turn-aborted"))])
+    const ctx = { ...world.ctx, argv: "", ...(sideband && { sideband }) }
+    await world.flow.onCommand(ctx, "rewind")
+    // The next calls have no `sideband`: the flow keeps the one of the command.
+    await world.turnEnd()
+    const ids = world.view?.rows?.map((row) => ("id" in row ? row.id : row.kind))
+    return { ids, warnings: world.warnings }
+  }
+
+  test("with the sideband API it is not a typed row", async () => {
+    const { ids, warnings } = await openList(await pluginSideband())
+    expect(ids).toContain("p9")
+    expect(ids).not.toContain("old")
+    expect(warnings).toEqual([])
+  })
+
+  test("with no sideband API the list still opens, and it is a typed row", async () => {
+    const { ids, warnings } = await openList()
+    expect(ids).toContain("old")
+    expect(warnings).toEqual([])
   })
 })
 
@@ -457,6 +504,34 @@ describe("a command typed in the editor of the flow", () => {
     await world.open()
     await world.keys("ArrowRight", "ArrowDown", "Enter")
     await send(world, "undo")
+    expect(world.view?.rows?.[world.view.selected ?? 0]).toMatchObject({ kind: "removed" })
+    await world.keys("ArrowDown", "Enter")
+    expect(world.view?.draftRow).toBe("my draft")
+  })
+
+  /** The slash menu takes the Enter and runs the command. The text stays in the editor. */
+  async function pick(world: World, text: string, name: "rewind" | "undo"): Promise<void> {
+    await world.type(text)
+    await world.press("Enter")
+    await world.command(name)
+  }
+
+  test("from the slash menu, closed: the command text goes before the panel saves the draft", async () => {
+    const world = new World()
+    await pick(world, "/rew", "rewind")
+    expect(world.buffer).toBe("")
+    const channels = world.channels()
+    const cleared = channels.indexOf("editor.buffer.set")
+    expect(cleared).toBeGreaterThan(-1)
+    expect(cleared).toBeLessThan(channels.indexOf("editor.overlay.open"))
+  })
+
+  test("from the slash menu, waiting: the command text does not go into the draft", async () => {
+    const world = new World()
+    await world.open()
+    await world.keys("ArrowRight", "ArrowDown", "Enter")
+    await pick(world, "/undo", "undo")
+    expect(world.buffer).toBe("")
     expect(world.view?.rows?.[world.view.selected ?? 0]).toMatchObject({ kind: "removed" })
     await world.keys("ArrowDown", "Enter")
     expect(world.view?.draftRow).toBe("my draft")

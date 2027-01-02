@@ -35,6 +35,41 @@ const ITEMS: Item[] = [
 // buffer-changed transitions
 // ---------------------------------------------------------------------------
 
+describe("Enter on a command that runs only as the whole text", () => {
+  const items = ["rewind", "undo", "config"].map((slug) => mkItem(slug))
+  const enter = (text: string, tokenStart: number) => {
+    const ctx = { ...mkCtx(items), bufferText: text }
+    const arm = { kind: "slash-typed", trigger: "/", cursor: tokenStart + 1 } as const
+    const armed = transition(CLOSED, arm, ctx).state
+    const changed = { kind: "buffer-changed", text, cursor: text.length } as const
+    const open = transition(armed, changed, ctx).state
+    return transition(open, { kind: "key", name: "Enter" }, ctx)
+  }
+
+  it("runs from the whole text, also from the start of its name", () => {
+    for (const text of ["/undo", "/un"]) {
+      expect(enter(text, 0).effects).toContainEqual({ kind: "run-command", slug: "undo" })
+    }
+  })
+
+  it("with other text in the editor, the name is completed and the editor sends the prompt", () => {
+    for (const text of ["explain /undo", "explain /un"]) {
+      const result = enter(text, 8)
+      expect(result.state).toBe(CLOSED)
+      // No halt and no command: the Enter of the editor sends the text, as for a skill.
+      expect(result.effects).toEqual([
+        { kind: "clear-footer" },
+        { kind: "set-buffer", text: "explain /undo", cursor: 13 },
+      ])
+    }
+  })
+
+  it("another command runs from the middle of a text, as before", () => {
+    const { effects } = enter("explain /config", 8)
+    expect(effects).toContainEqual({ kind: "run-command", slug: "config" })
+  })
+})
+
 describe("transition — buffer-changed (activation)", () => {
   it("typing '/' from empty opens the menu with empty query", () => {
     const r = transition(CLOSED, { kind: "buffer-changed", text: "/" }, mkCtx())

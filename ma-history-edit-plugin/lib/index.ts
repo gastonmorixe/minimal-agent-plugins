@@ -8,6 +8,8 @@
  * each field is checked before use.
  */
 
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
+
 import type {
   IndexEntry,
   RemovedChatInfo,
@@ -19,6 +21,8 @@ import type {
 
 type Fields = Record<string, unknown>
 type Word = NonNullable<IndexEntry["origin"]>
+/** The slice of `ctx.sideband` that tells which tag starts a text. */
+type TagReader = Pick<SidebandApi, "leadingKind" | "kindInfo">
 
 /** Work of a tool call. It counts only when the call did not fail. */
 type Work =
@@ -74,13 +78,6 @@ const COUNTED = new Set(["user", "assistant", "tool_result", "compact"])
 const ASIDE = new Set(["note", "control_action"])
 const TYPED_SOURCES = new Set(["user", "command", "expand"])
 
-/**
- * The start of a harness block of an old session, which has no mark. The tags
- * `paste`, `prompt` and `redacted-asset` are a part of typed text.
- */
-const HARNESS_TAG =
-  /^\s*<(?:ma::(?:agent::(?!(?:paste|prompt|redacted-asset)\b)|plugin::|context::)[a-z]|(?:mode-change|memory-saved|short-term-memory)\b)/i
-
 /** The limit of one stored line. No row of the screen is longer. */
 const LINE_MAX = 400
 const SUMMARY_MAX = 200
@@ -117,17 +114,21 @@ function cut(text: string, max: number): string {
 
 // The prompts
 
-function isHarnessBlock(block: Fields): boolean {
-  return (
-    (block.sideband !== undefined && block.sideband !== null) ||
-    HARNESS_TAG.test(stringOf(block.text))
-  )
+/**
+ * A block that the harness wrote. A block of an old session has no mark, so the
+ * tag at its start tells it. An inline tag, such as a paste, is a part of typed text.
+ */
+function isHarnessBlock(block: Fields, tags: TagReader | undefined): boolean {
+  if (block.sideband !== undefined && block.sideband !== null) return true
+  const kind = tags?.leadingKind(stringOf(block.text))
+  const info = kind === undefined ? undefined : tags?.kindInfo(kind)
+  return info !== undefined && info.direction === "to-model" && info.placement !== "inline"
 }
 
 /** The text of a user record with no harness blocks. */
-function promptText(content: unknown): string {
+function promptText(content: unknown, tags: TagReader | undefined): string {
   return blocksOf(content)
-    .filter((block) => block.type === "text" && !isHarnessBlock(block))
+    .filter((block) => block.type === "text" && !isHarnessBlock(block, tags))
     .map((block) => stringOf(block.text))
     .join("\n")
 }
@@ -238,6 +239,8 @@ function tokensOf(usage: unknown): number | null {
 interface IndexOptions {
   /** The window of the model in tokens. Without it the strips have no context percent. */
   contextWindow?: number
+  /** `ctx.sideband`. Without it, a harness block with no mark counts as typed text. */
+  sideband?: TagReader
 }
 
 /**
@@ -272,7 +275,7 @@ export function buildIndex(
   let afterTool = false
 
   const addUser = (record: Fields, ts: string): void => {
-    const text = promptText(record.content)
+    const text = promptText(record.content, opts?.sideband)
     const images = blocksOf(record.content).filter((block) => block.type === "image").length
     const origin = writerOf(record, text, images, afterTool)
     sums.marks.push({ ...now })
@@ -542,12 +545,12 @@ export function summaryFor(index: SessionIndex, id: string): RemovedSummary {
  *
  * @throws Error when no user record has the id
  */
-export function fullText(records: readonly unknown[], id: string): string {
+export function fullText(records: readonly unknown[], id: string, sideband?: TagReader): string {
   let entry = 0
   for (const raw of records) {
     const record = fieldsOf(raw)
     if (record.kind !== "user") continue
-    if (idOf(record, entry) === id) return promptText(record.content)
+    if (idOf(record, entry) === id) return promptText(record.content, sideband)
     entry++
   }
   throw new Error(`The session has no prompt with the id "${id}"`)

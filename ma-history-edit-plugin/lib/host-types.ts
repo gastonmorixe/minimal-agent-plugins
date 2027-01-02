@@ -3,6 +3,7 @@ import type {
   SessionsReadApi,
   SessionsWriteApi,
 } from "@minimal-agent/core/plugin-api/types/host-capabilities"
+import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
 export type EmitFn = (channel: string, payload?: unknown) => void
 
@@ -50,6 +51,7 @@ export interface CommandContext {
   emit: EmitFn
   agent?: { sessionId: string }
   host?: HistoryEditHost
+  sideband?: SidebandApi
   log?: { warn(source: string, message: string): void }
 }
 
@@ -57,6 +59,7 @@ export interface HookContext {
   emit: EmitFn
   agent?: { sessionId: string }
   host?: HistoryEditHost
+  sideband?: SidebandApi
   /** The registered commands. A command handler does not get them. */
   listCommands?: () => readonly { name: string }[]
   log?: { warn(source: string, message: string): void }

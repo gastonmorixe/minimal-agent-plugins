@@ -251,7 +251,7 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
       // ONE Enter open `/config`'s TUI (the old path rewrote the buffer to
       // `/config ` and relied on a follow-up submit, which raced the async
       // buffer-changed re-open and took several Enters + leaked to scrollback).
-      if (selected.category === "act") {
+      if (selected.category === "act" && !isPartOfPrompt(state, selected.slug, ctx.bufferText)) {
         return {
           state: CLOSED,
           effects: [
@@ -261,9 +261,10 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
           ],
         }
       }
-      // A skill row (model-routed): replace the buffer with `<trigger><slug>`
-      // and let the editor's default submit handle the rest. No halt — we
-      // want submit to fire on the rewritten buffer.
+      // A skill row (model-routed), or a command name that is only a part of a
+      // prompt: replace the token with `<trigger><slug>` and let the editor's
+      // default submit handle the rest. No halt: we want submit to fire on the
+      // rewritten buffer.
       const completed = completeIntoBuffer(ctx.bufferText ?? "", state, selected.slug, false)
       return {
         state: CLOSED,
@@ -287,6 +288,22 @@ function onKey(state: State, key: KeyName, ctx: TransitionCtx): TransitionResult
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The commands that run only as the whole text of the editor. With other text,
+ * the name is a part of a prompt, for example `explain /undo`.
+ */
+const WHOLE_TEXT_COMMANDS: ReadonlySet<string> = new Set(["rewind", "undo"])
+
+/** True when `slug` is such a command and the editor has more text than its token. */
+function isPartOfPrompt(
+  state: Extract<State, { kind: "open" }>,
+  slug: string,
+  text: string | undefined,
+): boolean {
+  if (text === undefined || !WHOLE_TEXT_COMMANDS.has(slug)) return false
+  return `${text.slice(0, state.tokenStart)}${text.slice(state.tokenEnd)}`.trim() !== ""
+}
 
 /** Replace the active slash token while preserving text before and after it. */
 export function completeIntoBuffer(

@@ -1,0 +1,4 @@
+{
+  "harness": ["<ma::plugin::memory::saved>", "<memory-saved id=\"1\">"],
+  "typed": ["<system-reminder> is a tag that I want to parse"]
+}
