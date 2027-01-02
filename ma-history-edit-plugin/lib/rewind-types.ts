@@ -105,13 +105,18 @@ export interface LoadingState {
   kept: KeptEdits
 }
 
+/** The `selectedId` of the row "N older removed chats". */
+export const OLDER_ROW_ID = "older"
+
 export interface ListState {
   kind: "list"
   draft: Draft
   index: SessionIndex
-  /** A prompt id, or a `removedChatId`. */
+  /** A prompt id, a `removedChatId`, or `OLDER_ROW_ID`. */
   selectedId: string
   filter: string
+  /** The index of the first visible list row. Absent: the view finds it from the selection. */
+  top?: number
   showAll: boolean
   /** True while the group of the older removed chats is open. */
   olderOpen: boolean
@@ -134,7 +139,8 @@ export interface StagedState {
   from: ListState
   targetId: string
   original: string
-  question: null | "same" | "turn" | "many"
+  /** `empty`: `Enter` with no text. It is a hint and not a question. */
+  question: null | "same" | "turn" | "many" | "empty"
   error: null | CommitError
   mode: "send" | "stop"
 }
@@ -154,6 +160,8 @@ export interface WaitingState {
   kind: "waiting"
   draft: Draft
   kept: KeptEdits
+  /** The number of the prompt that waits in the editor. Absent when nobody typed it. */
+  number?: number
 }
 
 export type State =
