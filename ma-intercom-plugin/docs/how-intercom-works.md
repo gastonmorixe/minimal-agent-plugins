@@ -101,7 +101,7 @@ The code uses a session id in a path only when the id has 1 to 128 chars from th
 ## The tools
 
 The manifest declares `Peers`, `Send` and `Inbox` (`manifest.json:22,70,110`).
-The manifest description and the wake text name them with the `Intercom` prefix (`manifest.json:5`, `lib/beat.ts:111-123`).
+The manifest description and the wake text name them with the `Intercom` prefix (`manifest.json:5`, `lib/wake-policy.ts`).
 With no session id, each tool returns "Intercom is inactive" (`lib/identity.ts:121-122`, `handlers/send.ts:24-30`).
 
 | Tool            | Parameters                                                                                        | Limits                                                                                                                                                                  | Result                                                                                                        |
@@ -176,7 +176,7 @@ The number on an arrow is the number of the step in the list below.
 7. At the start of a run the attachment renders a bounded `intercom-inbox` block. It includes at most 50 messages and 64 KiB with framing. It summarizes omitted mail and gives an excerpt for an oversized message. The original remains in the mailbox (`handlers/inbox_attachment.ts`). The host then reports `answered` or `discarded`. Only `answered` moves `seen`. Discarded mail comes again with the next turn.
 8. Model B reads the block, ignores an `id` that it saw before, and replies with `IntercomSend` if necessary.
 
-The wake text of step 5 holds the message count, the senders, and the first 140 chars of the latest body (`lib/beat.ts:111-123`).
+The wake text of step 5 holds the message count, the senders, and the first 140 chars of the latest body (`lib/wake-policy.ts`).
 In step 6, a queued inject has no `ownTurn`. So it can go into the turn that runs, at a tool boundary (`minimal-agent-cli/src/repl-prompt-inject.ts:9-12`).
 The block of step 7 has the attributes `count` and `interrupt`, and `trust: "harness"` (`manifest.json:219-236`).
 Each message in the block is one header line, then the body with a 4-space indent (`lib/render.ts:242-260`):

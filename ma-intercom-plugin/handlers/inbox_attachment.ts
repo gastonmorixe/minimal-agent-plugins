@@ -52,6 +52,7 @@ import {
   READ_WINDOW_BYTES,
   readForward,
 } from "../lib/inbox-reader.ts"
+import { isBelowMarks } from "../lib/inbox-scan.ts"
 import { cursorPath, inboxPath } from "../lib/paths.ts"
 
 /** The part of the window for the read that finds the first omitted message: 1 of 8. */
@@ -68,6 +69,8 @@ export interface InboxAttachmentOptions {
   readonly deliveryReceipts?: boolean
 }
 
+type InboxStat = NonNullable<ReturnType<InboxIo["stat"]>>
+
 /** The unseen mail that one bounded read found. */
 interface Unseen {
   readonly envelopes: readonly Envelope[]
@@ -82,7 +85,7 @@ interface Unseen {
 interface ReadJob {
   readonly path: string
   readonly io: InboxIo
-  readonly identity: FileIdentity
+  readonly identity: InboxStat
   readonly cursor: Cursor
   /** The `seen` count that still hides messages after a known position. */
   readonly seen: number
@@ -126,11 +129,12 @@ export class InboxAttachment implements TurnAttachmentProducer {
     const path = inboxPath(sid, this.env)
     const cpath = cursorPath(sid, this.env)
     const { io = nodeInboxIo } = this.options
-    let identity: ReturnType<InboxIo["stat"]>
+    let identity: InboxStat | null
     let unseen: Unseen | null
     try {
-      identity = io.stat(path)
-      unseen = identity && this.readUnseen(path, io, identity, readCursor(cpath))
+      const found = this.readMarks(path, cpath, io)
+      identity = found.file
+      unseen = identity && this.readUnseen(path, io, identity, found.cursor)
     } catch {
       // A file that cannot be read now gives no attachment. No mark moves.
       return null
@@ -159,21 +163,37 @@ export class InboxAttachment implements TurnAttachmentProducer {
     const sid = this.sid?.trim()
     const { offers } = this
     if (!sid || !offers.has(block)) return
-    if (outcome === "discarded") {
-      offers.release(block)
-      return
-    }
     const { io = nodeInboxIo } = this.options
     const path = inboxPath(sid, this.env)
     try {
-      const identity = io.stat(path)
+      const cpath = cursorPath(sid, this.env)
+      const { file } = this.readMarks(path, cpath, io)
       // A replaced file drops the offer, so the answer moves no mark.
-      offers.check(path, identity, io)
-      if (identity && offers.has(block)) this.confirm(cursorPath(sid, this.env), identity, block)
+      offers.check(path, file, io)
+      if (outcome === "answered" && file && offers.has(block)) this.confirm(cpath, file, block)
     } catch {
       // The file cannot be checked now, so a later turn shows the mail again.
-      offers.release(block)
     }
+    // Nothing to do after an answer that was confirmed.
+    offers.release(block)
+  }
+
+  /**
+   * The stored cursor, then the file, in this order (see {@link isBelowMarks}).
+   * A file that is too short for the cursor resets it now. Later the file can
+   * grow to the old position, and then nothing shows the truncation.
+   */
+  private readMarks(
+    path: string,
+    cpath: string,
+    io: InboxIo,
+  ): { cursor: Cursor; file: InboxStat | null } {
+    const cursor = readCursor(cpath)
+    const file = io.stat(path)
+    const { pos } = cursor
+    if (!file || pos?.ino !== file.ino || !isBelowMarks(file.size, pos)) return { cursor, file }
+    this.offers.clear()
+    return { cursor: resetCursor(cpath, file), file }
   }
 
   /** The model got the block: move `seen` over all answered mail with no gap before it. */
@@ -198,7 +218,7 @@ export class InboxAttachment implements TurnAttachmentProducer {
   private readUnseen(
     path: string,
     io: InboxIo,
-    identity: FileIdentity & { readonly size: number },
+    identity: InboxStat,
     stored: Cursor,
   ): Unseen | null {
     const { offers } = this
@@ -230,9 +250,13 @@ function readAll(job: ReadJob, free: readonly MailRange[]): Unseen | null {
   const lastPart = parts.at(-1)
   // Older code counted a valid last line before it had its `\n`, so a
   // difference of one is possible. More means that the counts are for another
-  // file: then show this mail again, because a skip would be silent.
+  // file: then show this mail again, because a skip would be silent. Only a range
+  // up to the end of the file can show it: other offers can hold the later mail.
+  const isAtEnd = free.at(-1)?.end === job.identity.size
   const reset =
-    lastPart !== undefined && hidden(job, lastPart.startCount) > lastPart.items.length + 1
+    isAtEnd &&
+    lastPart !== undefined &&
+    hidden(job, lastPart.startCount) > lastPart.items.length + 1
   const envelopes = parts.flatMap((part) =>
     part.items.slice(reset ? 0 : hidden(job, part.startCount)).map((item) => item.env),
   )

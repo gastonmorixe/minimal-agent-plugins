@@ -58,6 +58,16 @@ export interface InboxScan {
   readonly oversized: readonly OversizedLine[]
 }
 
+/**
+ * Is the file shorter than a stored position? Then it was truncated in place,
+ * because each position was inside the file when it was written. Read the cursor
+ * BEFORE the size: another process can append and move a mark between the two.
+ */
+export function isBelowMarks(size: number, pos: CursorPositions): boolean {
+  const { scanEnd, seenEnd = 0, wokenEnd = 0, readEnd = 0 } = pos
+  return size < Math.max(scanEnd, seenEnd, wokenEnd, readEnd)
+}
+
 /** An identity that no file has. The cursor loader drops positions that use it. */
 const NO_FILE: FileIdentity = { dev: "", ino: "" }
 
@@ -121,7 +131,7 @@ export function scanInbox(path: string, stored: Cursor, options: ScanOptions = {
 
   const replaced =
     stored.pos !== undefined &&
-    (stat.size < stored.pos.scanEnd ||
+    (isBelowMarks(stat.size, stored.pos) ||
       !isPositionValid(path, stored.pos.skipFrom ?? stored.pos.scanEnd, stored.pos, io))
   const cursor: Cursor = replaced ? { seen: 0, woken: 0, read: 0 } : stored
   const { pos } = cursor

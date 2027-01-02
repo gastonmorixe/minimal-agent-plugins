@@ -44,9 +44,11 @@ export class InboxOffers {
     return [...[...this.pending.values()].flat(), ...this.answered].toSorted(byStart)
   }
 
-  /** Forget all offers and the base. The mail is then offered again. */
+  /**
+   * Forget all offers and the base. The mail is then offered again. The inode
+   * stays, because `check` does not test an offer of an unknown file.
+   */
   clear(): void {
-    this.ino = undefined
     this.base = undefined
     this.pending.clear()
     this.answered = []

@@ -21,7 +21,7 @@ import { runGc } from "../lib/gc.ts"
 import type { LiveAreaHandlerContext } from "../lib/host-types.ts"
 import { selfIdentity, thisHost } from "../lib/identity.ts"
 import { sessionOffers } from "../lib/inbox-offers.ts"
-import { nodeInboxIo } from "../lib/inbox-reader.ts"
+import { nodeInboxIo, READ_WINDOW_BYTES } from "../lib/inbox-reader.ts"
 import { type InboxScan, scanInbox } from "../lib/inbox-scan.ts"
 import { cursorPath, inboxPath, sessionLogPath } from "../lib/paths.ts"
 import { phaseFromMtime } from "../lib/presence.ts"
@@ -57,7 +57,8 @@ function wakeStateFor(key: string): WakeState {
 function scanWithOffers(path: string, cursorFile: string, cursor: Cursor): InboxScan {
   const offers = sessionOffers.find(cursorFile)
   offers?.check(path, nodeInboxIo.stat(path))
-  const scan = scanInbox(path, cursor)
+  // The check of the offers can read one byte, which is part of the window.
+  const scan = scanInbox(path, cursor, { maxBytes: READ_WINDOW_BYTES - 1 })
   // The same file was truncated, so the positions of the offers are wrong too.
   if (scan.reset && scan.reset.ino === cursor.pos?.ino) offers?.clear()
   if (scan.marks?.countAt) offers?.learnCounts(scan.marks.countAt)

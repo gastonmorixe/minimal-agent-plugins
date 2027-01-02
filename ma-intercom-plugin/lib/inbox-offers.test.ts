@@ -20,17 +20,19 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test"
 
 import { pluginSideband } from "../../tests/support/sideband.ts"
 import beat from "../handlers/beat.ts"
 import { InboxAttachment, type InboxAttachmentOptions } from "../handlers/inbox_attachment.ts"
 
-import { readCursor, writeCursor } from "./cursors.ts"
+import * as cursors from "./cursors.ts"
+import { advanceCursor, readCursor, writeCursor } from "./cursors.ts"
 import { buildEnvelope, type Envelope, parseInbox, serializeEnvelope } from "./envelope.ts"
 import type { AttachmentTextBlock } from "./host-types.ts"
-import { type InboxOffers, OffersRegistry } from "./inbox-offers.ts"
+import { type InboxOffers, OffersRegistry, sessionOffers } from "./inbox-offers.ts"
 import { type InboxIo, nodeInboxIo } from "./inbox-reader.ts"
+import { scanInbox } from "./inbox-scan.ts"
 import { cursorPath, inboxPath } from "./paths.ts"
 
 const sb = await pluginSideband()
@@ -234,6 +236,19 @@ describe("offers", () => {
 })
 
 describe("limits and failures", () => {
+  it("keeps an old count that is higher than a released range before another offer", () => {
+    const att = producer()
+    send("m0.")
+    const first = offer(att)
+    send("m1.", "m2.", "m3.")
+    offer(att)
+    att.onDelivery(first, "discarded")
+    // An old version showed all mail. It stores counts only.
+    writeCursor(cursorFile, { seen: 4, woken: 4, read: 2 })
+    expect(att.toAttachment()).toBeNull()
+    expect(readCursor(cursorFile)).toEqual({ seen: 4, woken: 4, read: 2 })
+  })
+
   it("reads at most one window for each offer and each receipt", () => {
     const windowBytes = 64 * 1024
     const { io, take } = countingIo()
@@ -387,6 +402,105 @@ describe("wakes", () => {
   })
 })
 
+describe("truncations in place", () => {
+  /** A message whose line is as long as the lines of `m4.` and `m5.` together. */
+  const double = (name: string): string => name + "x".repeat(Buffer.byteLength(line("m4.")))
+
+  for (const hasBeats of [false, true]) {
+    for (const receipt of ["answered", "discarded"] as const) {
+      it(`loses no mail after two, with an offer between them (${receipt}, beats: ${hasBeats})`, async () => {
+        const maybeBeat = async (): Promise<void> => {
+          if (hasBeats) await tick()
+        }
+        const att = producer()
+        send(...numbered(0, 3, "x".repeat(3_000)))
+        att.onDelivery(offer(att), "answered")
+        await maybeBeat()
+        writeFileSync(inbox, line(double("m3.")))
+        const oldEnd = size()
+        const block = offer(att)
+        writeFileSync(inbox, line("m4."))
+        att.onDelivery(block, receipt)
+        await maybeBeat()
+        send("m5.")
+        expect(size()).toBe(oldEnd)
+        await maybeBeat()
+        expect(names(att.toAttachment()?.text ?? "")).toEqual(["m4.", "m5."])
+      })
+    }
+  }
+
+  for (const check of ["receipt", "beat", "turn"]) {
+    for (const receipt of ["answered", "discarded"] as const) {
+      it(`resets a stored position after the end of the file (${check} first, ${receipt})`, async () => {
+        const att = producer()
+        send(double("m0."))
+        const oldEnd = size()
+        att.onDelivery(offer(att), "answered")
+        send("m1.")
+        const block = offer(att)
+        // A turn on the empty file offers nothing, but it sees the truncation.
+        writeFileSync(inbox, check === "turn" ? "" : line("m4."))
+        if (check === "beat") await tick()
+        if (check === "turn") expect(att.toAttachment()).toBeNull()
+        att.onDelivery(block, receipt)
+        if (check === "turn") send("m4.")
+        send("m5.")
+        expect(size()).toBe(oldEnd)
+        expect(names(att.toAttachment()?.text ?? "")).toEqual(["m4.", "m5."])
+      })
+    }
+  }
+
+  for (const moment of ["before", "after"]) {
+    it(`resets nothing when another process appends and marks ${moment} the stat`, () => {
+      let isArmed = false
+      const io: InboxIo = {
+        read: (...args) => nodeInboxIo.read(...args),
+        stat(path) {
+          const old = nodeInboxIo.stat(path)
+          if (!isArmed || !old) return old
+          isArmed = false
+          send("m8.")
+          advanceCursor(cursorFile, { identity: old, seenEnd: size() })
+          return moment === "before" ? nodeInboxIo.stat(path) : old
+        },
+      }
+      const att = producer({ io })
+      send("m0.")
+      att.onDelivery(offer(att), "answered")
+      advanceCursor(cursorFile, { read: 1 })
+      const interrupted = <T>(run: () => T): T => {
+        isArmed = true
+        const result = run()
+        expect(isArmed).toBe(false)
+        expect(readCursor(cursorFile)).toMatchObject({ read: 1, pos: { seenEnd: size() } })
+        return result
+      }
+      interrupted(() => att.toAttachment())
+      for (const receipt of ["answered", "discarded"] as const) {
+        send("m1.")
+        const block = offer(att)
+        interrupted(() => att.onDelivery(block, receipt))
+      }
+      const stored = readCursor(cursorFile)
+      expect(interrupted(() => scanInbox(inbox, stored, { io })).reset).toBeNull()
+    })
+  }
+
+  it("loses no mail when the truncated file is then replaced during an offer", () => {
+    const att = producer()
+    send("m0.", "m1.")
+    att.onDelivery(offer(att), "answered")
+    writeFileSync(inbox, line("m2."))
+    const block = offer(att)
+    writeFileSync(`${inbox}.new`, line("m3."))
+    renameSync(`${inbox}.new`, inbox)
+    att.onDelivery(block, "answered")
+    expect(names(att.toAttachment()?.text ?? "")).toEqual(["m3."])
+  })
+})
+
 /** A small seeded generator (mulberry32). Gives numbers from 0 to below 1. */
 function seeded(seed: number): () => number {
   let a = seed
@@ -399,47 +513,133 @@ function seeded(seed: number): () => number {
 }
 
 describe("random sequences", () => {
-  async function runSequence(seed: number): Promise<void> {
+  /**
+   * Why mail can be lost after a truncation in place. `same-end`: a line ends
+   * at an old position before any check, so no check sees the truncation.
+   * `old-version`: there are only counts, which cannot show it.
+   */
+  type Limit = "same-end" | "old-version"
+  type Mode = "all" | "no old version" | "append-only"
+
+  async function runSequence(
+    seed: number,
+    mode: Mode = "all",
+  ): Promise<{ lost: string[]; limits: Set<Limit> }> {
     const random = seeded(seed)
     const pick = (n: number): number => Math.floor(random() * n)
-    const options = { windowBytes: 4_000 }
+    let isBusy = mode === "append-only"
+    const io: InboxIo = {
+      read: (...args) => nodeInboxIo.read(...args),
+      stat(path) {
+        const stat = nodeInboxIo.stat(path)
+        // Another process appends between the stat and the read.
+        if (isBusy && random() < 0.1) append(1)
+        return stat
+      },
+    }
+    const options = { windowBytes: 4_000, io }
     writeFileSync(inbox, "")
     rmSync(cursorFile, { force: true })
+    let rest = ""
     let run = await restarted()
     let att = producer(options)
-    let next = 0
+    // Names of one length, so that the line ends of two files can be equal.
+    let next = 1_000
+    const limits = new Set<Limit>()
+    let isTruncated = false
+    const offerEnds = new Set<number>([0])
     const answered = new Set<string>()
     const pending = new Map<AttachmentTextBlock, string[]>()
-    const inFile = (): string[] => names(readFileSync(inbox, "utf-8"))
+    const inFile = (): string[] =>
+      parseInbox(readFileSync(inbox, "utf-8")).flatMap((env) => names(env.body))
+    /** The end of the last complete line, and the messages before it. */
+    const complete = (): { end: number; all: string[] } => {
+      const bytes = readFileSync(inbox)
+      const end = bytes.lastIndexOf(0x0a) + 1
+      const envelopes = parseInbox(bytes.toString("utf-8", 0, end))
+      return { end, all: envelopes.flatMap((env) => names(env.body)) }
+    }
 
     const append = (count: number): void => {
-      send(...numbered(next, next + count, "x".repeat(pick(80))))
+      if (rest) appendFileSync(inbox, rest)
+      rest = ""
+      send(...numbered(next, next + count, random() < 0.7 ? "" : "x".repeat(pick(80))))
       next += count
+    }
+    /** Call it before each operation that checks the file. Does it notice a truncation? */
+    const beforeCheck = (by: "beat" | "offer" | "receipt"): void => {
+      if (!isTruncated) return
+      const bytes = readFileSync(inbox)
+      const isValid = (end: number): boolean =>
+        end === 0 || (end <= bytes.length && bytes[end - 1] === 0x0a)
+      const covers = sessionOffers.find(cursorFile)?.coverage()
+      const inFlight = [...offerEnds].filter((end) => end > 0 && covers?.(end - 1, end))
+      const lastOffer = Math.max(0, ...inFlight)
+      if (lastOffer > 0 && isValid(lastOffer)) limits.add("same-end")
+      const { seen, woken, pos } = readCursor(cursorFile)
+      if (!pos) {
+        if (seen + woken > 0) limits.add("old-version")
+        isTruncated = false
+        return
+      }
+      const scanEnd = pos.skipFrom ?? pos.scanEnd
+      const ends = [pos.scanEnd, pos.seenEnd ?? 0, pos.wokenEnd ?? 0]
+      // Here the cursor is reset. In the other cases a later check can still see it.
+      const tested = by === "beat" ? scanEnd : (pos.seenEnd ?? scanEnd)
+      if (bytes.length < Math.max(...ends) || (by !== "receipt" && !isValid(tested))) {
+        isTruncated = false
+      } else if (ends.some((end) => end > 0 && isValid(end))) limits.add("same-end")
+    }
+    const nextBeat = async (): Promise<void> => {
+      beforeCheck("beat")
+      await tick(run)
     }
     const offerNext = (): void => {
       const taken = new Set([...pending.values()].flat())
+      beforeCheck("offer")
+      // Mail that arrives during the call is not in its summary.
+      const before = complete().all
       const block = att.toAttachment()
       if (!block) return
-      // A summary names all mail that no other block has.
-      const all = block.text.includes("[summary]") ? inFile() : names(block.text)
-      pending.set(
-        block,
-        all.filter((name) => !taken.has(name)),
-      )
+      offerEnds.add(size())
+      const shown = names(block.text)
+      const free = before.filter((name) => !taken.has(name) && !shown.includes(name))
+      // A summary with a count covers only that number, the oldest first. One
+      // with an unknown count covers all mail that no other block has.
+      const count = block.text.includes("Its count is not known")
+        ? free.length
+        : Number(/\[summary\] (\d+) more/.exec(block.text)?.[1] ?? 0)
+      const unanswered = free.filter((name) => !answered.has(name))
+      pending.set(block, [...shown, ...unanswered.slice(0, count)])
     }
     const settle = (outcome: "answered" | "discarded"): void => {
       const [block, covered] = [...pending][pick(pending.size)] ?? []
       if (!block || !covered) return
       pending.delete(block)
+      beforeCheck("receipt")
       att.onDelivery(block, outcome)
       if (outcome === "answered") for (const name of covered) answered.add(name)
     }
-    const operations: (() => void | Promise<void>)[] = [
+    const common: (() => void | Promise<void>)[] = [
       () => append(1 + pick(4)),
       () => append(pick(40)),
-      () => tick(run),
+      nextBeat,
       offerNext,
       offerNext,
+      () => {
+        // A last line with no newline yet. It can be longer than the window.
+        append(0)
+        const full = line(`m${next}.${random() < 0.3 ? "x".repeat(9_000) : ""}`)
+        next += 1
+        const cutAt = random() < 0.3 ? full.length - 1 : 1 + pick(full.length - 1)
+        appendFileSync(inbox, full.slice(0, cutAt))
+        rest = full.slice(cutAt)
+      },
+      () => {
+        // The same disk can have another device number after a restart.
+        const cursor = readCursor(cursorFile)
+        if (cursor.pos) writeCursor(cursorFile, { ...cursor, pos: { ...cursor.pos, dev: "old" } })
+      },
       () => settle("answered"),
       () => settle("discarded"),
       async () => {
@@ -447,43 +647,81 @@ describe("random sequences", () => {
         att = producer(options)
         run = await restarted()
       },
+    ]
+    /** Another process got an answer for all complete mail. */
+    const secondWriter = (): void => {
+      const identity = nodeInboxIo.stat(inbox)
+      const { end, all } = complete()
+      if (!identity) return
+      advanceCursor(cursorFile, { identity, seenEnd: end })
+      for (const name of all) answered.add(name)
+    }
+    const oldVersion = (): void => {
+      // It shows all mail after its count at once, and drops `pos`.
+      const cursor = readCursor(cursorFile)
+      const all = inFile()
+      if (isTruncated) limits.add("old-version")
+      for (const name of all.slice(cursor.seen)) answered.add(name)
+      const { woken, read } = cursor
+      writeCursor(cursorFile, { seen: Math.max(cursor.seen, all.length), woken, read })
+    }
+    const changes: (() => void | Promise<void>)[] = [
       () => {
-        // An old version shows all mail after its count at once, and drops `pos`.
-        const cursor = readCursor(cursorFile)
-        const all = inFile()
-        for (const name of all.slice(cursor.seen)) answered.add(name)
-        const { woken, read } = cursor
-        writeCursor(cursorFile, { seen: Math.max(cursor.seen, all.length), woken, read })
+        // In place, at any moment, also while blocks are in flight.
+        writeFileSync(inbox, "")
+        rest = ""
+        isTruncated = true
+        append(pick(6))
       },
       async () => {
-        await tick(run)
+        await nextBeat()
         writeFileSync(`${inbox}.new`, "")
         renameSync(`${inbox}.new`, inbox)
-        pending.clear()
+        rest = ""
         append(1)
-        await tick(run)
+        await nextBeat()
       },
+    ]
+    const operations = [
+      ...common,
+      ...(mode === "append-only" ? [secondWriter] : changes),
+      ...(mode === "no old version" ? [] : [oldVersion]),
     ]
     for (let i = 0; i < 30; i += 1) await operations[pick(operations.length)]?.()
 
+    isBusy = false
     while (pending.size > 0) settle("discarded")
     append(1)
-    for (let i = 0; i < 20; i += 1) await tick(run)
+    for (let i = 0; i < 20; i += 1) await nextBeat()
     offerNext()
     settle("answered")
-    await tick(run)
+    await nextBeat()
     const all = inFile()
-    const { seen, woken } = readCursor(cursorFile)
-    expect({ seed, lost: all.filter((name) => !answered.has(name)), seen, woken }).toEqual({
-      seed,
-      lost: [],
-      seen: all.length,
-      woken: all.length,
-    })
-    expect(att.toAttachment()).toBeNull()
+    const lost = all.filter((name) => !answered.has(name))
+    if (limits.size === 0) {
+      const { seen, woken } = readCursor(cursorFile)
+      const counts = { seen: all.length, woken: all.length }
+      expect({ seed, lost, seen, woken }).toEqual({ seed, lost: [], ...counts })
+      expect(att.toAttachment()).toBeNull()
+    }
+    return { lost, limits }
   }
 
   it("answers or summarizes each message, and ends with exact counts", async () => {
     for (let seed = 1; seed <= 20; seed += 1) await runSequence(seed)
+  })
+
+  it("resets no cursor and loses no mail when the inbox only grows", async () => {
+    const reset = spyOn(cursors, "resetCursor")
+    try {
+      for (let seed = 1; seed <= 20; seed += 1) await runSequence(seed, "append-only")
+      expect(reset).toHaveBeenCalledTimes(0)
+      // The spy sees a real reset.
+      truncateSync(inbox, 0)
+      producer().toAttachment()
+      expect(reset).toHaveBeenCalledTimes(1)
+    } finally {
+      reset.mockRestore()
+    }
   })
 })
