@@ -3,12 +3,11 @@
  *
  * Visual (term width permitting):
  *
- *   5h █▌░░░░░░ 21% 4h32m    7d ░░░░░░░░ 8% 6d11h    1M ▎░░░░░░░ 24% 232.4k    effort medium    0fa6a4aa
+ *   5h ━╾────── 21% 4h32m    7d ╾─────── 8% 6d11h    1M ━━────── 24% 232.4k    effort medium    0fa6a4aa
  *
  * Design rules (A2 layout — May 2026):
  *   - No leading "quota" word — the bar is the visual cue.
- *   - 8-cell bar with fractional fill (1/8th eighth-block ramp) for sub-cell
- *     precision.
+ *   - 8-cell line meter with half-cell precision.
  *   - Bar fill colour-graded by severity (green under 60%, yellow 60-84%, red ≥85%).
  *   - **Window name is a LEFT label**, not a trailing word. Promotes the name
  *     from grammatically-a-duration (next to the reset countdown, which is
@@ -36,7 +35,7 @@
  *     prefix is re-read every turn; `contextSize` is the latest-turn
  *     value, not a sum.
  *   - Session block ALWAYS renders when `showSession` is on, even at 0 tokens.
- *     Pre-traffic users see `1M ░░░░░░░░ 0% 0` (or `· 0` if window is
+ *     Pre-traffic users see `1M ──────── 0% 0` (or `· 0` if window is
  *     unknown) — a "this is your context budget" signpost from the
  *     very first paint.
  *   - 4-space group separator between distinct segments.
@@ -214,37 +213,15 @@ export interface RenderOpts {
 
 /** Default + maximum bar width in cells. Used for comfort layouts. */
 const BAR_CELLS_MAX = 8
-/**
- * Minimum bar width the compressor will shrink to (Rule 2.1.1). Below
- * this the bar loses too much precision to communicate fill — at 3
- * cells the 1/8th ramp resolves to ~12.5% steps PER CELL, and tiny
- * percent values disappear entirely. Four cells keeps the ramp
- * meaningfully readable at the cost of half the visual real estate.
- */
+/** Minimum bar width for compact layouts (Rule 2.1.1). */
 const BAR_CELLS_MIN = 4
-/** 1/8th-block ramp: index = number of eighths filled within one cell. */
-const SLICES = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"] as const
-const EMPTY_CELL = "░"
 
-/**
- * Render a percent as a fixed-cell bar.
- *
- * The 1/8th-block ramp is the resolution unit; `cells` controls the
- * horizontal stride. At `cells=8` (default) you get the original
- * 1.5%-per-eighth precision; at `cells=4` (min) you get ~3% per
- * eighth — still smooth, half the cells.
- *
- * Always returns exactly `cells` cells of glyphs (`full + empty`).
- * Caller is responsible for colour-wrapping `full` / `empty`
- * separately so the empty cells stay dim.
- */
+/** Round to the nearest half cell. The caller dims only the empty cells. */
 function bar(pct: number, cells: number = BAR_CELLS_MAX): { full: string; empty: string } {
-  const eighths = Math.max(0, Math.min(cells * 8, Math.round((pct / 100) * cells * 8)))
-  const full = Math.floor(eighths / 8)
-  const part = eighths % 8
+  const halves = Math.max(0, Math.min(cells * 2, Math.round((pct / 100) * cells * 2)))
   return {
-    full: "█".repeat(full) + (part ? SLICES[part]! : ""),
-    empty: EMPTY_CELL.repeat(cells - full - (part ? 1 : 0)),
+    full: "━".repeat(Math.floor(halves / 2)) + (halves % 2 ? "╾" : ""),
+    empty: "─".repeat(cells - Math.ceil(halves / 2)),
   }
 }
 
@@ -321,7 +298,7 @@ function contextPercent(size: number, limit: number): number {
 /**
  * Build the session block.
  *
- * Known window, `withBar=true`  → `1M ▎░░░░░░░ 24% 232.4k`
+ * Known window, `withBar=true`  → `1M ━━────── 24% 232.4k`
  * Known window, `withBar=false` → `232.4k`
  * Unknown window (any withBar)  → `· 232.4k`
  *
@@ -598,7 +575,7 @@ const SEP_MIN = 2
  * Approximate width (matches `term-width.ts`): all printable code
  * points cost 1 cell. Wide East-Asian / emoji content costs 2 cells,
  * but the quota footer renders only ASCII + box-drawing + the
- * eighth-block ramp, all 1-cell. The approximation is exact for this
+ * line meter glyphs, all 1-cell. The approximation is exact for this
  * renderer.
  */
 function clipToWidth(s: string, maxWidth: number): string {

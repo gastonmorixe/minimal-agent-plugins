@@ -57,7 +57,7 @@ describe("renderQuotaFooter", () => {
 
   it("renders the session block even when there are no quota windows (known window)", () => {
     // Pre-traffic, before the first response arrives, we still want users
-    // to see their context-budget signpost (`200k ░░░░░░░░ 0% 0`).
+    // to see their context-budget signpost (`200k ──────── 0% 0`).
     const out = stripAnsi(renderQuotaFooter([], NO_TOKENS, { contextWindow: 200_000 }))
     // `✦` was retired — the size label is the session marker.
     expect(out).not.toContain("✦")
@@ -92,14 +92,12 @@ describe("renderQuotaFooter", () => {
     expect(out.startsWith("5h ")).toBe(true)
   })
 
-  it("uses an 8-cell bar (fill + empty glyphs sum to 8 per window)", () => {
-    const windows: QuotaWindow[] = [{ id: "5h", utilization: 0.5 }]
-    const out = stripAnsi(renderQuotaFooter(windows, NO_TOKENS, { showSession: false }))
-    // The bar follows the window-name label (`5h `) — extract by matching
-    // the first run of bar glyphs anywhere in the line.
-    const m = out.match(/[█▏▎▍▌▋▊▉░]+/)
-    expect(m).not.toBeNull()
-    expect(m![0].length).toBe(8)
+  it("rounds the 8-cell bar to the nearest half cell", () => {
+    const render = (utilization: number) =>
+      stripAnsi(renderQuotaFooter([{ id: "5h", utilization }], NO_TOKENS, { showSession: false }))
+    expect(render(0)).toContain("5h ──────── 0%")
+    expect(render(0.32)).toContain("5h ━━╾───── 32%")
+    expect(render(1)).toContain("5h ━━━━━━━━ 100%")
   })
 
   it("renders the window name LEFT of the bar, then bar + percent", () => {
@@ -109,8 +107,8 @@ describe("renderQuotaFooter", () => {
     ]
     const out = stripAnsi(renderQuotaFooter(windows, NO_TOKENS, { showSession: false }))
     // A2 layout: `<name> <bar> <pct>` — name leads.
-    expect(out).toMatch(/5h [█▏▎▍▌▋▊▉░]{8} 21%/)
-    expect(out).toMatch(/7d [█▏▎▍▌▋▊▉░]{8} 8%/)
+    expect(out).toMatch(/5h [━╾─]{8} 21%/)
+    expect(out).toMatch(/7d [━╾─]{8} 8%/)
     // 5h must precede 7d (windows render in provider-given order).
     expect(out.indexOf("5h")).toBeLessThan(out.indexOf("7d"))
   })
@@ -143,7 +141,7 @@ describe("renderQuotaFooter", () => {
     // the LEFT slot — parallel role to 5h/7d, with the formatted
     // context-window as the magnitude. Used count trails (parallel to
     // the quota reset countdown slot). No `/`.
-    expect(out).toMatch(/200k [█▏▎▍▌▋▊▉░]{8} 24% 47\.5k/)
+    expect(out).toMatch(/200k [━╾─]{8} 24% 47\.5k/)
     expect(out).not.toContain("/")
     // With a known window the `·` placeholder is NOT used.
     expect(out).not.toContain("·")
@@ -169,7 +167,7 @@ describe("renderQuotaFooter", () => {
     expect(out).not.toContain("✦")
     expect(out).toContain("0%")
     // Bar at 0% is all-empty cells. Size label leads, trailing `0` count.
-    expect(out).toMatch(/200k [░]{8} 0% 0\b/)
+    expect(out).toMatch(/200k [─]{8} 0% 0\b/)
   })
 
   it("trailing count is bold when contextSize > 0, dim when = 0", () => {
@@ -218,9 +216,9 @@ describe("renderQuotaFooter", () => {
     const out1m = stripAnsi(renderQuotaFooter(windows, SOME_TOKENS, { contextWindow: 1_000_000 }))
     const out500k = stripAnsi(renderQuotaFooter(windows, SOME_TOKENS, { contextWindow: 500_000 }))
     // Size label precedes the session bar (after the 4-space group separator).
-    expect(out200k).toMatch(/ {4}200k [█▏▎▍▌▋▊▉░]{8}/)
-    expect(out1m).toMatch(/ {4}1M [█▏▎▍▌▋▊▉░]{8}/)
-    expect(out500k).toMatch(/ {4}500k [█▏▎▍▌▋▊▉░]{8}/)
+    expect(out200k).toMatch(/ {4}200k [━╾─]{8}/)
+    expect(out1m).toMatch(/ {4}1M [━╾─]{8}/)
+    expect(out500k).toMatch(/ {4}500k [━╾─]{8}/)
     // No `·` placeholder when the window is known.
     expect(out200k).not.toContain("·")
     expect(out1m).not.toContain("·")
@@ -339,9 +337,8 @@ describe("renderQuotaFooter", () => {
     // Sep=4 (max comfort): the gap between any two segments is 4 cells.
     expect(wide).toMatch(/21% 1h30m {4}7d/)
     // Bars are at max width (8 cells of glyphs).
-    const barRun = wide.match(/[█▏▎▍▌▋▊▉]+[░]+|[░]{8}/g)
-    expect(barRun).not.toBeNull()
-    for (const b of barRun!) expect(b.length).toBeGreaterThanOrEqual(7) // 7 or 8 (1/8th-block ramp may eat one)
+    const barRun = wide.match(/[━╾─]+/g)
+    expect(barRun?.map((bar) => bar.length)).toEqual([8, 8, 8])
   })
 
   it("compression: separator tightens 4 → 3 → 2 before any drop", () => {
@@ -372,19 +369,15 @@ describe("renderQuotaFooter", () => {
   it("compression: bars shrink 8 → 4 cells under pressure (Rule 2.1.1)", () => {
     const windows: QuotaWindow[] = [
       { id: "5h", utilization: 0.5 },
-      { id: "7d", utilization: 0.5 },
+      { id: "7d", utilization: 0.32 },
     ]
-    // Bar=4 step cost (sep=2, all tail dropped, session bar still on):
-    // empirically 45 cells (`5h ██░░ 50%  7d ██░░ 50%  200k █░░░ 24% 47.5k`).
-    // Bar at 50% with 4 cells: eighths=round(50*4*8/100)=16, so 2 full + 0 part + 2 empty = "██░░".
+    // At 45 columns all three bars use four cells.
     const tight = stripAnsi(
       renderQuotaFooter(windows, SOME_TOKENS, { cols: 45, contextWindow: 200_000 }),
     )
-    expect(tight).toMatch(/5h ██░░ 50%/)
-    expect(tight).toMatch(/7d ██░░ 50%/)
-    // Session bar shrinks proportionally (same barCells). 24% × 4 cells
-    // = 8 eighths = exactly 1 full cell → "█░░░".
-    expect(tight).toMatch(/200k █░░░ 24%/)
+    expect(tight).toContain("5h ━━── 50%")
+    expect(tight).toContain("7d ━╾── 32%")
+    expect(tight).toContain("200k ━─── 24%")
   })
 
   it("drops 7d window only after all compressions are exhausted", () => {
@@ -452,7 +445,7 @@ describe("renderQuotaFooter", () => {
       renderQuotaFooter(windows, NO_TOKENS, { now: () => now, showSession: false }),
     )
     // A2: no countdown clause — `<name> <bar> <pct>` with nothing trailing.
-    expect(out).toMatch(/5h [█▏▎▍▌▋▊▉░]{8} 10%$/)
+    expect(out).toMatch(/5h [━╾─]{8} 10%$/)
   })
 
   describe("effort segment", () => {
@@ -715,8 +708,7 @@ describe("renderQuotaFooter", () => {
         ...SOME_TOKENS,
         contextSize: 19_600,
       }
-      const barLens = (s: string): number[] =>
-        (s.match(/[█▏▎▍▌▋▊▉]+[░]*|[░]{4,8}/g) ?? []).map((b) => b.length)
+      const barLens = (s: string): number[] => (s.match(/[━╾─]+/g) ?? []).map((b) => b.length)
 
       // Mid pressure: bars must shrink AND sid+name must survive.
       const mid = stripAnsi(renderQuotaFooter(windows, tokens, { ...base, cols: 85 }))
@@ -847,8 +839,7 @@ describe("renderQuotaFooter", () => {
       sid: "2cf1ff27",
       name: "Samuel",
     }
-    const barLens = (s: string): number[] =>
-      (s.match(/[█▏▎▍▌▋▊▉]+[░]*|[░]{4,8}/g) ?? []).map((b) => b.length)
+    const barLens = (s: string): number[] => (s.match(/[━╾─]+/g) ?? []).map((b) => b.length)
 
     it("never drops sid while any bar is still wider than BAR_CELLS_MIN", () => {
       for (let cols = 50; cols <= 120; cols++) {

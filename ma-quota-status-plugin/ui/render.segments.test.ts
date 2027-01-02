@@ -66,8 +66,8 @@ describe("renderQuotaParts", () => {
       const widths = variants.map((s) => Bun.stringWidth(stripAnsi(s)))
       for (let i = 1; i < widths.length; i++) expect(widths[i]!).toBeLessThan(widths[i - 1]!)
       if (role === "quota" || role === "context") {
-        expect(stripAnsi(variants[0]!)).toMatch(/[█▏▎▍▌▋▊▉░]{8}/)
-        expect(stripAnsi(variants[1]!)).toMatch(/ [█▏▎▍▌▋▊▉░]{4,7} /)
+        expect(stripAnsi(variants[0]!)).toMatch(/[━╾─]{8}/)
+        expect(stripAnsi(variants[1]!)).toMatch(/ [━╾─]{4,7} /)
       }
     }
   })
@@ -212,7 +212,7 @@ describe("renderQuotaFooter — host-reserved width (full-line budget)", () => {
     const wide = renderQuotaFooter(WINDOWS, TOKENS, { ...baseOpts, cols: 120 })!
     const s = stripAnsi(wide)
     // Full-width bar run present (8-cell quota bars).
-    expect(s).toMatch(/5h [█▏▎▍▌▋▊▉░]{8}/)
+    expect(s).toMatch(/5h [━╾─]{8}/)
   })
 
   it("bars shrink when the caller passes a reduced budget (reserved width)", () => {
