@@ -92,6 +92,8 @@ export function noticeTitle(notice: TurnNotice): string {
       return "Media input replaced with text"
     case "reply_incomplete":
       return "Reply incomplete"
+    case "reply_empty":
+      return "Empty reply"
     case "stop_reason_unknown":
       return "Unknown stop reason"
     case "context_cut_no_summary":

@@ -66,6 +66,7 @@ export interface StreamResult {
    * newer CLI can send a value that is not known here.
    */
   readonly truncatedReason?: string
+  readonly emptyReply?: true
   readonly durationMs: number
   readonly inputTokens: number
   readonly outputTokens: number
@@ -275,6 +276,7 @@ interface MaybeLine {
   usage?: MaybeUsage
   stopReason?: string | null
   truncatedReason?: string
+  emptyReply?: boolean
   // item_* / tool_result
   itemType?: string
   id?: string
@@ -507,6 +509,7 @@ export function applyStreamLine(s: StreamState, e: MaybeLine): void {
         text: typeof e.text === "string" ? e.text : "",
         outcome,
         stopReason: typeof e.stopReason === "string" ? e.stopReason : null,
+        ...(e.emptyReply === true && outcome === "completed" ? { emptyReply: true } : {}),
         ...(typeof e.truncatedReason === "string" && e.truncatedReason
           ? { truncatedReason: e.truncatedReason }
           : {}),

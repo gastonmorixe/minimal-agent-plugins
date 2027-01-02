@@ -343,8 +343,7 @@ describe("rule 3: a cut with no answer is never completed", () => {
   }
 })
 
-// The server says that the reply is complete, so core ends the turn.
-// Open product decision, the same for all providers.
+// Without tools, core continues once before it sends an empty reply notice.
 describe("a complete reply with no answer", () => {
   for (const [name, output] of [
     ["no output", []],
@@ -357,12 +356,24 @@ describe("a complete reply with no answer", () => {
     })
 
     for (const wire of ["http", "ws"] as const) {
-      it(`${wire}: response.completed with ${name} ends the turn as completed, after one request`, async () => {
-        // A second request would get the good reply.
+      it(`${wire}: ${name} followed by an answer needs no notice`, async () => {
         const s = start(wire, [{ output: [...output] }, { output: [sayItem("good")] }])
         expect(await s.run("go")).toBe("completed")
-        expect(s.server.posts.length + s.server.messages.length).toBe(1)
-        expect(facts(s)).toMatchObject({ notices: [], waits: [], errors: [], completed: 1 })
+        expect(s.server.posts.length + s.server.messages.length).toBe(2)
+        expect(facts(s)).toMatchObject({ notices: [], waits: [], errors: [], completed: 2 })
+        expect(count(s.core.history(), "good")).toBe(1)
+      })
+
+      it(`${wire}: ${name} twice gives one notice`, async () => {
+        const s = start(wire, [{ output: [...output] }, { output: [...output] }])
+        expect(await s.run("go")).toBe("completed")
+        expect(s.server.posts.length + s.server.messages.length).toBe(2)
+        expect(facts(s)).toMatchObject({
+          notices: [{ kind: "reply_empty", severity: "warn", afterTools: false }],
+          waits: [],
+          errors: [],
+          completed: 2,
+        })
         expect(count(s.core.history(), "good")).toBe(0)
       })
     }

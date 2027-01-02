@@ -272,6 +272,39 @@ describe("controls: no field keeps the present behavior", () => {
     expect(pass({ exit: 1, stream }).status.kind).toBe("incomplete")
   })
 
+  it("keeps text before a tool as salvage when the final reply is empty", () => {
+    addWorker()
+    const text = "I will read the file first."
+    const stream = ndjson(
+      { type: "item_completed", itemType: "text", text },
+      { type: "item_completed", itemType: "tool_call", name: "Read" },
+      { type: "result", outcome: "completed", text: "", emptyReply: true },
+    )
+    const { status } = pass({ exit: 0, stream })
+    expect(status.kind).toBe("incomplete")
+    if (status.kind === "incomplete") {
+      expect(status.reason).toContain("empty reply")
+      expect(status.salvage).toBe(text)
+    }
+  })
+
+  it("names the empty reply even without earlier text", () => {
+    addWorker()
+    const stream = ndjson({ type: "result", outcome: "completed", text: "", emptyReply: true })
+    const { status } = pass({ exit: 0, stream })
+    expect(status.kind).toBe("incomplete")
+    if (status.kind === "incomplete") {
+      expect(status.reason).toContain("empty reply")
+      expect(status.salvage).toBeUndefined()
+    }
+  })
+
+  it("keeps a reported result when the final reply is empty", () => {
+    addWorker()
+    const stream = ndjson({ type: "result", outcome: "completed", text: "", emptyReply: true })
+    expect(pass({ exit: 0, stream, reported: REPORTED }).status.kind).toBe("done")
+  })
+
   it("truncated with exit 0 and no field: incomplete, not failed and not done", () => {
     addWorker()
     const { status } = pass({ exit: 0, stream: truncatedRun({ cut: false }) })

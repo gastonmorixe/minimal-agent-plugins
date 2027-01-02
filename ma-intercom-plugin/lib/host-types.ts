@@ -407,6 +407,8 @@ export interface AttachmentTextBlock {
  * the host's `TurnAttachmentContext`. Deliberately small.
  */
 export interface TurnAttachmentContext {
+  /** The host reports the outcome of each block to the producer. */
+  deliveryReceipts?: true
   /** The live session id, or `null` when no session is plumbed through. */
   sessionId: string | null
   /** The loader's event bus, when present. Typed `unknown` by the host on purpose. */

@@ -138,6 +138,10 @@ export function noticeDescription(notice: TurnNotice): string {
         return "[reply] The provider paused the turn, so the reply is incomplete. Send a message to continue."
       }
       return `[reply] The provider ended the reply before it was complete (${notice.detail ?? "no reason given"}).`
+    case "reply_empty":
+      return notice.afterTools
+        ? "The model ended the turn after its tool calls with no final answer. Completed tool calls and file changes remain."
+        : "The model ended its reply with no answer. Send the message again, or change it."
     case "stop_reason_unknown": {
       const reason =
         notice.stopReason === null

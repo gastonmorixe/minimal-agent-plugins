@@ -16,7 +16,7 @@ import { NO_EXT } from "./ext.ts"
 type Stop = Extract<AgentEvent, { type: "turn_completed" }>["stopReason"]
 type Notice = Extract<AgentEvent, { type: "notice" }>["notice"]
 
-/** Encode the end of one turn as core sends it: `turn_completed`, then the notice. */
+/** Core sends the empty reply notice before `turn_completed`. */
 function finish(outcome: "completed" | "truncated", stopReason: Stop, notice: Notice) {
   const sent: Record<string, unknown>[] = []
   const enc = createSessionEncoder({
@@ -26,13 +26,14 @@ function finish(outcome: "completed" | "truncated", stopReason: Stop, notice: No
     cwd: "/work",
     ext: NO_EXT,
   })
+  if (notice.kind === "reply_empty") enc.encode({ type: "notice", notice })
   enc.encode({
     type: "turn_completed",
     turn: 1,
     stopReason,
     usage: { inputTokens: 1, outputTokens: 1 },
   })
-  enc.encode({ type: "notice", notice })
+  if (notice.kind !== "reply_empty") enc.encode({ type: "notice", notice })
   const reply = enc.finishTurn(outcome)
   if (reply.kind !== "reply") throw new Error(`no reply: ${JSON.stringify(reply)}`)
   const { stopReason: acp, _meta } = reply.result as Record<string, unknown>
@@ -53,6 +54,20 @@ describe("ACP: an incomplete reply", () => {
       expect(r.notices).toHaveLength(1)
       expect(r.notices[0]).toMatchObject({ severity: "warning", title: "Reply incomplete" })
     })
+  }
+})
+
+it("shows an empty reply notice without changing the stop reason", () => {
+  for (const afterTools of [true, false]) {
+    const r = finish("completed", "end_turn", {
+      kind: "reply_empty",
+      severity: afterTools ? "info" : "warn",
+      afterTools,
+    })
+    expect(r.acp).toBe("end_turn")
+    expect(r.notices).toMatchObject([
+      { title: "Empty reply", severity: afterTools ? "info" : "warning" },
+    ])
   }
 })
 

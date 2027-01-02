@@ -284,6 +284,7 @@ export function probeWorker(target: ProbeTarget, deps: ProbeDeps): WorkerProbe {
     ...(durationMs ? { durationMs } : {}),
     ...(runFailed ? { runFailed } : {}),
     ...(streamCut ? { streamCut } : {}),
+    ...(stream?.result?.emptyReply ? { emptyReply: true } : {}),
     ...(truncatedNoResult ? { truncatedNoResult } : {}),
     ...(truncated ? { truncated } : {}),
     ...(replyIncomplete ? { replyIncomplete } : {}),

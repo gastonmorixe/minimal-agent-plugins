@@ -1,91 +1,169 @@
 /**
- * Turn-attachment factory: the per-turn `<ma::agent::intercom-inbox>` producer.
- *
- * This is intercom's PASSIVE content-delivery channel. Once per `Agent.run`,
- * the host calls `toAttachment()`; we read inbox envelopes past the `seen`
- * cursor, render them into an `<ma::agent::intercom-inbox>` block prepended to
- * the first user message, and advance `seen`. Cache-friendly (rides the
- * rolling-tail breakpoint, like `<ma::agent::tasks>`) and zero-cost when the
- * inbox is empty (returns null).
- *
- * Each message is shown exactly once (the `seen` high-water mark); the model is
- * told to dedup on envelope `id` as a safety net for the at-least-once replay
- * window.
- *
- * The `<ma::agent::*>` namespace marks this as "runtime → model, data the model
- * reads", never a model-emitted trigger (those are `<ma::emit::*>`). Verified
- * to be stripped by the core session-replay tag scrubber.
+ * Passive inbox delivery. A rendered block reserves its range until the host
+ * reports an answer or discards the block. Only an answer advances `seen`.
  *
  * @module handlers/inbox_attachment
  */
 
+import { type Stats, statSync } from "node:fs"
+
 import type { SidebandApi } from "@minimal-agent/core/plugin-api/types/sideband"
 
-import { advanceCursor, type Cursor, readCursor } from "../lib/cursors.ts"
+import { advanceCursor, readCursor } from "../lib/cursors.ts"
+import type { Envelope } from "../lib/envelope.ts"
 import type {
   AttachmentTextBlock,
   TurnAttachmentContext,
   TurnAttachmentProducer,
 } from "../lib/host-types.ts"
-import { drainFrom } from "../lib/inbox.ts"
-import { cursorPath } from "../lib/paths.ts"
+import { cursorPath, inboxPath } from "../lib/paths.ts"
 import { renderInboxBody } from "../lib/render.ts"
+import { sanitizePeerLine } from "../lib/sanitize.ts"
 import { makeLocalFsTransport } from "../lib/service.ts"
 
-/**
- * Per-session inbox attachment producer. Constructed once per agent with the
- * live session id; reads the inbox file on each `toAttachment()` call.
- */
+const MAX_BYTES = 65_536
+const MAX_MESSAGES = 50
+const MAX_ENTRY_BYTES = 16_384
+
+/** Keep a place for each reference and for the sideband wrapper. */
+function boundedBody(fresh: readonly Envelope[], recentLimit: number): string {
+  const entries: string[] = []
+  let remaining = MAX_BYTES - 1024
+  const batch = fresh.slice(-MAX_MESSAGES)
+  let referenced = false
+  for (const mail of batch) {
+    const entry = renderInboxBody([mail])
+    const bytes = Buffer.byteLength(entry) + 1
+    if (bytes <= MAX_ENTRY_BYTES && bytes <= remaining - (batch.length - entries.length) * 512) {
+      entries.push(entry)
+      remaining -= bytes
+    } else {
+      const ref = `[${mail.kind}] id=${sanitizePeerLine(mail.id).slice(0, 96)} (body omitted)`
+      entries.push(ref)
+      remaining -= Buffer.byteLength(ref) + 1
+      referenced = true
+    }
+  }
+  if (referenced || fresh.length > batch.length) {
+    const first = sanitizePeerLine(fresh[0]?.id ?? "").slice(0, 96)
+    entries.unshift(
+      `Earlier messages omitted: ${fresh.length - batch.length}. First id=${first}. ` +
+        `For omitted mail use IntercomInbox with scope "recent" and limit ${recentLimit}. ` +
+        "Increase the limit until the first id appears if more mail arrives.",
+    )
+  }
+  return entries.join("\n")
+}
+
+interface Reservation {
+  readonly file: Stats
+  readonly id: string
+  /** Null means confirmed behind a gap. Do not offer this position again. */
+  block: AttachmentTextBlock | null
+}
+
+function inboxStat(path: string): Stats | undefined {
+  try {
+    return statSync(path, { throwIfNoEntry: false })
+  } catch {
+    return undefined
+  }
+}
+
+/** One producer per session. The host reuses the original block on retry. */
 export class InboxAttachment implements TurnAttachmentProducer {
+  private readonly reservations = new Map<number, Reservation>()
+
+  private reconcile(file: Stats, all: readonly Envelope[], seen: number): void {
+    for (const [index, entry] of this.reservations) {
+      if (
+        index < seen ||
+        file.dev !== entry.file.dev ||
+        file.ino !== entry.file.ino ||
+        file.size < entry.file.size ||
+        all[index]?.id !== entry.id
+      ) {
+        this.reservations.delete(index)
+      }
+    }
+  }
+
   constructor(
     public readonly sid: string | null,
     private readonly env: NodeJS.ProcessEnv = process.env,
-    /** The session sideband API that renders the tag. With none, no attachment. */
     private readonly sb?: Pick<SidebandApi, "render">,
+    private readonly deliveryReceipts = true,
   ) {}
 
   toAttachment(): AttachmentTextBlock | null {
     const sid = this.sid?.trim()
-    if (!sid) return null
-
-    // Read the inbox through the Transport port (local fs adapter here — the
-    // turn-attachment context carries no host registry, and the inbox owner is
-    // always local: me). Byte-identical to the prior `readInbox(inboxPath(...))`.
+    if (!sid || !this.sb) return null
+    const file = inboxStat(inboxPath(sid, this.env))
+    if (!file) return null
     const all = makeLocalFsTransport(this.env, sid).readInbox(sid)
-    const cpath = cursorPath(sid, this.env)
-    const cursor: Cursor = readCursor(cpath)
-    const { fresh, nextMark } = drainFrom(all, cursor.seen)
+    const { seen } = readCursor(cursorPath(sid, this.env))
+    this.reconcile(file, all, seen)
+    const positions: number[] = []
+    const fresh = all.filter((_, index) => {
+      if (index < seen || this.reservations.has(index)) return false
+      positions.push(index)
+      return true
+    })
     if (fresh.length === 0) return null
 
-    const kinds = countKinds(fresh)
-    const attrs = {
-      count: fresh.length,
-      ...(kinds.interrupt ? { interrupt: kinds.interrupt } : {}),
+    const interrupt = fresh.filter((mail) => mail.kind === "interrupt").length
+    const text = this.sb.render("intercom-inbox", {
+      attrs: { count: fresh.length, ...(interrupt ? { interrupt } : {}) },
+      body: boundedBody(fresh, all.length - (positions[0] ?? seen)),
+    })
+    if (!text || Buffer.byteLength(text) > MAX_BYTES) return null
+    const block: AttachmentTextBlock = { type: "text", text }
+    if (this.deliveryReceipts) {
+      for (const index of positions) {
+        const mail = all[index]
+        if (mail) this.reservations.set(index, { file, id: mail.id, block })
+      }
+    } else {
+      // Older hosts never report delivery. Do not leave a reservation on those hosts.
+      advanceCursor(cursorPath(sid, this.env), { seen: all.length })
     }
-    const text = this.sb?.render("intercom-inbox", { attrs, body: renderInboxBody(fresh) }) ?? ""
-    // No codec: nothing reaches the model, so the cursor stays (no message is lost).
-    if (text === "") return null
-
-    // Advance `seen` so each message is rendered exactly once. Merge-on-write
-    // (Math.max) so this never rolls back a concurrent `woken`/`read` advance.
-    // If the write fails, the message replays next turn (at-least-once) and the
-    // model dedups on envelope id.
-    advanceCursor(cpath, { seen: nextMark })
-    return { type: "text", text }
+    return block
   }
-}
 
-function countKinds(envs: ReadonlyArray<{ kind: string }>): { message: number; interrupt: number } {
-  let message = 0
-  let interrupt = 0
-  for (const e of envs) {
-    if (e.kind === "message") message += 1
-    else if (e.kind === "interrupt") interrupt += 1
+  /** Ignore stale receipts. A discard leaves the range for the next independent turn. */
+  onDelivery(block: AttachmentTextBlock, outcome: "answered" | "discarded"): void {
+    const sid = this.sid?.trim()
+    if (!sid) return
+    const file = outcome === "answered" ? inboxStat(inboxPath(sid, this.env)) : undefined
+    let matched = false
+    for (const [index, entry] of this.reservations) {
+      if (entry.block !== block) continue
+      matched = true
+      if (file) entry.block = null
+      else this.reservations.delete(index)
+    }
+    if (!matched || !file) return
+
+    const path = cursorPath(sid, this.env)
+    const { seen } = readCursor(path)
+    const all = makeLocalFsTransport(this.env, sid).readInbox(sid)
+    this.reconcile(file, all, seen)
+    // An answer beyond a gap stays reserved until the missing mail is answered.
+    let end = seen
+    while (this.reservations.get(end)?.block === null) {
+      this.reservations.delete(end)
+      end += 1
+    }
+    if (end > seen) advanceCursor(path, { seen: end })
   }
-  return { message, interrupt }
 }
 
 /** The factory the host's turn-attachment registry invokes at boot. */
 export default function makeInboxAttachment(ctx: TurnAttachmentContext): InboxAttachment {
-  return new InboxAttachment(ctx.sessionId, process.env, ctx.sideband)
+  return new InboxAttachment(
+    ctx.sessionId,
+    process.env,
+    ctx.sideband,
+    ctx.deliveryReceipts === true,
+  )
 }

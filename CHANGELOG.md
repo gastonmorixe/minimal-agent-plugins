@@ -6,6 +6,23 @@ Each entry is prefixed with a local-time timestamp (`HH:MM:SS ±HHMM`) and the s
 
 ## [Unreleased]
 
+### Fixed
+
+1. `22:12:34 -0500` **Intercom keeps mail after an unanswered turn** (`ma-intercom-plugin`).
+   Hosts that report delivery mark mail as seen after they retain the reply or finish a
+   successful turn with the mail still in history. Older hosts mark mail as seen at render time.
+   While delivery is pending, the plugin adds no second copy. Rollback schedules no wake.
+   On hosts that report delivery, the next independent turn
+   shows the mail again in file order. A crash after the transcript append but before the
+   acknowledgement can repeat the same envelope ID. Ignore duplicates by ID.
+   The attachment holds at most 64 KiB and the newest 50 entries. It identifies large messages
+   by ID and reports omitted older mail. Use `IntercomInbox` with `scope: "recent"` and the
+   indicated `limit`. If more mail arrives, increase `limit` until the first ID appears.
+   This manual call advances `read`.
+
+1. `17:24:19 -0500` **ACP shows an empty reply notice.** Without a result sentinel,
+   sub-agents report an empty reply as incomplete and keep earlier text as salvage.
+
 ### Added
 
 - `16:30:53 -0500` **Large images and files go to OpenAI one time, not in each request**

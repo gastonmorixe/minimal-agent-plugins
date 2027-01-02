@@ -118,9 +118,10 @@ describe("turn recovery texts (bytes pinned)", () => {
 })
 
 describe("turn recovery contract", () => {
-  test("lists the 29 kinds", () => {
-    expect(p.kinds).toHaveLength(29)
-    expect(new Set(p.kinds).size).toBe(29)
+  test("lists the 30 kinds", () => {
+    expect(p.kinds).toHaveLength(30)
+    expect(new Set(p.kinds).size).toBe(p.kinds.length)
+    expect(p.text("continue.reply_empty", {})).toContain("Send the user the result")
   })
   test("never returns empty", () => {
     const cases: Array<[SyntheticKind, Record<string, string>]> = [

@@ -86,6 +86,7 @@ export interface WorkerProbe {
    * then `incomplete`, never `done`. The `failed` rules go first.
    */
   readonly truncated?: string
+  readonly emptyReply?: boolean
   /**
    * The `result` line names why the last reply is not complete, and the cause is
    * not a cut stream. The CLI then exits with code 1 on purpose, so that code is
@@ -759,12 +760,13 @@ function finalizeRunning(
   //     output limit, an incomplete reply, or a stop signal). The final text is a
   //     part of an answer, so it is salvage and not a result. The exit code can be
   //     0, not known, or 1 for an incomplete reply.
-  if (probe.truncated) {
+  const reason = probe.emptyReply ? "the model ended with an empty reply" : probe.truncated
+  if (reason) {
     const salvage = probe.distilled?.trim()
     const status: SubagentStatus = {
       kind: "incomplete",
       endedAt: now,
-      reason: probe.truncated,
+      reason,
       ...spendOf(s.progress),
       ...(salvage ? { salvage } : {}),
       ...(salvage && probe.distilledClipped ? { salvageClipped: true } : {}),
